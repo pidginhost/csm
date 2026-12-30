@@ -28,7 +28,7 @@ Accept older agents that support this protocol. Show missing fields as unavailab
 
 ## Contact and outages
 
-- Hosts report health every minute, even during catch-up. Only receipt of a fresh, verified health report updates last contact. Track the last finding separately.
+- Hosts report health every minute, even during catch-up. Only receipt of a fresh, verified health report updates last contact. Track the last finding separately, because a quiet host can be healthy.
 - Mark hosts disconnected after five minutes without contact. On every console start, mark prior health as stale and restart the five-minute wait for all hosts.
 - Keep the latest health report per host. Log only changes in health, connectivity, version and capabilities.
 - Each host queues up to 150,000 summaries (about 30 MB). Entries expire seven days after first entering the queue. Drop the oldest on overflow. Count expired and dropped summaries across restarts. Show the loss count and mark gaps on reconnect.
@@ -47,7 +47,7 @@ Accept older agents that support this protocol. Show missing fields as unavailab
 - Store hourly severity totals per host for the overview. Count each summary once by current severity and hour last observed. Adjust totals in the same transaction as inserts, updates, expiry and deletion.
 - Removing a host revokes its enrollment and deletes all its data, including health history and totals.
 - Back up users, permissions, enrollment, health history and summaries daily. A restore may lose up to one day of summaries. Show that gap.
-- Keep a removal log outside the database. Record removed hosts and users, revoked keys and withdrawn permissions by stable ID. Copy each change off-host before confirming it.
+- Keep a removal log outside the database. Record removed hosts and users, revoked keys and withdrawn permissions by stable ID. Save the entry before confirming the change. Keep a current copy of the log off-host.
 - After a restore, verify and apply the current removal log and purge expired data. Block reports, logins and reads until all steps succeed.
 
 ## Size
