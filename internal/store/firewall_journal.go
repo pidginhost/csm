@@ -19,6 +19,9 @@ import (
 // FirewallJournalName is the firewall database, beside state.json.
 const FirewallJournalName = "firewall.db"
 
+// FirewallJournalPath is its place below the state directory.
+const FirewallJournalPath = "firewall/" + FirewallJournalName
+
 // maxClosedFirewallActions bounds the settled history.
 const maxClosedFirewallActions = 1000
 
@@ -419,6 +422,36 @@ func (j *FirewallJournal) Sweep(before time.Time) (removed int, err error) {
 		return 0, err
 	}
 	return removed, nil
+}
+
+// CopyFirewallJournal writes a backup copy of the journal below statePath
+// to path when no daemon holds it open. It reports false without a journal.
+// A damaged one is left out: the daemon replaces it with an empty one.
+func CopyFirewallJournal(statePath, path string) (bool, error) {
+	dir, err := safepath.OpenDir(filepath.Join(statePath, filepath.Dir(FirewallJournalPath)))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = dir.Close() }()
+	f, err := dir.OpenFile(FirewallJournalName, os.O_RDWR, 0)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	j, _, err := openFirewallJournal(dir, f, false)
+	if damagedJournal(err) {
+		fmt.Fprintf(os.Stderr, "store: the firewall action journal is damaged and is not in the archive: %v\n", err)
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, errors.Join(j.SnapshotTo(path), j.Close())
 }
 
 // SnapshotTo writes a consistent copy to path for a backup. Its open

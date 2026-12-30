@@ -118,8 +118,17 @@ func WriteBackupArchive(out string, src BackupSources) (err error) {
 				_ = os.Remove(stateDBSnapshot)
 			}()
 		}
-		skip := append([]string{"csm.db", daemonStateLockFileName, "exports"}, daemonStateTransientPaths...)
-		excludeAbs := []string{outAbs, tmpPath}
+		journalCopy := tmpPath + ".journal"
+		hasJournal, journalErr := csmstore.CopyFirewallJournal(src.StateDir, journalCopy)
+		defer func() {
+			// #nosec G703 -- a fixed suffix on the private temporary file created above.
+			_ = os.Remove(journalCopy)
+		}()
+		if journalErr != nil {
+			return fmt.Errorf("copying the firewall journal: %w", journalErr)
+		}
+		skip := append([]string{"csm.db", csmstore.FirewallJournalPath, daemonStateLockFileName, "exports"}, daemonStateTransientPaths...)
+		excludeAbs := []string{outAbs, tmpPath, journalCopy}
 		if stateDBSnapshot != "" {
 			excludeAbs = append(excludeAbs, stateDBSnapshot)
 		}
@@ -128,6 +137,11 @@ func WriteBackupArchive(out string, src BackupSources) (err error) {
 		}
 		if stateDBSnapshot != "" {
 			if err := addFile(tw, stateDBSnapshot, "state/csm.db"); err != nil {
+				return err
+			}
+		}
+		if hasJournal {
+			if err := addFile(tw, journalCopy, "state/"+csmstore.FirewallJournalPath); err != nil {
 				return err
 			}
 		}

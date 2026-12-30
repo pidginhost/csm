@@ -463,6 +463,7 @@ Review logs and store data for older credentials, embedded backups, account name
 
 - It omits runtime lock files, in-progress export staging, and unconfirmed firewall rollback artifacts.
 - It omits extra copies of the state database, including renamed copies and temporary snapshots in subdirectories. A database file it cannot read cleanly is also left out, with a warning on stderr. `csm store export` and support bundles omit them too.
+- It includes a copy of the firewall journal, the record of firewall changes behind `csm action show` and `undo`. Changes still open are closed in the copy, so a restore resumes nothing. A damaged journal is left out, with a warning on stderr. `csm store export` does the same.
 - It follows a state, `conf.d` or learning directory that is itself a symlink. A symlink inside one of them is left out, with a warning on stderr.
 - It verifies both the control socket and the state lock before reading data.
 
@@ -811,7 +812,9 @@ systemctl start csm
 | `--force-platform-mismatch` | Allows restoring an archive captured on a different OS / panel / web server. |
 | `--force` | Allows an admission ledger behind this host's live one (see Backup & restore). |
 
-With `--only=firewall`, a durable firewall journal and its snapshot in the archive replace the target's. The import refuses while either side has a durable firewall action unresolved or its audit undelivered.
+The record of firewall changes moves together with `firewall/state.json`. An import that replaces that file also replaces the record, or starts an empty one if the archive has none. `--only=firewall` changes neither.
+
+With `--only=firewall`, a durable firewall journal and its snapshot in the archive's database replace the target's. The import refuses while either side has a durable firewall action unresolved or its audit undelivered.
 
 ### Audit export
 

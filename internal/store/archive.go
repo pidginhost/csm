@@ -65,7 +65,7 @@ var transientStatePaths = []string{
 
 // Backup and export snapshots are created beside the output selected by the
 // operator. That directory can itself be part of a later archive.
-var dbScratchName = regexp.MustCompile(`^(csm-export-bbolt-[0-9]+\.snap|\.csm-backup-db-[0-9]+\.snap|\.session-free-[0-9]+|\.csm-restore-(old|new)-[0-9]+)$`)
+var dbScratchName = regexp.MustCompile(`^(csm-export-bbolt-[0-9]+\.snap(\.journal)?|\.csm-backup-db-[0-9]+\.snap|\.csm-backup-[0-9]+\.tmp\.journal|\.session-free-[0-9]+|\.csm-restore-(old|new)-[0-9]+)$`)
 
 // IsStateDBLeftover identifies a CSM database preview or temporary copy,
 // including files beneath a directory moved aside by restore.
@@ -106,6 +106,7 @@ type ExportOptions struct {
 	RulesPath   string                         // /opt/csm/rules, source for signature cache (empty -> skip)
 	DstPath     string                         // .csmbak file to create
 	IncludeFile func(string, os.FileInfo) bool // optional selection of regular state and rule files for diagnostics
+	CopyJournal func(string) (bool, error)     // copies the firewall journal when the caller has it open; nil opens it here
 	Manifest    Manifest                       // caller fills CSMVersion/SourceHostname/SourcePlatform; rest filled here
 }
 
@@ -206,6 +207,17 @@ func (db *DB) Export(opts ExportOptions) (*ExportResult, error) {
 		return nil, fmt.Errorf("hashing bbolt snapshot: %w", err)
 	}
 
+	journalPath := snapPath + ".journal"
+	defer func() { _ = os.Remove(journalPath) }()
+	copyJournal := opts.CopyJournal
+	if copyJournal == nil {
+		copyJournal = func(path string) (bool, error) { return CopyFirewallJournal(opts.StatePath, path) }
+	}
+	hasJournal, err := copyJournal(journalPath)
+	if err != nil {
+		return nil, fmt.Errorf("copying the firewall journal: %w", err)
+	}
+
 	// Build the archive on disk; hash it as we write. Close is called
 	// explicitly below so any close error after fsync is surfaced --
 	// silently dropping it would mean the operator gets "export
@@ -258,9 +270,15 @@ func (db *DB) Export(opts ExportOptions) (*ExportResult, error) {
 	}
 
 	// 3. state files (skip runtime-owned files captured separately or not at all).
-	stateSkip := append([]string{"csm.db", stateLockFileName, "exports"}, transientStatePaths...)
+	stateSkip := append([]string{"csm.db", FirewallJournalPath, stateLockFileName, "exports"}, transientStatePaths...)
 	if err = walkDirIntoTar(tw, opts.StatePath, stateEntryPrefix, stateSkip, man.ExportTS, dstDirInfo, opts.IncludeFile); err != nil {
 		return nil, err
+	}
+
+	if hasJournal {
+		if err = streamFileToTar(tw, stateEntryPrefix+FirewallJournalPath, journalPath, man.ExportTS, nil); err != nil {
+			return nil, err
+		}
 	}
 
 	// 4. rules files (optional).
@@ -441,7 +459,15 @@ func Import(opts ImportOptions) (*ImportResult, error) {
 		return nil, fmt.Errorf("%w: %s import needs bbolt snapshot in archive", ErrCorruptArchive, only)
 	}
 
-	baselineFirewall := only == "baseline" && slices.Contains(stagedState, stateEntryPrefix+"firewall/state.json")
+	firewallState := slices.Contains(stagedState, stateEntryPrefix+"firewall/state.json")
+	baselineFirewall := only == "baseline" && firewallState
+	// The firewall journal describes the rows in state.json, so the two are
+	// replaced together or not at all.
+	const journalEntry = stateEntryPrefix + FirewallJournalPath
+	dropJournal := firewallState && !slices.Contains(stagedState, journalEntry)
+	if !firewallState {
+		stagedState = slices.DeleteFunc(stagedState, func(rel string) bool { return rel == journalEntry })
+	}
 	// Verify the staged bbolt snapshot against the hash the manifest recorded
 	// at export time before any bbolt-consuming import applies payloads.
 	// zstd's frame CRC catches transport corruption, but a snapshot that was
@@ -501,6 +527,11 @@ func Import(opts ImportOptions) (*ImportResult, error) {
 				return nil, fmt.Errorf("restoring %s: %w", rel, err)
 			}
 			res.StateFiles++
+		}
+		if dropJournal {
+			if err := os.Remove(filepath.Join(opts.StatePath, FirewallJournalPath)); err != nil && !os.IsNotExist(err) {
+				return nil, fmt.Errorf("removing the replaced firewall journal: %w", err)
+			}
 		}
 	}
 

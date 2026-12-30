@@ -5,6 +5,7 @@ package daemon
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,8 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/control"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/state"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 func journaledListener(t *testing.T) (*ControlListener, *journalSink) {
@@ -209,5 +212,38 @@ func TestUndoTextReportsPartialRangeRelease(t *testing.T) {
 	}
 	if got := undoText(undo); !strings.Contains(got, "one block on 192.0.2.0/24 was removed") {
 		t.Fatalf("reported a full release: %q", got)
+	}
+}
+
+// The daemon holds the journal open, so an export must copy it through the
+// daemon's own handle.
+func TestStoreExportCopiesTheOpenJournal(t *testing.T) {
+	c, sink := journaledListener(t)
+	_, cleanup := openTestBoltStore(t, c.d.cfg.StatePath)
+	t.Cleanup(cleanup)
+	st, err := state.Open(c.d.cfg.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	c.d.store = st
+	if resp, _ := c.ask(t, control.CmdFirewallAllowPort, control.FirewallPortArgs{IP: "192.0.2.10", Port: 443, Reason: "office"}); !resp.OK {
+		t.Fatal(resp.Error)
+	}
+	archive := filepath.Join(t.TempDir(), "snapshot.csmbak")
+	if _, exportErr := c.d.exportStore(c.d.cfg, archive, nil); exportErr != nil {
+		t.Fatal(exportErr)
+	}
+	target := t.TempDir()
+	if _, importErr := store.Import(store.ImportOptions{SrcPath: archive, StatePath: target}); importErr != nil {
+		t.Fatal(importErr)
+	}
+	j, aside, err := store.OpenFirewallJournal(filepath.Join(target, "firewall"))
+	if err != nil || aside != "" {
+		t.Fatalf("aside %q, %v", aside, err)
+	}
+	defer func() { _ = j.Close() }()
+	if rec, err := j.FirewallActionRecord(sink.records[0].ActionID); err != nil || rec.Request.Reason != "office" {
+		t.Fatalf("%+v, %v", rec, err)
 	}
 }
