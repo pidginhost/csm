@@ -16,7 +16,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Suppressed findings no longer trigger loader removal or virtual patches for exposed files.
 - Suppressing a reported mail filter or guessed login now stops pending mailbox restrictions and outgoing mail holds.
 - Suppressed mail findings no longer suspend mailboxes or hold outgoing mail. Check existing rules that mute a whole mail check.
-- After you unmute a mailbox, guessed logins respect the hourly suspension limit and CSM can still stop new sending abuse.
 - Muting a compromise alert no longer preserves login standing for the affected mailbox.
 - Muting a compromise alert while CSM waits for the mail server now preserves customer standing for the affected addresses.
 - Suppressions saved during a scan or while alerts are queued can stop pending file, process and database changes, including hardening audit repairs.
