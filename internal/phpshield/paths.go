@@ -1,5 +1,9 @@
 package phpshield
 
+// SyncCommand is the daemon's helper that adds the Shield to PHP versions
+// installed since it was enabled.
+const SyncCommand = "php-shield-sync"
+
 const (
 	ScriptPath      = "/opt/csm/php_shield.php"
 	ConfPath        = "/opt/csm/shield.conf.php"

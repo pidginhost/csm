@@ -124,7 +124,7 @@ The response has its own hourly budget with the same limits as automatic quarant
 
 For Apache, CSM checks for `php_module`, `php7_module` or `php8_module` and adds a guarded server include. The lock covers the top-level directories containing account homes and configured web roots. It also covers nested sites. Apache must load the include directly from its main configuration, outside any section. A wildcard can load it alongside other settings. If CSM cannot verify that the lock applies server-wide, enable stops and doctor warns. CSM accepts an alias to the standard EasyApache configuration directory. A custom configuration tree or a per-site include is unsupported.
 
-Run `csm enable --php-shield` after upgrading to apply the lock. A script update alone preserves existing settings. Check `csm doctor` and verify a request for each site where you use a different handler or an administrator setting. The Apache check cannot tell which handler serves a request or detect a later administrator override.
+Run `csm enable --php-shield` after upgrading to apply the lock. A script update alone preserves existing settings. A PHP version installed later gets the lock the other versions already have. Check `csm doctor` and verify a request for each site where you use a different handler or an administrator setting. The Apache check cannot tell which handler serves a request or detect a later administrator override.
 
 | Site setting | After locking |
 |--------------|---------------|

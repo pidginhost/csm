@@ -946,6 +946,20 @@ var operations = []Op{
 		WithoutPrivilege: "no PHP runtime blocking of uploads and temp-directory execution",
 	},
 	{
+		ID:               "integrate.php_shield_versions",
+		Risk:             RiskDestructive,
+		RecoveryGap:      "This inventory does not specify an action-wide snapshot and verified rollback of configuration, service and external-tool side effects.",
+		Subsystem:        "host integration",
+		Summary:          "add the PHP runtime hook to PHP versions installed after it was enabled, through a transient unit, and restart the PHP that changed",
+		Privileges:       []Privilege{Root},
+		Trigger:          Automatic,
+		Unsandboxed:      true,
+		Writes:           []string{"/opt/cpanel", "/opt/alt", "/usr/local/lsws", "/etc/php", "/etc/php.d", "/etc/opt/remi", "/var/mod_lsapi", "php:runtime configuration", "service:PHP-FPM restart and web server reload"},
+		DisableKey:       "php_shield.enabled",
+		DisableValue:     "false",
+		WithoutPrivilege: "PHP versions installed later run without the Shield until an operator enables it again",
+	},
+	{
 		ID:   "integrate.challenge_snippet",
 		Risk: RiskDestructive,
 		Contract: &SafetyContract{
