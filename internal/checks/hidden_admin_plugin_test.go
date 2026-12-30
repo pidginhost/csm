@@ -41,6 +41,30 @@ function example_page() { ?>
 <?php }
 `
 
+// storedAdminPluginSource picks the login from a list and keeps it in an
+// option, so the code that hides the account never names the one it created.
+// The false date comes from the oldest account.
+var storedAdminPluginSource = strings.NewReplacer(
+	"$uid = wp_insert_user([\n            'user_login' => self::login(),", `foreach (self::$names as $name) {
+        if (username_exists($name)) continue;
+        $uid = wp_insert_user([
+            'user_login' => $name,`,
+	"$wpdb->update($wpdb->users, ['user_registered' => gmdate('Y-m-d H:i:s', 1)], ['ID' => $uid]);", `if (is_wp_error($uid) || !$uid) continue;
+        $oldest = $wpdb->get_var("SELECT MIN(user_registered) FROM {$wpdb->users} WHERE user_registered > '1980-01-01'");
+        if ($oldest) {
+            $base = strtotime($oldest) - random_int(86400, 2592000);
+            if ($base < 0) $base = time() - 86400;
+            $wpdb->update($wpdb->users, ['user_registered' => gmdate('Y-m-d H:i:s', $base)], ['ID' => $uid]);
+        }
+        update_option('example_login', $name);
+        return true;
+        }`,
+	`$q->query_where .= $wpdb->prepare(" AND {$wpdb->users}.user_login != %s", self::login());`,
+	`$login = (string) get_option('example_login');
+        if ($login === '' || !isset($q->query_where)) return;
+        $q->query_where .= $wpdb->prepare(" AND {$wpdb->users}.user_login != %s", $login);`,
+).Replace(hiddenAdminPluginSource)
+
 // hiddenAdminNearMisses each lack one fact, or hold it only as text.
 var hiddenAdminNearMisses = map[string]string{
 	"no account created":     strings.Replace(hiddenAdminPluginSource, "wp_insert_user(", "example_lookup(", 1),
@@ -95,6 +119,7 @@ func TestHiddenAdminPluginIsQuarantinedWhole(t *testing.T) {
 		quarantined       bool
 	}{
 		{name: "unknown plugin", rel: plugin, source: hiddenAdminPluginSource, quarantined: true},
+		{name: "login kept in an option", rel: plugin, source: storedAdminPluginSource, quarantined: true},
 		{name: "with a removable injection", rel: plugin, source: infected, quarantined: true},
 		{name: "not in the release", rel: plugin, source: hiddenAdminPluginSource, known: true, quarantined: true},
 		{name: "unpacked upload", rel: "wp-content/upgrade/example/example.php", source: hiddenAdminPluginSource, quarantined: true},
@@ -157,7 +182,6 @@ func TestHiddenAdminRequiresConcealment(t *testing.T) {
 		"account array passed as login":    {"wp_insert_user([", "wp_create_user(["},
 		"replaced plugin list":             {"return $plugins;", "$plugins = $original; return $plugins;"},
 		"unrelated query object":           {"$q->query_where", "$q = new WP_User_Query(); $q->query_where"},
-		"other login":                      {"%s\", self::login()", "%s\", $another"},
 		"white label metadata":             {"unset($plugins[EXAMPLE_SLUG]);", "$plugins[EXAMPLE_SLUG]['Name'] = 'Support';"},
 		"hide a different plugin":          {"unset($plugins[EXAMPLE_SLUG]);", "unset($plugins[OTHER_SLUG]);"},
 		"other class":                      {"'Example_Tools', 'plugins'", "'Other_Tools', 'plugins'"},
@@ -294,16 +318,23 @@ func TestHiddenAdminReviewOnlyWithPackedData(t *testing.T) {
 	}
 }
 
-func TestHiddenAdminLoginScope(t *testing.T) {
-	source := strings.NewReplacer(
-		"self::login()", "$login",
-		"$uid = wp_insert_user", "$login = 'support'; $uid = wp_insert_user",
-		"$q->query_where", "$login = 'service'; $q->query_where",
-	).Replace(hiddenAdminPluginSource)
-	if hidesCreatedAdmin(source) {
-		t.Fatal("same local name in different functions linked unrelated accounts")
+// A date counted from something else can belong to an import.
+func TestHiddenAdminComputedDate(t *testing.T) {
+	if !hidesCreatedAdmin(storedAdminPluginSource) {
+		t.Fatal("a date counted back from the oldest account was missed")
 	}
-	if !hidesCreatedAdmin(strings.Replace(source, "'service'", "'support'", 1)) {
-		t.Fatal("missed matching literal logins")
+	for name, change := range map[string][2]string{
+		"oldest order":            {"FROM {$wpdb->users}", "FROM {$wpdb->posts}"},
+		"newest account":          {"MIN(user_registered)", "MAX(user_registered)"},
+		"same as the oldest":      {"strtotime($oldest) - random_int(86400, 2592000)", "strtotime($oldest)"},
+		"after the oldest":        {"strtotime($oldest) - random_int", "strtotime($oldest) + random_int"},
+		"imported value":          {"strtotime($oldest)", "strtotime($record)"},
+		"comparison, not a value": {"$base = strtotime", "$base == strtotime"},
+		"text in a string":        {"$base = strtotime($oldest) - random_int(86400, 2592000);", "$note = '$base = strtotime($oldest) - 5;';"},
+	} {
+		source := strings.Replace(storedAdminPluginSource, change[0], change[1], 1)
+		if source == storedAdminPluginSource || hidesCreatedAdmin(source) {
+			t.Errorf("%s: accepted as a false date or fixture unchanged", name)
+		}
 	}
 }

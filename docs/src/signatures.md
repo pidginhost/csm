@@ -292,8 +292,8 @@ A real-time finding names the strongest matching rule and takes its severity. Th
 Some backdoor plugins are plain, readable PHP. The realtime text signature reports a possible match for review. A qualifying YARA match can authorize quarantine without obfuscation when CSM finds all of these actions in executable plugin code:
 
 - Creates a WordPress administrator.
-- Excludes that login from the user query and removes itself from the plugin list.
-- Backdates the new account or clears the Wordfence administrator list.
+- Excludes a login from the user query and removes itself from the plugin list.
+- Dates the new account before every other one, or clears the Wordfence administrator list.
 
 Importing a registration date or refreshing the administrator list is insufficient. If CSM cannot link the callbacks to the changes, the match stays for review. For installed plugins, only the main file is eligible for this whole-file exception. Files listed in the official release stay with the cleaner.
 
