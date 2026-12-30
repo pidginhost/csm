@@ -283,7 +283,9 @@ The cloud integration job is manual on `main` and can omit cPanel. Version tags 
 
 Release builds and preflight run in branch and tag pipelines, including scheduled and manually started runs. They are excluded from merge-request pipelines. Merge requests use the checks in the branch pipeline.
 
-The default suite executes on every pipeline, even when compiled packages are cached.
+A schedule that sets `ADVISORY_FEED=1` or `YARA_FORGE_MIRROR=1` runs only the jobs of that feed. Start the rules of a new job with `*skip-in-feed-schedules`, or extend `.go-cache` or `.branch-and-tag-pipelines` when it needs no rules of its own. A pipeline test fails for a job that does neither.
+
+The default suite executes on every other branch and tag pipeline, even when compiled packages are cached.
 
 ### Image jobs
 
