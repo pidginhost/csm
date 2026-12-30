@@ -189,11 +189,17 @@ func TestHiddenAdminRequiresConcealment(t *testing.T) {
 		"no login excluded":                {"%s\", self::login()", "%s\", ''"},
 		"missing prepare argument":         {"%s\", self::login()", "%s\","},
 		"replaced plugin list":             {"return $plugins;", "$plugins = $original; return $plugins;"},
+		"returns a different list":         {"unset($plugins[EXAMPLE_SLUG]);", "if ($preview) { unset($plugins[EXAMPLE_SLUG]); return array_values($original); }"},
 		"unrelated query object":           {"$q->query_where", "$q = new WP_User_Query(); $q->query_where"},
 		"white label metadata":             {"unset($plugins[EXAMPLE_SLUG]);", "$plugins[EXAMPLE_SLUG]['Name'] = 'Support';"},
 		"hide a different plugin":          {"unset($plugins[EXAMPLE_SLUG]);", "unset($plugins[OTHER_SLUG]);"},
 		"other class":                      {"'Example_Tools', 'plugins'", "'Other_Tools', 'plugins'"},
 		"other account selected":           {"$wpdb->update(", "$uid = $other; $wpdb->update("},
+		"dates imported accounts":          {update, "foreach ($ids as $uid) { " + update + " }"},
+		"dates imported accounts by key":   {update, "foreach ($rows as $uid => $row) { " + update + " }"},
+		"dates imported accounts by value": {update, "foreach ($ids as $name => $uid) { " + update + " }"},
+		"loop key shares the ID prefix":    {update, "foreach ($ids as $uidKey => $uid) { " + update + " }"},
+		"loop replaces plugin list":        {"unset($plugins[EXAMPLE_SLUG]);", "foreach ($lists as $plugins) { unset($plugins[EXAMPLE_SLUG]); }"},
 		"ordinary update of existing user": {"'user_login' =>", "'ID' => $existing, 'user_login' =>"},
 		"query only compares":              {"query_where .=", "query_where =="},
 		"unrelated user callback":          {"'Example_Tools', 'users'", "'Example_Tools', 'search'"},
@@ -220,6 +226,8 @@ func TestHiddenAdminCallbacks(t *testing.T) {
 		"named function":           {"['Example_Tools', 'plugins']", "'hide_tools'"},
 		"array callback":           {"['Example_Tools', 'plugins']", "array(Example_Tools::class, 'plugins')"},
 		"inline callback":          {"['Example_Tools', 'plugins']", "static function ($items) { unset($items[plugin_basename(__FILE__)]); return $items; }"},
+		"second removal":           {"unset($plugins[EXAMPLE_SLUG]);", "if ($preview) { unset($plugins[EXAMPLE_SLUG]); return $original; } unset($plugins[EXAMPLE_SLUG]);"},
+		"other variable in loop":   {"$wpdb->update(", "foreach ($ids as $uidKey) { log_id($uidKey); } $wpdb->update("},
 		"login expression spacing": {"%s\", self::login()", "%s\", self /* login */ :: login ( )"},
 		"predates other accounts":  {"gmdate('Y-m-d H:i:s', 1)", `gmdate('Y-m-d H:i:s', strtotime($wpdb->get_var("SELECT MIN(user_registered) FROM {$wpdb->users}")) - 86400)`},
 		"epoch literal":            {"gmdate('Y-m-d H:i:s', 1)", "'1970-01-01 00:00:00'"},
@@ -359,6 +367,7 @@ func TestHiddenAdminRejectsUnrelatedDates(t *testing.T) {
 		"query name suffix":       {"$oldest = $wpdb", "$oldest = $record; $not_oldest = $wpdb"},
 		"separate branch":         {stamp, "if ($estimate) { " + stamp + " return; } else { $base = $record; }"},
 		"oldest in a subset":      {"user_registered > '1980-01-01'", "ID = 42"},
+		"oldest recent signup":    {"1980-01-01", "2024-01-01"},
 		"offset added back":       {offset, "86400 + 172800"},
 		"zero offset":             {offset, "random_int(0, 0)"},
 		"negative offset":         {offset, "random_int(-86400, -1)"},
@@ -490,5 +499,51 @@ func TestHiddenAdminCraftedCost(t *testing.T) {
 	t.Logf("one account %s, %d accounts %s", one, adminCallLimit, many)
 	if many > 8*one {
 		t.Fatalf("%d accounts took %s, one took %s", adminCallLimit, many, one)
+	}
+}
+
+func TestHiddenAdminCallbackLimit(t *testing.T) {
+	const signature = "function plugins($plugins) {"
+	const body = "unset($plugins[EXAMPLE_SLUG]); return $plugins; }"
+	callback := signature + strings.Repeat(" ", adminTailLimit-len(signature)-len(body)) + body
+	for _, padding := range []string{"", " "} {
+		functions := map[string]string{"plugins": strings.Replace(callback, "{", "{"+padding, 1) + " function other() {}"}
+		param, code := adminCallbackBody(functions, "", "'plugins'")
+		if got := adminHidesPlugin(map[string]bool{"EXAMPLE_SLUG": true}, param, code); got != (padding == "") {
+			t.Errorf("callback length %d: matched = %v", adminTailLimit+len(padding), got)
+		}
+	}
+}
+
+func TestHiddenAdminCallbackReturnCost(t *testing.T) {
+	// All removals share one return. Later branches need no storage.
+	body := strings.Repeat("unset($p[SLUG]);", adminCallLimit) + "return $other;" + strings.Repeat("return $p;", 4096)
+	slugs := map[string]bool{"SLUG": true}
+	if allocs := testing.AllocsPerRun(3, func() {
+		if adminHidesPlugin(slugs, "$p", body) {
+			t.Fatal("a later return was linked to an earlier removal")
+		}
+	}); allocs > 2*adminCallLimit {
+		t.Fatalf("allocated %.0f times for a single relevant return", allocs)
+	}
+}
+
+// Many hooks may name one huge callback. Reading it again for each of them
+// would hold up the scanner.
+func TestHiddenAdminCallbackCost(t *testing.T) {
+	const hook = "add_filter('pre_user_query', ['Example_Tools', 'users'], 1);"
+	measure := func(hooks int) time.Duration {
+		source := strings.Replace(hiddenAdminPluginSource, "$q->query_where .=", strings.Repeat("$a = 'b';", 1<<17)+"$q->example .=", 1)
+		source = strings.Replace(source, hook, strings.Repeat(hook+"\n", hooks), 1)
+		start := time.Now()
+		if !hiddenAdminCandidate(source+"// query_where") || hidesCreatedAdmin(source+"// query_where") {
+			t.Fatal("the crafted file must reach the hooks and fail there")
+		}
+		return time.Since(start)
+	}
+	one, many := measure(1), measure(adminCallLimit-1)
+	t.Logf("one hook %s, %d hooks %s", one, adminCallLimit-1, many)
+	if many > 8*one {
+		t.Fatalf("%d hooks took %s, one took %s", adminCallLimit-1, many, one)
 	}
 }
