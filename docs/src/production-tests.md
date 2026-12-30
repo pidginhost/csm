@@ -240,6 +240,6 @@ Once tests stop and their results and journals are saved, the collector exits th
 
 ### Journal reader and package integrity behavior
 
-The journal reader starts after existing matching records. It also follows services with no prior records.
+The journal reader starts after existing matching records. It also follows services with no prior records. It delivers an entry it met half written without waiting for another log entry.
 
 Package integrity rechecks preserve a reported mismatch for the original finding even if that file is absent or not executable any more. Current file mode is not evidence that the modification was repaired.

@@ -1,0 +1,136 @@
+//go:build linux && journal && kernelintegration
+
+package maillog
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coreos/go-systemd/v22/sdjournal"
+)
+
+// unfinishedAppend replays one journald append in two steps, a step per wait:
+// the file counts the entry first and links it to its fields second.
+type unfinishedAppend struct {
+	*sdjournal.Journal
+	steps  []func()
+	cancel context.CancelFunc
+}
+
+func (j *unfinishedAppend) Wait(time.Duration) int {
+	if len(j.steps) == 0 {
+		j.cancel()
+		return sdjournal.SD_JOURNAL_NOP
+	}
+	j.steps[0]()
+	j.steps = j.steps[1:]
+	return sdjournal.SD_JOURNAL_APPEND
+}
+
+// A search that meets a half-written entry finds it once it is complete,
+// without waiting for another program to log something.
+func TestKernelJournalUnfinishedAppend(t *testing.T) {
+	run := func(args ...string) {
+		t.Helper()
+		if output, err := exec.CommandContext(t.Context(), args[0], args[1:]...).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v: %s", args[0], err, output)
+		}
+	}
+	ident := fmt.Sprint("csm-unfinished-", time.Now().UnixNano())
+	for _, message := range []string{"old", "new"} {
+		run("logger", "--socket-errors=on", "-t", ident, message)
+	}
+	run("journalctl", "--sync")
+
+	// Offsets are from systemd's documented journal file format.
+	const headerEntries, compact = 152, 1 << 4
+	field := []byte("SYSLOG_IDENTIFIER=" + ident)
+	var content []byte
+	linked := 0
+	for _, dir := range journalDirs {
+		files, _ := filepath.Glob(filepath.Join(dir, "*", "*.journal"))
+		for _, file := range files {
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := bytes.Index(data, field)
+			if at < 0 {
+				continue
+			}
+			content, linked = data, at-8
+			if binary.LittleEndian.Uint32(data[12:])&compact != 0 {
+				linked -= 8
+			}
+		}
+	}
+	if content == nil || binary.LittleEndian.Uint64(content[linked:]) != 2 {
+		t.Fatal("no journal file links both entries to their program")
+	}
+	path := filepath.Join(t.TempDir(), "system.journal")
+	put := func(offset int, value uint64) func() {
+		return func() {
+			binary.LittleEndian.PutUint64(content[offset:], value)
+			file, err := os.OpenFile(path, os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = file.Close() }()
+			if _, err := file.WriteAt(content[offset:offset+8], int64(offset)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	entries := binary.LittleEndian.Uint64(content[headerEntries:])
+	binary.LittleEndian.PutUint64(content[linked:], 1)
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	j, err := sdjournal.NewJournalFromFiles(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Not before the open, which checks the count against the entry list.
+	put(headerEntries, entries-1)()
+	boot, err := j.GetBootID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	refilter := func() error {
+		j.FlushMatches()
+		return addJournalMatches(j, followMatches(nil, []string{ident}, boot))
+	}
+	if err := refilter(); err != nil {
+		t.Fatal(err)
+	}
+	if err := seekJournalTail(j); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	queue := NewQueue()
+	out := queue.channel()
+	NewJournalReaderFor(nil, []string{ident}, queue).loop(ctx, &followJournal{journalEntries: &unfinishedAppend{
+		Journal: j,
+		steps:   []func(){put(headerEntries, entries), put(linked, 2), func() {}, func() {}},
+		cancel:  cancel,
+	}, refilter: refilter}, out)
+	var got []string
+	for line := range out {
+		_, message, _ := strings.Cut(line.Message, ": ")
+		got = append(got, message)
+		line.Process(func(Line) bool { return true })
+	}
+	if len(got) != 1 || got[0] != "new" {
+		t.Fatalf("read %q, want only the new entry", got)
+	}
+}

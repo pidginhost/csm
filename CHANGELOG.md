@@ -27,6 +27,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP Shield lets more legitimate requests through when plugins store callbacks for later or reuse names in separate functions.
 - Mail alerts report the same local delivery for every recipient of a large mailing list.
 - CSM no longer pairs crawler checks with unrelated redirects in other sections.
+- On a quiet server, a mail, SSH, FTP or haproxy journal entry is no longer sometimes held back until another program logs something.
 
 ### Security
 

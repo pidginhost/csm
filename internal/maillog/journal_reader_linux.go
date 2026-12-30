@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/coreos/go-systemd/v22/sdjournal"
@@ -51,15 +52,34 @@ func (r *JournalReader) Run(ctx context.Context) (<-chan Line, error) {
 		close(out)
 		return nil, err
 	}
+	boot, err := j.GetBootID()
+	if err != nil {
+		_ = j.Close()
+		close(out)
+		return nil, fmt.Errorf("boot id: %w", err)
+	}
+	live := followMatches(r.units, r.identifiers, boot)
+	refilter := func() error {
+		j.FlushMatches()
+		return addJournalMatches(j, live)
+	}
+	// A start before this boot reads the older entries first. followJournal
+	// narrows the filter once it has read them all.
 	placed := false
-	if r.after == JournalHead {
-		err = j.SeekHead()
-		placed = true
-	} else if r.after != "" {
+	switch {
+	case r.after == JournalHead:
+		placed, err = true, j.SeekHead()
+	case strings.Contains(r.after, ";b="+boot+";"):
+		if err = refilter(); err == nil {
+			placed, err = seekAfter(j, r.after)
+		}
+	case r.after != "":
 		placed, err = seekAfter(j, r.after)
 	}
 	if err == nil && !placed {
-		err = seekJournalTail(j)
+		if err = refilter(); err == nil {
+			err = seekJournalTail(j)
+		}
 	}
 	if err != nil {
 		_ = j.Close()
@@ -68,7 +88,7 @@ func (r *JournalReader) Run(ctx context.Context) (<-chan Line, error) {
 	}
 
 	r.queue.file.replaced()
-	go r.loop(ctx, j, out)
+	go r.loop(ctx, &followJournal{journalEntries: j, refilter: refilter}, out)
 	return out, nil
 }
 
@@ -138,6 +158,38 @@ type journalEntries interface {
 	Close() error
 }
 
+// followJournal sets the filter again after each end of the journal. journald
+// counts a new entry before it links the entry to its fields. A search in
+// between finds nothing, and libsystemd then skips the file until the count
+// changes again. Setting the filter drops that shortcut and keeps the place.
+type followJournal struct {
+	journalEntries
+	refilter func() error
+	ended    bool
+}
+
+func (j *followJournal) Next() (uint64, error) {
+	if j.ended {
+		if err := j.refilter(); err != nil {
+			return 0, err
+		}
+	}
+	n, err := j.journalEntries.Next()
+	j.ended = n == 0
+	return n, err
+}
+
+// followMatches selects this boot's entries only. A new search orders entries
+// of other boots by wall clock, so after a clock correction it would read old
+// ones again.
+func followMatches(units, identifiers []string, boot string) [][]string {
+	groups := journalMatchGroups(units, identifiers, nil)
+	for i := range groups {
+		groups[i] = append(groups[i], "_BOOT_ID="+boot)
+	}
+	return groups
+}
+
 func (r *JournalReader) loop(ctx context.Context, j journalEntries, out chan<- Line) {
 	defer close(out)
 	r.queue.journal.begin()
@@ -202,23 +254,28 @@ func openJournal(units, identifiers []string, rules []SenderRule) (*sdjournal.Jo
 	if err != nil {
 		return nil, fmt.Errorf("opening journal: %w", err)
 	}
-	groups := journalMatchGroups(units, identifiers, rules)
+	if err = addJournalMatches(j, journalMatchGroups(units, identifiers, rules)); err != nil {
+		_ = j.Close()
+		return nil, err
+	}
+	return j, nil
+}
+
+func addJournalMatches(j *sdjournal.Journal, groups [][]string) error {
 	for i, group := range groups {
 		for _, match := range group {
-			if err = j.AddMatch(match); err != nil {
-				_ = j.Close()
-				return nil, fmt.Errorf("AddMatch %s: %w", match, err)
+			if err := j.AddMatch(match); err != nil {
+				return fmt.Errorf("AddMatch %s: %w", match, err)
 			}
 		}
 		if i == len(groups)-1 {
 			continue
 		}
-		if err = j.AddDisjunction(); err != nil {
-			_ = j.Close()
-			return nil, fmt.Errorf("AddDisjunction: %w", err)
+		if err := j.AddDisjunction(); err != nil {
+			return fmt.Errorf("AddDisjunction: %w", err)
 		}
 	}
-	return j, nil
+	return nil
 }
 
 // ReadJournalTail returns the newest n entries of the units and identifiers
