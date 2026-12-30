@@ -774,8 +774,9 @@ function removeSubnet(cidr) {
 
 function unblockIP(ip) {
     CSM.confirm('Unblock ' + ip + '?').then(function() {
-        CSM.post('/api/v1/unblock-ip', { ip: ip }).then(function() {
-            CSM.toast('Unblocked ' + ip, 'success');
+        CSM.post('/api/v1/unblock-ip', { ip: ip }).then(function(data) {
+            if (data && data.warning) CSM.toast('Unblocked ' + ip + '; ' + data.warning, 'warning');
+            else CSM.toast('Unblocked ' + ip, 'success');
             refreshFirewallData();
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
     }).catch(function(err) {

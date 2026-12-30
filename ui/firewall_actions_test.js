@@ -296,3 +296,19 @@ test('the configuration summary heads each value with its setting', async () => 
         ['row', 'Country block', 'XX'], ['row', 'DynDNS allow', 'none'], ['row', 'Port flood rules', '2']
     ]);
 });
+
+for (const [name, warning, want] of [
+    ['a plain unblock reports success', undefined,
+        { message: 'Unblocked 203.0.113.5', kind: 'success' }],
+    ['unblock warns when a blocked subnet still drops the address', SUBNET_WARNING,
+        { message: 'Unblocked 203.0.113.5; ' + SUBNET_WARNING, kind: 'warning' }],
+]) {
+    test(name, async () => {
+        const { page, toasts } = await blocksPage([{ ip: '203.0.113.5', reason: 'scanner', source: 'cli' }]);
+        page.document.querySelector('.fw-unblock-btn').click();
+        await settle();
+        page.respond('/api/v1/unblock-ip', 200, { ok: true, ip: '203.0.113.5', warning });
+        await settle();
+        assert.deepEqual(toasts, [want]);
+    });
+}

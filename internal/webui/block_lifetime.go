@@ -6,34 +6,55 @@ import (
 	"net"
 	"time"
 
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/store"
 )
 
-func (s *Server) blockIPPreservingLifetime(ip, reason string, ttl time.Duration) error {
-	if ttl > 0 {
-		if guarded, ok := s.blocker.(lifetimeKeepingBlocker); ok {
-			err := guarded.BlockIPForcePreserveLifetime(ip, reason, firewall.SourceWebUI, ttl)
-			checks.ObserveOperatorBlock(err, checks.BlockSourceWebUI)
-			return err
+// lifetimeBlocker is the blocker with the guard that keeps a longer block.
+// The live engine checks under its own lock. Test blockers and integrations
+// without that method still honor the persisted lifetime.
+func (s *Server) lifetimeBlocker() blockop.Firewall {
+	if s.blocker == nil {
+		return nil
+	}
+	if _, ok := s.blocker.(blockop.LifetimeKeeper); ok {
+		return s.blocker
+	}
+	return savedLifetimeBlocker{s.blocker, s.cfg.StatePath}
+}
+
+type savedLifetimeBlocker struct {
+	blockop.Firewall
+	statePath string
+}
+
+func (b savedLifetimeBlocker) BlockIPForce(ip, reason, source string, ttl time.Duration) error {
+	if f, ok := b.Firewall.(blockop.ForceBlocker); ok {
+		return f.BlockIPForce(ip, reason, source, ttl)
+	}
+	return b.BlockIP(ip, reason, ttl)
+}
+
+func (b savedLifetimeBlocker) BlockIPForcePreserveLifetime(ip, reason, source string, ttl time.Duration) error {
+	blocks, err := snapshotFirewallBlocks(b.statePath)
+	if err != nil {
+		return err
+	}
+	if entry, ok := blocks[ip]; ok {
+		if entry.ExpiresAt.IsZero() {
+			return firewall.ErrPermanentBlock
 		}
-		// Test blockers and integrations without the engine extension still
-		// honor the persisted lifetime. The live engine checks under its lock.
-		blocks, err := snapshotFirewallBlocks(s.cfg.StatePath)
-		if err != nil {
-			return err
-		}
-		if entry, ok := blocks[ip]; ok {
-			if entry.ExpiresAt.IsZero() {
-				return firewall.ErrPermanentBlock
-			}
-			if time.Until(entry.ExpiresAt) > ttl {
-				return firewall.ErrLongerBlock
-			}
+		if time.Until(entry.ExpiresAt) > ttl {
+			return firewall.ErrLongerBlock
 		}
 	}
-	return blockIPForOperator(s.blocker, ip, reason, ttl)
+	return b.BlockIPForce(ip, reason, source, ttl)
+}
+
+func (s *Server) blockIPPreservingLifetime(ip, reason string, ttl time.Duration) error {
+	return blockop.ForceBlock(s.lifetimeBlocker(), ip, reason, firewall.SourceWebUI, ttl, true)
 }
 
 func snapshotFirewallBlocks(statePath string) (map[string]firewall.BlockedEntry, error) {
@@ -150,7 +171,7 @@ func (s *Server) restoreBlock(ip string, expected, prior *firewall.BlockedEntry)
 		// Zero would mean permanent.
 		ttl = max(time.Until(prior.ExpiresAt), time.Nanosecond)
 	}
-	return blockIPForOperator(s.blocker, ip, prior.Reason, ttl)
+	return blockop.ForceBlock(s.blocker, ip, prior.Reason, firewall.SourceWebUI, ttl, false)
 }
 
 func (s *Server) blockIPForUndo(ip, reason string, ttl time.Duration) (*firewall.BlockedEntry, *firewall.BlockedEntry, error) {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/state"
@@ -558,7 +559,7 @@ func (s *Server) undoBulkReblock(ips []string, reason string, timeout time.Durat
 		if _, err := parseAndValidateIP(ip); err != nil {
 			continue
 		}
-		if err := blockIPForOperator(s.blocker, ip, reason, timeout); err != nil {
+		if err := blockop.ForceBlock(s.blocker, ip, reason, firewall.SourceWebUI, timeout, false); err != nil {
 			warnings = append(warnings, ip+": "+err.Error())
 			continue
 		}

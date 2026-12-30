@@ -12,12 +12,6 @@ import (
 // time: renaming an engine method fails the build instead of quietly turning
 // a Web UI action into a 503 or a skipped step.
 type (
-	forceBlocker interface {
-		BlockIPForce(ip, reason, source string, timeout time.Duration) error
-	}
-	lifetimeKeepingBlocker interface {
-		BlockIPForcePreserveLifetime(ip, reason, source string, timeout time.Duration) error
-	}
 	undoableBlocker interface {
 		BlockIPForUndo(ip, reason string, timeout time.Duration) (before, after *firewall.BlockedEntry, err error)
 	}
@@ -60,15 +54,10 @@ type (
 	blockFlusher interface {
 		FlushBlocked() error
 	}
-	cloudflareChecker interface {
-		CloudflareCovers(ip string) bool
-	}
 )
 
 var (
 	_ IPBlocker                  = (*firewall.Engine)(nil)
-	_ forceBlocker               = (*firewall.Engine)(nil)
-	_ lifetimeKeepingBlocker     = (*firewall.Engine)(nil)
 	_ undoableBlocker            = (*firewall.Engine)(nil)
 	_ undoableUnblocker          = (*firewall.Engine)(nil)
 	_ selfUnbanner               = (*firewall.Engine)(nil)
@@ -83,5 +72,4 @@ var (
 	_ subnetReader               = (*firewall.Engine)(nil)
 	_ conditionalSubnetUnblocker = (*firewall.Engine)(nil)
 	_ blockFlusher               = (*firewall.Engine)(nil)
-	_ cloudflareChecker          = (*firewall.Engine)(nil)
 )

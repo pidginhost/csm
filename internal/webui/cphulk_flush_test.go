@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pidginhost/csm/internal/blockop"
 )
 
 // hangingWhmapi1 puts a whmapi1 on PATH that records its arguments and then
@@ -91,9 +93,9 @@ func TestCphulkFlushDoesNotHoldTheActionLock(t *testing.T) {
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
-			free := s.threatActionMu.TryLock()
+			free := blockop.ActionMutex().TryLock()
 			if free {
-				s.threatActionMu.Unlock()
+				blockop.ActionMutex().Unlock()
 			}
 			release()
 			if status := <-done; status != http.StatusOK {

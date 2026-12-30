@@ -471,6 +471,18 @@ mdbook serve              # local preview at http://localhost:3000
 | State | `state.Store` handles finding dedup, alert throttling, baseline tracking and latest findings persistence. It is passed to subsystems at init. |
 | Logging | New code should use `internal/log`, which wraps `log/slog`. Legacy `fmt.Fprintf(os.Stderr, "[%s] ...", ts())` call sites remain valid until migrated. |
 
+### Operator block and unblock
+
+A manual block or unblock of one address goes through `internal/blockop`, whether it comes from the CLI or the Web UI. The package validates the address, makes the firewall change and writes the records that follow it. Callers keep request parsing, permissions, their own audit log and the wording of the reply.
+
+- `blockop.Begin` waits for other operator actions on addresses and `End` lets the next one run. Read the request before `Begin`. Call `End` before slow follow-up work such as the cPHulk flush.
+- An error means the firewall did not make the change. A record that fails afterwards is in `Result.Failures`: log it and report success, because an error would invite a retry.
+- The Web UI refuses to block private addresses. The CLI may block them.
+- The Threat page never shortens a longer block (`KeepLonger`). The other callers replace it.
+- `internal/blockop/blockoptest` holds the contract both callers must pass. Run it for any new caller.
+
+Bulk actions, undo, whitelisting and `clear-ip` still call the firewall themselves. In the Web UI they take the same lock.
+
 ### Web UI code
 
 - The Web UI is vanilla JS with no framework and no build step. It uses the Tabler CSS framework.

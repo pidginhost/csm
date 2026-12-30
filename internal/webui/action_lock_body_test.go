@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/firewall/rollback"
 	"github.com/pidginhost/csm/internal/integrity"
 	"github.com/pidginhost/csm/internal/store"
@@ -60,7 +61,7 @@ func TestSlowRequestBodyDoesNotHoldOperatorActions(t *testing.T) {
 			go func() { defer close(done); tc.handler(s)(w, req) }()
 			<-body.reading
 
-			free := s.threatActionMu.TryLock()
+			free := blockop.ActionMutex().TryLock()
 			if !free {
 				t.Error("other operator actions wait for this request body")
 			}
@@ -74,7 +75,7 @@ func TestSlowRequestBodyDoesNotHoldOperatorActions(t *testing.T) {
 					t.Errorf("ran while another action held the lock: %d %s", w.Code, w.Body.String())
 				case <-time.After(50 * time.Millisecond):
 				}
-				s.threatActionMu.Unlock()
+				blockop.ActionMutex().Unlock()
 			}
 			<-done
 		})

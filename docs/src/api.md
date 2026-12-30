@@ -1792,6 +1792,8 @@ POST /api/v1/firewall/unban          Unblock IP + flush cphulk; admin or unban s
 POST /api/v1/firewall/cphulk-clear   Flush cphulk bans only
 ```
 
+`block-ip` and `unblock-ip` return `warning` when the change is live but does not have its full effect. For example, Cloudflare still carries web traffic from a blocked address, or a blocked subnet still drops an unblocked one. Do not repeat the request.
+
 The audit log reports each `timestamp` as an RFC 3339 instant in UTC, and the block or allow lifetime as `duration_seconds`. Blocked addresses, subnets and allow rules carry `expires_at`, which is left out for a permanent entry.
 
 ## ModSecurity

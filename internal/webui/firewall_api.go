@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -222,8 +223,7 @@ func (s *Server) apiFirewallAllowIP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
+	defer s.lockThreatActions()()
 	if dur > 0 {
 		allower, ok := s.blocker.(ipTempAllower)
 		if !ok || allower == nil {
@@ -276,8 +276,7 @@ func (s *Server) apiFirewallRemoveAllow(w http.ResponseWriter, r *http.Request) 
 	// Audit, incident and threat records key on the canonical spelling.
 	req.IP = parsedIP.String()
 
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
+	defer s.lockThreatActions()()
 	allower, ok := s.blocker.(allowRemover)
 	if !ok || allower == nil {
 		writeJSONError(w, "Firewall allow rules are not available", http.StatusServiceUnavailable)
@@ -507,8 +506,7 @@ func (s *Server) apiFirewallRemoveSubnet(w http.ResponseWriter, r *http.Request)
 
 // apiFirewallFlush clears all blocked IPs.
 func (s *Server) apiFirewallFlush(w http.ResponseWriter, r *http.Request) {
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
+	defer s.lockThreatActions()()
 
 	if r.Method != http.MethodPost {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -756,24 +754,22 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 	// address's mail failure history, so renewed spraying is blocked again.
 	// Only an admin credential makes this an operator release.
 	admin := s.adminCredential(r)
-	unlock := s.lockThreatActions()
-	defer unlock()
-	if s.blocker != nil {
-		var unblockErr error
-		if admin {
-			unblockErr = s.blocker.UnblockIP(req.IP)
-		} else if u, ok := s.blocker.(selfUnbanner); ok {
-			unblockErr = u.UnbanIP(req.IP)
-		} else {
-			writeJSONError(w, "Self-service unban is not supported", http.StatusNotImplemented)
-			return
-		}
-		if unblockErr != nil {
-			writeJSONError(w, "Failed to unblock IP: "+unblockErr.Error(), http.StatusInternalServerError)
-			return
-		}
+	action := s.beginOperatorAction()
+	defer action.End()
+	res, err := action.UnblockAddress(blockop.UnblockRequest{IP: req.IP, Source: firewall.SourceWebUI, SelfService: !admin})
+	switch {
+	case errors.Is(err, blockop.ErrUnavailable):
+		// Nothing is blocked while the firewall is off; the stale automatic
+		// record still goes.
+		checks.DropAutoBlockThreatRow(req.IP)
+	case errors.Is(err, blockop.ErrSelfServiceUnsupported):
+		writeJSONError(w, "Self-service unban is not supported", http.StatusNotImplemented)
+		return
+	case err != nil:
+		writeJSONError(w, "Failed to unblock IP: "+err.Error(), http.StatusInternalServerError)
+		return
 	}
-	checks.DropAutoBlockThreatRow(req.IP)
+	logRecordFailures(res)
 
 	// 2. Also remove covering subnet blocks that CSM added automatically:
 	// a legacy automatic row, or a range admission applied and confirmed.
@@ -832,7 +828,7 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 		details += ", kept subnet " + cidr
 	}
 	s.auditLog(r, "firewall_unban", req.IP, details)
-	unlock()
+	action.End()
 	_ = flushCphulk(req.IP) // best effort: the unblock is what was asked
 	writeJSON(w, result)
 }

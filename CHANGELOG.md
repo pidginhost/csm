@@ -62,9 +62,11 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Test reports now show fresh package times for race detection and coverage separately.
 - Brute force abuse reports now include webmail attacks, mail server bans and mailbox logins that follow password guessing.
 - Suppression rules no longer stop abuse reports. To keep an address out of reports, add it to the allow list.
+- Blocking or unblocking one address with `csm firewall` now waits until a running Web UI action finishes.
 
 ### Fixed
 
+- The Web UI now warns when an address you unblocked is still dropped by a blocked subnet.
 - Cross-account scan summaries now exclude muted findings.
 - The service audit no longer suggests disabling firewalld.
 - The security update check no longer calls a repository outdated when its last refresh found nothing new.

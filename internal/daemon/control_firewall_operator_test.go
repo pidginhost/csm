@@ -22,6 +22,11 @@ func (f *cliFirewall) BlockIPForce(ip, reason, source string, timeout time.Durat
 	return f.err
 }
 
+func (f *cliFirewall) BlockIP(ip, _ string, _ time.Duration) error {
+	f.calls = append(f.calls, "automatic block "+ip)
+	return nil
+}
+
 func (f *cliFirewall) UnblockIP(ip string) error {
 	f.calls = append(f.calls, "unblock "+ip)
 	return f.err
