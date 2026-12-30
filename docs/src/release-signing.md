@@ -1,9 +1,10 @@
 # Release Signing
 
-CSM has two separate signing paths:
+CSM uses separate keys for three kinds of signatures.
 
 - Package repository signing covers the normal APT/DNF install path.
 - Detached Ed25519 artifact signatures cover raw binaries, tarballs, and package files downloaded outside the package manager.
+- The [advisory feed](#advisory-feed) has its own Ed25519 key.
 
 Do not reuse keys between these paths. The package repositories use GPG because APT and DNF verify repository metadata that way. Detached release signatures use Ed25519 to authenticate the artifact bytes. The standalone scripts use OpenSSL or a supported fallback verifier.
 
@@ -71,7 +72,7 @@ To withdraw a bad release, run the job once with `YARA_FORGE_REPUBLISH` set to t
 
 Schedule `ADVISORY_FEED=1` on the protected default branch. The build downloads and converts the [sources](supply-chain-advisories.md#the-downloaded-feed). The publish job signs the result and keeps the last seven versions.
 
-Public key in hex form, the default of `advisories.signing_key`:
+CSM uses this hex public key by default only for the project feed URL. Set `advisories.signing_key` explicitly for [other mirrors](supply-chain-advisories.md#the-downloaded-feed).
 
 ```text
 c3a369100f20d9b67f2a56205cfca207ad465e6b2fc784304816fe216ca4906b

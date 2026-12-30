@@ -71,13 +71,32 @@ func writeFeedFile(t *testing.T, cfg *config.Config, data []byte) {
 }
 
 func TestAdvisoryDoctorMissingKey(t *testing.T) {
-	cfg, err := config.LoadBytes([]byte("hostname: test\n"))
+	cfg, err := config.LoadBytes([]byte("hostname: test\nadvisories:\n  url: https://mirror.example/{version}/feed\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg.StatePath = t.TempDir()
-	cfg.Advisories.SigningKey = ""
 	if got := advisoryDoctorCheck(cfg, time.Now()); got.Status != "warn" || !strings.Contains(got.Fix, "advisories.signing_key") {
 		t.Errorf("missing key advice: %+v", got)
+	}
+}
+
+func TestAdvisoryDoctorMissingFeed(t *testing.T) {
+	for name, settings := range map[string]string{
+		"defaults":  "",
+		"empty key": "advisories:\n  signing_key: ''\n",
+		"custom":    "advisories:\n  url: https://mirror.example/{version}/feed\n  signing_key: " + strings.Repeat("ab", 32) + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := config.LoadBytes([]byte("hostname: test\n" + settings))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.StatePath = t.TempDir()
+			got := advisoryDoctorCheck(cfg, time.Now())
+			if got.Status != "warn" || !strings.Contains(got.Fix, "journalctl") || !strings.Contains(got.Fix, "HTTPS") || strings.Contains(got.Fix, "signing_key") {
+				t.Errorf("missing feed advice: %+v", got)
+			}
+		})
 	}
 }

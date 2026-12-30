@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -28,22 +30,72 @@ func TestAdvisoriesDefaults(t *testing.T) {
 func TestAdvisoriesDefaultSigningKey(t *testing.T) {
 	own := strings.Repeat("ab", 32)
 	for name, tc := range map[string]struct{ yaml, want string }{
-		"unset":      {"", DefaultAdvisorySigningKey},
-		"empty":      {"advisories:\n  signing_key: \"\"\n", DefaultAdvisorySigningKey},
-		"own mirror": {"advisories:\n  signing_key: " + own + "\n", own},
+		"unset":           {"", DefaultAdvisorySigningKey},
+		"empty":           {"advisories:\n  signing_key: \"\"\n", DefaultAdvisorySigningKey},
+		"project URL":     {"advisories:\n  url: " + DefaultAdvisoryURL + "\n", DefaultAdvisorySigningKey},
+		"padded URL":      {"advisories:\n  url: ' " + DefaultAdvisoryURL + " '\n", DefaultAdvisorySigningKey},
+		"key override":    {"advisories:\n  signing_key: " + own + "\n", own},
+		"own mirror":      {"advisories:\n  url: https://mirror.example/{version}/feed\n  signing_key: " + own + "\n", own},
+		"project replica": {"advisories:\n  url: https://mirror.example/{version}/feed\n  signing_key: " + DefaultAdvisorySigningKey + "\n", DefaultAdvisorySigningKey},
 	} {
 		cfg, err := LoadBytes([]byte("hostname: test\n" + tc.yaml))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if cfg.Advisories.SigningKey == "" || cfg.Advisories.SigningKey != tc.want {
-			t.Errorf("%s: signing key = %q, want %q", name, cfg.Advisories.SigningKey, tc.want)
+			t.Errorf("%s: wrong advisory verification key", name)
 		}
 		for _, r := range Validate(cfg) {
 			if strings.HasPrefix(r.Field, "advisories.") {
 				t.Errorf("%s: %v", name, r)
 			}
 		}
+	}
+}
+
+// Previously a custom URL without a key made no requests. It must still
+// load on upgrade, including when a drop-in selects the mirror.
+func TestAdvisoriesCustomMirrorWithoutKey(t *testing.T) {
+	const mirror = "https://mirror.example/{version}/feed"
+	const custom = "advisories:\n  url: " + mirror + "\n"
+	for name, tc := range map[string]struct {
+		main, fragment string
+		disabled       bool
+	}{
+		"omitted key":      {main: custom},
+		"empty key":        {main: custom + "  signing_key: ''\n"},
+		"URL from drop-in": {main: "advisories:\n  url: " + DefaultAdvisoryURL + "\n", fragment: custom},
+		"key cleared":      {main: custom + "  signing_key: " + strings.Repeat("ab", 32) + "\n", fragment: "advisories:\n  signing_key: null\n"},
+		"disabled":         {main: custom + "  enabled: false\n", disabled: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.fragment != "" {
+				if err := os.WriteFile(filepath.Join(dir, "10-mirror.yaml"), []byte(tc.fragment), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, err := LoadBytesWithDir([]byte("hostname: test\n"+tc.main), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Advisories.URL != mirror || cfg.Advisories.SigningKey != "" {
+				t.Error("custom URL without a key must keep its URL and have no verification key")
+			}
+			enabled := !tc.disabled
+			if cfg.AdvisoriesEnabled() != enabled {
+				t.Errorf("advisories enabled = %v, want %v", cfg.AdvisoriesEnabled(), enabled)
+			}
+			results := ValidateDaemonStartup(cfg)
+			for _, r := range results {
+				if r.Level == "error" {
+					t.Errorf("upgrade blocked by %s: %s", r.Field, r.Message)
+				}
+			}
+			if hasResult(results, "warn", "advisories.signing_key") != enabled {
+				t.Errorf("expected a missing key warning only for enabled downloads, enabled=%v", enabled)
+			}
+		})
 	}
 }
 
@@ -86,6 +138,8 @@ func TestEgressWarnsWhenAdvisoryPortIsClosed(t *testing.T) {
 	cfg := egressTestConfig([]int{53})
 	cfg.Advisories.URL = DefaultAdvisoryURL
 	assertWarnMentions(t, egressWarnings(cfg), "firewall.tcp_out", "advisories.url")
+	cfg.Advisories.URL = " " + DefaultAdvisoryURL + " "
+	assertWarnMentions(t, egressWarnings(cfg), "firewall.tcp_out", "advisories.url")
 	off := false
 	cfg.Advisories.Enabled = &off
 	for _, w := range egressWarnings(cfg) {
@@ -93,4 +147,16 @@ func TestEgressWarnsWhenAdvisoryPortIsClosed(t *testing.T) {
 			t.Errorf("warned about a disabled download: %v", w)
 		}
 	}
+}
+
+func TestAdvisoryEgressNeedsMirrorKey(t *testing.T) {
+	cfg := egressTestConfig([]int{53})
+	cfg.Advisories.URL = "https://mirror.example:8443/{version}/feed"
+	for _, w := range egressWarnings(cfg) {
+		if strings.Contains(w.Message, "advisories.url") {
+			t.Errorf("asked to open a port for a mirror the updater cannot contact: %v", w)
+		}
+	}
+	cfg.Advisories.SigningKey = strings.Repeat("ab", 32)
+	assertWarnMentions(t, egressWarnings(cfg), "firewall.tcp_out", "advisories.url", "8443")
 }

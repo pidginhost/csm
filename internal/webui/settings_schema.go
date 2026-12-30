@@ -420,7 +420,7 @@ var settingsSections = []SettingsSection{
 		Restart:  true,
 		Fields: []SettingsField{
 			{YAMLPath: "enabled", Type: "bool", Label: "Download vulnerability data", Nullable: true, Help: "Default on. Signed daily data on vulnerable WordPress plugins and on npm and Composer packages. Off leaves only the list built into CSM and your own file."},
-			{YAMLPath: "url", Type: "string", Label: "Mirror URL", Help: "Must hold a {version} directory."},
+			{YAMLPath: "url", Type: "string", Label: "Mirror URL", Help: "The project feed has a built-in verification key. Other HTTPS mirrors need a {version} directory and advisories.signing_key in csm.yaml or a drop-in."},
 			{YAMLPath: "max_age", Type: "string", Label: "Warn when older than", Placeholder: "168h"},
 		},
 	},

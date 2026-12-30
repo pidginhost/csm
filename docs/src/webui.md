@@ -98,6 +98,8 @@ The page shows the saved values with `conf.d` merged. A note under a field says 
 
 Commands, file paths, sockets and environment variable names are read-only here. Edit them in `csm.yaml` or the drop-in that sets them. Changing the rspamd or upstream address requires entering its credential again.
 
+Under **Vulnerability data**, the project feed uses a built-in key by default. To enable a [custom mirror](supply-chain-advisories.md#the-downloaded-feed), set its public key in the configuration first. The mirror changes at restart.
+
 A save edits only the values you changed in `csm.yaml`:
 
 - A setting you did not touch is never written, also when it is missing from the file. A switch that has its own default when unset shows **Default (enabled)**, **Enabled** or **Disabled**.

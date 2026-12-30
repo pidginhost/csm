@@ -1738,6 +1738,11 @@ func ValidateDeep(cfg *Config) []ValidationResult {
 // For any section without deep probes, returns nil.
 func ValidateDeepSection(cfg *Config, section string) []ValidationResult {
 	switch section {
+	case "advisories":
+		// The URL is editable in Settings. The verification key is set in YAML.
+		if cfg.AdvisoriesEnabled() && cfg.advisoryMirrorNeedsKey() {
+			return []ValidationResult{{"error", "advisories.url", "set advisories.signing_key in csm.yaml or a drop-in for a custom mirror, or clear the URL to use the project feed"}}
+		}
 	case "alerts":
 		var results []ValidationResult
 		if cfg.Alerts.Email.Enabled {
@@ -2203,6 +2208,10 @@ func validateSignatureURL(raw string, allowTemplates bool) error {
 	return validateSignaturesHost(host)
 }
 
+func (cfg *Config) advisoryMirrorNeedsKey() bool {
+	return cfg.Advisories.SigningKey == "" && !cfg.usesProjectAdvisoryFeed()
+}
+
 func validateAdvisories(cfg *Config) []ValidationResult {
 	var results []ValidationResult
 	fail := func(field, message string) {
@@ -2214,6 +2223,8 @@ func validateAdvisories(cfg *Config) []ValidationResult {
 			fail("url", err.Error())
 		} else if !strings.Contains(a.URL, "/{version}/") {
 			fail("url", "must hold a {version} directory, with a file named latest beside the versions")
+		} else if cfg.AdvisoriesEnabled() && cfg.advisoryMirrorNeedsKey() {
+			results = append(results, ValidationResult{"warn", "advisories.signing_key", "CSM will not contact the custom advisory mirror without its public key"})
 		}
 	}
 	if a.SigningKey != "" {

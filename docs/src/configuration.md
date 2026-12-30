@@ -1085,7 +1085,7 @@ backdoor_ports: [4444,5555,55553,55555,31337]  # ports indicating backdoor activ
 advisories:
   enabled: true                         # download signed advisories daily; restart required
   url: "https://mirrors.pidginhost.com/csm/advisories/{version}/advisories.json.gz"  # needs a {version} directory with a file named latest beside it
-  # signing_key:                        # hex Ed25519 public key (default: the project's feed key); set it only for your own mirror
+  # signing_key:                        # hex Ed25519 public key required for custom URLs. The project URL has a built-in key.
   max_age: "168h"                       # csm doctor warns when the data is older
 
 # --- Update check ---
