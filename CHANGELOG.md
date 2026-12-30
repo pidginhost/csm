@@ -34,6 +34,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Mail filter checks now also report filters that send a copy of incoming mail outside in a new message or an automatic reply.
 - Forwarder checks now read the lists that aliases include and report external addresses and commands in them. Review any include reported as unchecked.
 - Mail scanning no longer mistakes text that the mail server stores with a queued message for its headers.
+- PHP Shield now also blocks scripts that copy, pad or pipe a function name from the visitor before calling it.
 
 ## [4.26.0] - 2026-12-30
 
