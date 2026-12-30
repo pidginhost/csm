@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -180,7 +181,14 @@ func (j *FirewallJournal) BeginFirewallAction(rec firewall.JournalRecord) error 
 				return err
 			}
 		}
-		if err := tx.Bucket(journalOrder).Put(journalOrderKey(rec), nil); err != nil {
+		// The key orders retention by date. Undo needs write order even
+		// across a wall-clock step or two identical timestamps.
+		order := tx.Bucket(journalOrder)
+		seq, err := order.NextSequence()
+		if err != nil {
+			return err
+		}
+		if err := order.Put(journalOrderKey(rec), binary.BigEndian.AppendUint64(nil, seq)); err != nil {
 			return err
 		}
 		return putJournalRecord(tx, rec)
@@ -267,20 +275,54 @@ func (j *FirewallJournal) UndeliveredFirewallActions() ([]firewall.JournalRecord
 }
 
 // LaterFirewallActions reads what was recorded after action id.
-func (j *FirewallJournal) LaterFirewallActions(id string) (out []firewall.JournalRecord, err error) {
-	err = j.db.View(func(tx *bolt.Tx) error {
+func (j *FirewallJournal) LaterFirewallActions(id string) ([]firewall.JournalRecord, error) {
+	var out []firewall.JournalRecord
+	err := j.db.View(func(tx *bolt.Tx) error {
 		first, readErr := readJournalRecord(tx, id)
 		if readErr != nil {
 			return readErr
 		}
-		c := tx.Bucket(journalOrder).Cursor()
-		c.Seek(journalOrderKey(first))
-		for key, _ := c.Next(); key != nil; key, _ = c.Next() {
-			later, keyErr := journalOrderID(key)
-			if keyErr != nil {
-				return keyErr
+		order := tx.Bucket(journalOrder)
+		start := journalOrderKey(first)
+		seq, readErr := journalSequence(order.Get(start))
+		if readErr != nil {
+			return readErr
+		}
+		var ids []string
+		writes := make(map[uint64]string)
+		if err := order.ForEach(func(key, value []byte) error {
+			n, err := journalSequence(value)
+			if err != nil {
+				return err
 			}
-			rec, readErr := readJournalRecord(tx, string(later))
+			later, err := journalOrderID(key)
+			if err != nil {
+				return err
+			}
+			switch {
+			case n > order.Sequence() || writes[n] != "":
+				return fmt.Errorf("%w: inconsistent action order", errDamagedJournal)
+			case n != 0:
+				writes[n] = string(later)
+			case seq == 0 && bytes.Compare(key, start) > 0:
+				// Entries that predate write numbers have only date order.
+				ids = append(ids, string(later))
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		// A sweep can keep an older action whose audit is still due.
+		// Missing later decisions make its undo unsafe.
+		for i := range order.Sequence() - seq {
+			next, ok := writes[seq+i+1]
+			if !ok {
+				return fmt.Errorf("%w: later history is incomplete", firewall.ErrActionStale)
+			}
+			ids = append(ids, next)
+		}
+		for _, later := range ids {
+			rec, readErr := readJournalRecord(tx, later)
 			if readErr != nil {
 				return readErr
 			}
@@ -292,6 +334,17 @@ func (j *FirewallJournal) LaterFirewallActions(id string) (out []firewall.Journa
 		return nil, err
 	}
 	return out, nil
+}
+
+func journalSequence(value []byte) (uint64, error) {
+	switch {
+	case len(value) == 8 && binary.BigEndian.Uint64(value) != 0:
+		return binary.BigEndian.Uint64(value), nil
+	case value != nil && len(value) == 0:
+		return 0, nil
+	default:
+		return 0, fmt.Errorf("%w: invalid action order", errDamagedJournal)
+	}
 }
 
 // listed returns the records of one work list, oldest first.

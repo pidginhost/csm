@@ -59,10 +59,10 @@ func (e *Engine) compareOpenLocked() (*JournalSettlement, error) {
 	if s.raw == nil {
 		s.raw = e.journalSnapshotLocked()
 	} else if len(e.settlement.later) > 0 {
-		s.compareRows(e.journalSnapshotLocked(), slices.Collect(maps.Values(e.settlement.later)))
+		s.compareRows(e, e.journalSnapshotLocked(), slices.Collect(maps.Values(e.settlement.later)))
 	}
 	if e.journal != nil && err == nil {
-		s.compare(open)
+		s.compare(e, open)
 	}
 	return s, err
 }
@@ -71,22 +71,22 @@ func (e *Engine) journalSnapshotLocked() *journalSnapshot {
 	if resumeErr := e.resumeLeaseLocked(); resumeErr != nil {
 		e.leaseResumed = false // Apply tries again and reports it
 	}
-	state, _, err := readClockResetState(e.statePath, "state.json")
+	state, digest, err := readClockResetState(e.statePath, "state.json")
 	now := e.expiryNow()
-	return &journalSnapshot{state: state, now: now, lease: e.leaseAtLocked(now), unreadable: err != nil}
+	return &journalSnapshot{state: state, now: now, lease: e.leaseAtLocked(now), wall: e.wallNow(), unreadable: err != nil, missing: digest == ""}
 }
 
 // compare turns the original image into small verdicts as soon as the
 // journal can name the actions. A retry never reconsiders a known outcome.
-func (s *JournalSettlement) compare(open []JournalRecord) {
+func (s *JournalSettlement) compare(e *Engine, open []JournalRecord) {
 	if s == nil || s.raw == nil && s.later == nil {
 		return
 	}
-	s.compareRows(s.raw, open)
+	s.compareRows(e, s.raw, open)
 	s.raw, s.later = nil, nil
 }
 
-func (s *JournalSettlement) compareRows(view *journalSnapshot, open []JournalRecord) {
+func (s *JournalSettlement) compareRows(e *Engine, view *journalSnapshot, open []JournalRecord) {
 	var index journalRowIndex
 	if view != nil && !view.unreadable {
 		index = indexJournalRows(view.state, open)
@@ -106,13 +106,35 @@ func (s *JournalSettlement) compareRows(view *journalSnapshot, open []JournalRec
 			v = journalVerdict{JournalSuperseded, journalReplaced}
 		case view == nil:
 			continue
-		case view.unreadable:
+		case view.unreadable, view.missing && rec.Request.UndoOf != "":
 			v = journalVerdict{JournalSuperseded, "the saved rows could not be read"}
 		default:
-			v = index.verdict(rec, index.rows(rec), view.lease, view.now)
+			v = index.verdict(e, rec, index.rows(rec), view.lease, view.now, view.wall)
 		}
 		s.verdicts[id] = v
 	}
+}
+
+// A release can move both sides of an open undo before its outcome
+// is saved. Only addresses can have allows, which keep wall deadlines
+// even while the engine clock is held.
+func (e *Engine) journalVerdictLocked(rec JournalRecord, state FirewallState, lease, now, wall time.Time) journalVerdict {
+	if rec.Request.UndoOf != "" {
+		// Startup compares the rows before moving an earlier hold's
+		// deadlines. A mark still on disk is evidence as it stands.
+		saved := journalRows(state, rec.Request, rec.Evicted)
+		held := slices.ContainsFunc(saved.Blocked, func(row BlockedEntry) bool { return !row.Held.At.IsZero() }) ||
+			slices.ContainsFunc(saved.BlockedNet, func(row SubnetEntry) bool { return !row.Held.At.IsZero() })
+		if !held {
+			rec.Before = e.undoRowsLocked(rec.Before, rec.Request, rec.Evicted)
+			rec.After = e.undoRowsLocked(rec.After, rec.Request, rec.Evicted)
+		}
+		if len(rec.Before.Allowed)+len(rec.After.Allowed) > 0 {
+			now = wall
+		}
+	}
+	phase, detail := rec.verdict(state, lease, now)
+	return journalVerdict{phase, detail}
 }
 
 // FinishOpenActions hands the startup verdicts to the running engine after
@@ -153,7 +175,7 @@ func (e *Engine) finishComparedLocked(pick func(JournalRecord) bool) ([]JournalR
 		return nil, err
 	}
 	s := e.settlement
-	s.compare(open)
+	s.compare(e, open)
 	if len(open) == 0 && s != nil {
 		clear(s.verdicts)
 	}
@@ -245,7 +267,7 @@ func (e *Engine) settleOpenLocked(pick func(JournalRecord) bool) (silent, err er
 	if len(open) == 0 {
 		return nil, err
 	}
-	state, _, readErr := readClockResetState(e.statePath, "state.json")
+	state, digest, readErr := readClockResetState(e.statePath, "state.json")
 	if readErr != nil {
 		e.journalReadErr = readErr
 		return nil, errors.Join(err, readErr)
@@ -254,6 +276,10 @@ func (e *Engine) settleOpenLocked(pick func(JournalRecord) bool) (silent, err er
 	live := e.liveSetsLocked(state)
 	var faults, unanswered []error
 	for _, rec := range open {
+		if rec.Request.UndoOf != "" && digest == "" {
+			faults = append(faults, fmt.Errorf("%w: the saved state is missing", ErrActionStale))
+			continue
+		}
 		rows := index.rows(rec)
 		agree, liveErr := live.agree(rec, rows)
 		if liveErr != nil {
@@ -261,7 +287,7 @@ func (e *Engine) settleOpenLocked(pick func(JournalRecord) bool) (silent, err er
 			continue
 		}
 		if agree {
-			v := index.verdict(rec, rows, live.lease, live.now)
+			v := index.verdict(e, rec, rows, live.lease, live.now, live.wall)
 			if saveErr := e.settleActionLocked(rec, v); saveErr != nil {
 				faults = append(faults, saveErr)
 			}
@@ -281,14 +307,14 @@ type journalRowIndex struct {
 	summary *JournalSummary
 }
 
-func (idx *journalRowIndex) verdict(rec JournalRecord, rows FirewallState, lease, wall time.Time) (v journalVerdict) {
+func (idx *journalRowIndex) verdict(e *Engine, rec JournalRecord, rows FirewallState, lease, now, wall time.Time) (v journalVerdict) {
 	if rec.Request.Operation == "flush" && rec.Summary != nil {
 		if idx.summary == nil {
 			idx.summary = summarizeBlocks(idx.all.Blocked)
 		}
 		v.phase, v.detail = rec.flushVerdict(idx.summary, lease)
 	} else {
-		v.phase, v.detail = rec.verdict(rows, lease, wall)
+		v = e.journalVerdictLocked(rec, rows, lease, now, wall)
 	}
 	return v
 }
@@ -336,6 +362,7 @@ func (idx journalRowIndex) rows(rec JournalRecord) FirewallState {
 	rows := *idx.targets[keys[0]]
 	if len(keys) == 2 && keys[0] != keys[1] {
 		rows.Blocked = slices.Concat(rows.Blocked, idx.targets[keys[1]].Blocked)
+		rows.Allowed = slices.Concat(rows.Allowed, idx.targets[keys[1]].Allowed)
 	}
 	return rows
 }
@@ -343,11 +370,11 @@ func (idx journalRowIndex) rows(rec JournalRecord) FirewallState {
 // liveSets reads and indexes each kernel set at most once per pass.
 // Use the same bounded sockets and lifetime proof as the admission probes.
 type liveSets struct {
-	e          *Engine
-	now, lease time.Time
-	read       map[*nftables.Set]*liveSetRead
-	nets       []SubnetEntry
-	flush      func() (bool, error)
+	e                *Engine
+	now, lease, wall time.Time
+	read             map[*nftables.Set]*liveSetRead
+	nets             []SubnetEntry
+	flush            func() (bool, error)
 }
 
 type liveSetRead struct {
@@ -360,7 +387,7 @@ type liveSetRead struct {
 
 func (e *Engine) liveSetsLocked(state FirewallState) liveSets {
 	now := e.expiryNow()
-	live := liveSets{e: e, now: now, lease: e.leaseAtLocked(now), read: make(map[*nftables.Set]*liveSetRead), nets: state.BlockedNet}
+	live := liveSets{e: e, now: now, lease: e.leaseAtLocked(now), wall: e.wallNow(), read: make(map[*nftables.Set]*liveSetRead), nets: state.BlockedNet}
 	// All interrupted flushes share one comparison of the complete sets.
 	live.flush = sync.OnceValues(func() (bool, error) {
 		return live.agreeBlocks(live.savedBlocks(state.Blocked))
@@ -410,6 +437,27 @@ func (l liveSets) elements(set *nftables.Set) *liveSetRead {
 	return got
 }
 
+// holds looks one key up in the image of its set.
+func (l liveSets) holds(set *nftables.Set, key []byte) (bool, error) {
+	if set == nil {
+		return false, errors.New("the firewall ruleset is not installed")
+	}
+	got := l.elements(set)
+	_, found := got.members[net.IP(key).String()]
+	return found, got.err
+}
+
+func (l liveSets) addressSets(ip string) (blocked, allowed *nftables.Set, key []byte, err error) {
+	addr := net.ParseIP(ip)
+	if addr == nil {
+		return nil, nil, nil, fmt.Errorf("invalid IP: %s", ip)
+	}
+	if v4 := addr.To4(); v4 != nil {
+		return l.e.setBlocked, l.e.setAllowed, v4, nil
+	}
+	return l.e.setBlocked6, l.e.setAllowed6, addr.To16(), nil
+}
+
 func (l liveSets) savedBlocks(rows []BlockedEntry) map[string]BlockedEntry {
 	// Select the same row Apply would restore, while preserving all of
 	// the original aliases for the journal comparison.
@@ -436,16 +484,16 @@ func (l liveSets) agree(rec JournalRecord, rows FirewallState) (bool, error) {
 		return l.agreeRange(rec.Request.Target)
 	case "remove_allow":
 		if rec.Request.UndoOf == "" { // an undo can swap the allow for a block
-			return l.agreeAllow(rows.Allowed, rec.Request.Target)
+			return l.agreeAllow(rows.Allowed, rec.Request.Target, l.now)
 		}
 	case "flush":
 		return l.flush()
 	}
 	blocks := l.savedBlocks(rows.Blocked)
 	for _, ip := range rec.Request.targets(rec.Evicted) {
-		set := l.e.setBlocked
-		if net.ParseIP(ip).To4() == nil {
-			set = l.e.setBlocked6
+		set, _, _, err := l.addressSets(ip)
+		if err != nil {
+			return false, err
 		}
 		if set == nil {
 			if l.e.setBlocked == nil {
@@ -462,8 +510,16 @@ func (l liveSets) agree(rec JournalRecord, rows FirewallState) (bool, error) {
 			return false, nil
 		}
 	}
-	if rec.Request.UndoOf != "" || allowAction(rec.Request.Operation) {
-		return l.agreeAllow(rows.Allowed, rec.Request.Target)
+	if rec.Request.UndoOf != "" {
+		for _, ip := range rec.Request.targets(rec.Evicted) {
+			if ok, err := l.agreeAllow(rows.Allowed, ip, l.wall); !ok || err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	}
+	if allowAction(rec.Request.Operation) {
+		return l.agreeAllow(rows.Allowed, rec.Request.Target, l.now)
 	}
 	return true, nil
 }
@@ -477,7 +533,7 @@ func (got *liveSetRead) agreeBlock(ip string, row BlockedEntry, want bool) bool 
 	return snap.proves(row, blockObservation{el: el, before: got.before, after: got.after}, present)
 }
 
-func (l liveSets) agreeAllow(rows []AllowedEntry, target string) (bool, error) {
+func (l liveSets) agreeAllow(rows []AllowedEntry, target string, at time.Time) (bool, error) {
 	if l.e.setAllowed == nil {
 		return false, errors.New("allowed set unavailable")
 	}
@@ -492,7 +548,7 @@ func (l liveSets) agreeAllow(rows []AllowedEntry, target string) (bool, error) {
 	ip := journalAddress(target)
 	_, present := got.members[ip]
 	want := slices.ContainsFunc(rows, func(row AllowedEntry) bool {
-		return journalAddress(row.IP) == ip && (row.ExpiresAt.IsZero() || row.ExpiresAt.After(l.now))
+		return journalAddress(row.IP) == ip && (row.ExpiresAt.IsZero() || row.ExpiresAt.After(at))
 	})
 	return present == want, got.err
 }

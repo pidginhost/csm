@@ -117,7 +117,7 @@ func (e *Engine) ReleaseClock() error {
 			return err
 		}
 		// Without sets no Apply has given a block a timer.
-		e.retimeDue, e.addressJump = e.setBlocked != nil, lease
+		e.retimeDue, e.addressJump, e.rangeJump = e.setBlocked != nil, lease, wall
 	}
 	if !e.retimeDue {
 		return nil

@@ -14,7 +14,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM checks WordPress plugins, Composer packages and npm packages against daily advisories by default and emails critical alerts for active plugins. Set a public key for custom mirrors.
 - A public advisory page now lists CSM security problems with severity, affected and fixed versions, and what to do. Release pages link to it.
 - PHP Shield now covers Debian, Ubuntu, RHEL-family and Remi PHP, and picks up PHP versions installed later. Hosts with it enabled start blocking after the upgrade, so allow `/opt/csm/` in `open_basedir` first.
-- `csm action undo <id>` takes back a firewall block, unblock, allow or range change if nothing about its target changed since; `csm actions` now shows the IDs.
+- `csm action undo <id>` reverses a firewall change if nothing about its target changed since; `csm actions` shows the IDs.
 
 ### Changed
 

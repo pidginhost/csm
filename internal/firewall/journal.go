@@ -86,6 +86,24 @@ type JournalRecord struct {
 	UndoneBy string `json:"undone_by,omitempty"`
 }
 
+// ReleasedAddresses names the addresses an applied undo unblocked or
+// allowed. A redo can release the evicted address while blocking the target.
+func (r JournalRecord) ReleasedAddresses() []string {
+	var released []string
+	add := func(ip string) {
+		if !slices.Contains(released, ip) && !slices.ContainsFunc(r.After.Blocked, func(row BlockedEntry) bool { return row.IP == ip }) {
+			released = append(released, ip)
+		}
+	}
+	for _, row := range r.Before.Blocked {
+		add(row.IP)
+	}
+	if r.Request.Operation == "allow" || r.Request.Operation == "temp_allow" {
+		add(r.Request.Target)
+	}
+	return released
+}
+
 // PendingAudit collects over one request the changes that are live while
 // their audit record is still due. Such a change must not be repeated or
 // reported as failed.
@@ -106,6 +124,14 @@ type journalOp struct {
 	record      *JournalRecord
 	auditTarget string
 	appliedTTL  *time.Duration
+	undo        *undoEvidence
+}
+
+// Only the rows still live when the undo was planned must survive the
+// intent write. The raw journal can also include rows awaiting cleanup.
+type undoEvidence struct {
+	digest    string
+	cur, want JournalRows
 }
 
 func (op *journalOp) done() bool { return op != nil && op.record != nil }
@@ -125,9 +151,10 @@ type JournalSettlement struct {
 type journalVerdict struct{ phase, detail string }
 
 type journalSnapshot struct {
-	state      FirewallState
-	now, lease time.Time
-	unreadable bool
+	state            FirewallState
+	now, lease, wall time.Time
+	unreadable       bool
+	missing          bool // no state file: no proof for or against an undo
 }
 
 // targets names what one action touches, for finding an open action on it.
@@ -274,9 +301,11 @@ func journalRows(state FirewallState, req ActionRequest, evicted string) Journal
 	return out
 }
 
-// unexpired keeps the rows expiry cannot explain away. Only report an
-// expiry when certain: a held deadline can still move forward at startup.
-func (r JournalRows) unexpired(lease, wall time.Time) (JournalRows, bool) {
+// unexpired keeps the rows expiry cannot explain away. Address blocks and
+// admission ranges run on the lease clock. Operator ranges follow the engine
+// clock, and allows have wall deadlines. Only report an expiry when certain:
+// a held deadline can still move forward at startup.
+func (r JournalRows) unexpired(lease, ranges, allows time.Time) (JournalRows, bool) {
 	var expired bool
 	r.Blocked = slices.DeleteFunc(slices.Clone(r.Blocked), func(row BlockedEntry) bool {
 		over := !row.ExpiresAt.IsZero() && !row.ExpiresAt.After(lease)
@@ -284,12 +313,12 @@ func (r JournalRows) unexpired(lease, wall time.Time) (JournalRows, bool) {
 		return over
 	})
 	r.BlockedNet = slices.DeleteFunc(slices.Clone(r.BlockedNet), func(row SubnetEntry) bool {
-		over := row.expired(wall, lease)
+		over := row.expired(ranges, lease)
 		expired = expired || over && row.Held.At.IsZero()
 		return over
 	})
 	r.Allowed = slices.DeleteFunc(slices.Clone(r.Allowed), func(row AllowedEntry) bool {
-		over := !row.ExpiresAt.IsZero() && !row.ExpiresAt.After(wall)
+		over := !row.ExpiresAt.IsZero() && !row.ExpiresAt.After(allows)
 		expired = expired || over
 		return over
 	})
@@ -414,7 +443,7 @@ func (r JournalRecord) audit() ([]actionlog.Record, []AuditEntry) {
 	if i := slices.IndexFunc(r.Before.Blocked, func(row BlockedEntry) bool { return r.Evicted != "" && row.IP == journalAddress(r.Evicted) }); i >= 0 {
 		row := r.Before.Blocked[i]
 		evict := firewallRecord("evict_temp", row.IP, evictTempReason, SourceSystem, 0)
-		evict.Timestamp, evict.ActionID, evict.ActionVersion = r.UpdatedAt, req.ID, r.Version
+		evict.Timestamp, evict.ActionID, evict.ActionVersion, evict.UndoOf = r.UpdatedAt, req.ID, r.Version, req.UndoOf
 		records = append([]actionlog.Record{evict}, records...)
 		entries = append([]AuditEntry{{Timestamp: r.UpdatedAt, Action: "evict_temp", IP: row.IP, Reason: evictTempReason, Source: SourceSystem}}, entries...)
 	}
@@ -454,8 +483,8 @@ func (r JournalRecord) verdict(state FirewallState, blocks, allows time.Time) (p
 	saved := journalRows(state, r.Request, r.Evicted)
 	// Cleanup can remove any expired row, but cannot add one. Even an
 	// exact match for After can also be Before with a timed row removed.
-	liveAfter, expired := r.After.unexpired(blocks, allows)
-	liveBefore, _ := r.Before.unexpired(blocks, allows)
+	liveAfter, expired := r.After.unexpired(blocks, allows, allows)
+	liveBefore, _ := r.Before.unexpired(blocks, allows, allows)
 	after := r.After.contains(saved) && saved.contains(liveAfter)
 	before := r.Before.contains(saved) && saved.contains(liveBefore)
 	switch {

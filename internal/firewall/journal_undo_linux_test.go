@@ -5,6 +5,7 @@ package firewall
 import (
 	"errors"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -86,6 +87,9 @@ func TestUndoJournaled(t *testing.T) {
 			}
 			if undo.Request.UndoOf != first || undo.Phase != JournalApplied || undo.Request.Actor != string(actionlog.CLI) || f.j.records[first].UndoneBy != undo.Request.ID {
 				t.Fatalf("undo record %+v", undo)
+			}
+			if stored := f.j.last(t); undo.Version != stored.Version || !undo.UpdatedAt.Equal(stored.UpdatedAt) || undo.AuditPending {
+				t.Fatalf("returned an unfinished undo: version %d, saved version %d", undo.Version, stored.Version)
 			}
 			if len(f.sink.records) != 1 || f.sink.records[0].UndoOf != first || f.sink.records[0].ActionID != undo.Request.ID {
 				t.Fatalf("action log %+v", f.sink.records)
@@ -210,18 +214,165 @@ func TestUndoInReverseOrder(t *testing.T) {
 	}
 }
 
+// A restored block would drop traffic before the newer port allow.
+// Undoing that port change first makes the release current again.
+func TestUndoRespectsALaterPortAllow(t *testing.T) {
+	f := newUndoFixture(t)
+	if err := f.e.UnblockIP(journalBlocked); err != nil {
+		t.Fatal(err)
+	}
+	release := f.j.last(t).Request.ID
+	if err := f.e.AllowIPPort(journalBlocked, 443, "tcp", "office", SourceCLI); err != nil {
+		t.Fatal(err)
+	}
+	port := f.j.last(t).Request.ID
+	f.sends = 0
+	if _, err := f.e.UndoJournaled(release); !errors.Is(err, ErrActionStale) ||
+		f.sends != 0 || hasBlock(f.j.saved(), journalBlocked) || f.j.records[release].UndoneBy != "" {
+		t.Fatalf("restored a block over a later port allow: %v, %d sends", err, f.sends)
+	}
+	if _, err := f.e.UndoJournaled(port); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.e.UndoJournaled(release); err != nil || !hasBlock(f.j.saved(), journalBlocked) {
+		t.Fatalf("failed to restore after undoing the port change: %v", err)
+	}
+}
+
+// A conditional release consumes one row. Other decisions for that
+// range, including the ledger's unsettled rows, still have their owners.
+func TestUndoPreservesOtherRangeOwners(t *testing.T) {
+	for _, kind := range []string{"confirmed", "unverified", "expired"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newUndoFixture(t)
+			state := f.j.saved()
+			original := state.BlockedNet[0]
+			other := SubnetEntry{CIDR: original.CIDR, Reason: "other", ActionID: "ledger",
+				BlockedAt: f.at, ExpiresAt: f.at.Add(time.Hour), Unverified: kind == "unverified"}
+			if kind == "expired" {
+				other.ExpiresAt = f.at
+			}
+			state.BlockedNet = append(state.BlockedNet, other)
+			writeEngineStateFile(t, f.e.statePath, state)
+			if err := f.e.UnblockSubnetIfUnchanged(original); err != nil {
+				t.Fatal(err)
+			}
+			undo, err := f.e.UndoJournaled(f.j.last(t).Request.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !JournalRows(f.j.saved()).same(JournalRows(state)) || undo.Request.Reason != original.Reason || undo.Request.TTL != 0 {
+				t.Fatalf("undo changed another owner: %+v, request %+v", f.j.saved().BlockedNet, undo.Request)
+			}
+			redo, err := f.e.UndoJournaled(undo.Request.ID)
+			left := f.j.saved().BlockedNet
+			if err != nil || len(left) != 1 || !sameSubnetEntry(left[0], other) || redo.Request.Operation != "unblock_subnet" {
+				t.Fatalf("redo changed another owner: %+v, %s, %v", left, redo.Request.Operation, err)
+			}
+		})
+	}
+}
+
+// A redo is a new decision. Its effect can end before the operator tries
+// the older ID, leaving the same empty address behind.
+func TestUndoCountsOnlyCanceledPairs(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		steps int
+		stale bool
+	}{
+		{"undone", 1, false},
+		{"redone", 2, true},
+		{"redo undone", 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newUndoFixture(t)
+			if err := f.e.UnblockIP(journalBlocked); err != nil {
+				t.Fatal(err)
+			}
+			first := f.j.last(t).Request.ID
+			if err := f.e.BlockIPForce(journalBlocked, "new", SourceCLI, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			for range tc.steps {
+				if _, err := f.e.UndoJournaled(f.j.last(t).Request.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.at = f.at.Add(2 * time.Minute)
+			f.sends = 0
+			_, err := f.e.UndoJournaled(first)
+			if tc.stale {
+				if !errors.Is(err, ErrActionStale) || f.sends != 0 || f.j.records[first].UndoneBy != "" {
+					t.Fatalf("undid a release after a redo: %v, %d sends", err, f.sends)
+				}
+			} else if err != nil || !hasBlock(f.j.saved(), journalBlocked) {
+				t.Fatalf("failed to restore the previous block: %v", err)
+			}
+		})
+	}
+}
+
+func TestUndoAfterAnUncertainRedo(t *testing.T) {
+	for _, phase := range []string{JournalFailed, JournalUnknown, JournalSuperseded} {
+		t.Run(phase, func(t *testing.T) {
+			f := newUndoFixture(t)
+			if err := f.e.UnblockIP(journalBlocked); err != nil {
+				t.Fatal(err)
+			}
+			first := f.j.last(t).Request.ID
+			if err := f.e.AllowIP(journalBlocked, "office", SourceCLI); err != nil {
+				t.Fatal(err)
+			}
+			undo, err := f.e.UndoJournaled(f.j.last(t).Request.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.answer = func([]netlink.Message) ([]netlink.Message, error) { return nil, errors.New("reply lost") }
+			if _, err = f.e.UndoJournaled(undo.Request.ID); err == nil || f.j.last(t).Phase != JournalUnknown {
+				t.Fatalf("redo did not lose its reply: %v", err)
+			}
+			f.answer = nil
+			f.j.records[f.j.last(t).Request.ID].Phase = phase
+			f.sends = 0
+			_, err = f.e.UndoJournaled(first)
+			if phase == JournalFailed {
+				if err != nil || !hasBlock(f.j.saved(), journalBlocked) {
+					t.Fatalf("a rejected redo prevented undo: %v", err)
+				}
+			} else if !errors.Is(err, ErrActionStale) || f.sends != 0 {
+				t.Fatalf("undid through a %s redo: %v, %d sends", phase, err, f.sends)
+			}
+		})
+	}
+}
+
 // The address a block pushed out returns only if it is still free.
 func TestUndoRestoresTheEvictedBlock(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		then func(*Engine) error
+		then func(*journalFixture) error
 		back bool
 	}{
-		{"free", func(*Engine) error { return nil }, true},
-		{"allowed since", func(e *Engine) error { return e.AllowIP(journalBlocked, "office", SourceCLI) }, false},
-		{"blocked and released since", func(e *Engine) error {
-			e.cfg.DenyTempIPLimit = 0
-			return errors.Join(e.BlockIPForce(journalBlocked, "abuse", SourceCLI, time.Hour), e.UnblockIP(journalBlocked))
+		{"free", func(*journalFixture) error { return nil }, true},
+		{"expired", func(f *journalFixture) error { f.at = f.at.Add(time.Hour); return nil }, false},
+		{"allowed since", func(f *journalFixture) error { return f.e.AllowIP(journalBlocked, "office", SourceCLI) }, false},
+		{"port allowed since", func(f *journalFixture) error { return f.e.AllowIPPort(journalBlocked, 443, "tcp", "office", SourceCLI) }, false},
+		{"explicitly released", func(f *journalFixture) error { return f.e.UnblockIP(journalBlocked) }, false},
+		{"protected now", func(f *journalFixture) error {
+			f.e.cfg.InfraIPs = append(f.e.cfg.InfraIPs, journalBlocked)
+			return nil
+		}, false},
+		{"allow undone", func(f *journalFixture) error {
+			if err := f.e.AllowIP(journalBlocked, "office", SourceCLI); err != nil {
+				return err
+			}
+			_, err := f.e.UndoJournaled(f.j.order[len(f.j.order)-1])
+			return err
+		}, false},
+		{"blocked and released since", func(f *journalFixture) error {
+			f.e.cfg.DenyTempIPLimit = 0
+			return errors.Join(f.e.BlockIPForce(journalBlocked, "abuse", SourceCLI, time.Hour), f.e.UnblockIP(journalBlocked))
 		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -235,17 +386,129 @@ func TestUndoRestoresTheEvictedBlock(t *testing.T) {
 			if rec.Evicted != journalBlocked {
 				t.Fatalf("fixture evicted %q", rec.Evicted)
 			}
-			if err := tc.then(f.e); err != nil {
+			if err := tc.then(f); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := f.e.UndoJournaled(rec.Request.ID); err != nil {
+			undo, err := f.e.UndoJournaled(rec.Request.ID)
+			if err != nil {
 				t.Fatal(err)
+			}
+			if (undo.Evicted == journalBlocked) != tc.back {
+				t.Fatalf("undo recorded %q as the returned address", undo.Evicted)
 			}
 			got := f.j.saved()
 			if hasBlock(got, journalFree) || hasBlock(got, journalBlocked) != tc.back || tc.back && !got.Blocked[0].ExpiresAt.Equal(until) {
 				t.Fatalf("%+v", got.Blocked)
 			}
 		})
+	}
+}
+
+// Redo removes the returned block. An intervening replacement can leave
+// identical rows, particularly on a clock that has not advanced.
+func TestRedoRefusesAReplacedVictim(t *testing.T) {
+	f := newUndoFixture(t)
+	if err := f.e.BlockIPForce(journalBlocked, "old", SourceCLI, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	f.e.cfg.DenyTempIPLimit = 1
+	if err := f.e.BlockIPForce(journalFree, "abuse", SourceCLI, 2*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	undo, err := f.e.UndoJournaled(f.j.last(t).Request.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(f.e.UnblockIP(journalBlocked), f.e.BlockIPForce(journalBlocked, "old", SourceCLI, time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if !undo.After.same(journalRows(f.j.saved(), undo.Request, undo.Evicted)) {
+		t.Fatal("fixture did not recreate the same row")
+	}
+	f.sends = 0
+	if _, err := f.e.UndoJournaled(undo.Request.ID); !errors.Is(err, ErrActionStale) || f.sends != 0 {
+		t.Fatalf("redo removed the replacement: %v, %d sends", err, f.sends)
+	}
+}
+
+func TestUndoEvictionWithPreexistingTargetAllow(t *testing.T) {
+	f := newUndoFixture(t)
+	f.e.cfg.DenyTempIPLimit = 1
+	if err := f.e.BlockIPForce(journalAllowed, "abuse", SourceCLI, 2*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	id := f.j.last(t).Request.ID
+	if _, err := f.e.UndoJournaled(id); err != nil {
+		t.Fatal(err)
+	}
+	got := f.j.saved()
+	if !hasAllow(got, journalAllowed) || hasBlock(got, journalAllowed) || !hasBlock(got, journalBlocked) {
+		t.Fatalf("wrong target or returned address: %+v", got)
+	}
+}
+
+func TestUndoRequiresSavedEvidence(t *testing.T) {
+	for _, kind := range []string{"missing file", "unreadable file", "duplicate alias", "unverified address", "unverified range", "unverified after expiry"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newUndoFixture(t)
+			state := f.j.saved()
+			switch kind {
+			case "unverified address":
+				state.Blocked[0].ActionID, state.Blocked[0].Unverified = "automatic", true
+			case "unverified range":
+				state.BlockedNet[0].ActionID, state.BlockedNet[0].Unverified = "automatic", true
+			}
+			writeEngineStateFile(t, f.e.statePath, state)
+			var err error
+			switch kind {
+			case "unverified range":
+				err = f.e.UnblockSubnet(state.BlockedNet[0].CIDR)
+			case "duplicate alias":
+				err = f.e.BlockIPForce(journalFree, "original", SourceCLI, 0)
+			default:
+				err = f.e.UnblockIP(journalBlocked)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			state = f.j.saved()
+			switch kind {
+			case "missing file":
+				if err = os.Remove(f.j.path); err != nil {
+					t.Fatal(err)
+				}
+			case "unreadable file":
+				f.e.clearStateCacheLocked()
+				if err = os.WriteFile(f.j.path, []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "duplicate alias":
+				state.Blocked = append(state.Blocked, BlockedEntry{IP: "::ffff:" + journalFree, Reason: "other"})
+				writeEngineStateFile(t, f.e.statePath, state)
+			case "unverified after expiry":
+				state.Blocked = append(state.Blocked, BlockedEntry{IP: journalBlocked, ActionID: "other", Unverified: true, ExpiresAt: f.at})
+				writeEngineStateFile(t, f.e.statePath, state)
+			}
+			raw, readErr := os.ReadFile(f.j.path)
+			id := f.j.last(t).Request.ID
+			f.sends = 0
+			_, err = f.e.UndoJournaled(id)
+			after, afterErr := os.ReadFile(f.j.path)
+			if err == nil || f.sends != 0 || len(f.j.order) != 1 || string(raw) != string(after) ||
+				errors.Is(readErr, os.ErrNotExist) != errors.Is(afterErr, os.ErrNotExist) {
+				t.Fatalf("unsafe undo: err %v, %d sends, %d records, file error %v", err, f.sends, len(f.j.order), afterErr)
+			}
+		})
+	}
+}
+
+func TestUndoRefusesIrreversibleOperationsWithoutSummary(t *testing.T) {
+	for _, operation := range []string{"flush", "apply", "restore_ruleset"} {
+		r := JournalRecord{Phase: JournalApplied, Request: ActionRequest{ID: "a", Operation: operation},
+			Before: JournalRows{Blocked: []BlockedEntry{{IP: journalFree}}}}
+		if err := r.undoable(); err == nil || !strings.Contains(err.Error(), "cannot be undone") {
+			t.Errorf("%s was undoable without a summary: %v", operation, err)
+		}
 	}
 }
 
@@ -285,7 +548,7 @@ func TestUndoAuditPendingIsDone(t *testing.T) {
 	})
 	f.sink.err = errors.New("disk busy")
 	undo, err := f.e.UndoJournaled(id)
-	if !errors.Is(err, ErrActionAuditPending) || undo.Phase != JournalApplied || hasBlock(f.j.saved(), journalFree) {
+	if !errors.Is(err, ErrActionAuditPending) || undo.Phase != JournalApplied || !undo.AuditPending || hasBlock(f.j.saved(), journalFree) {
 		t.Fatalf("%+v, %v", undo, err)
 	}
 	if !slices.Equal(freed, []string{journalFree}) {
@@ -293,6 +556,48 @@ func TestUndoAuditPendingIsDone(t *testing.T) {
 	}
 	if _, err := f.e.UndoJournaled(id); !errors.Is(err, ErrActionUndone) {
 		t.Fatal(err)
+	}
+}
+
+func TestRedoReleasesTheReturnedAddress(t *testing.T) {
+	f := newUndoFixture(t)
+	f.e.cfg.DenyTempIPLimit = 1
+	if err := f.e.BlockIPForce(journalFree, "abuse", SourceCLI, 2*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	var released []string
+	f.e.SetOperatorReleaseHook(func(ip string, kind ReleaseKind) {
+		if kind != ReleaseOperator || f.e.IsBlocked(ip) {
+			t.Errorf("release of %s, kind %v", ip, kind)
+		}
+		released = append(released, ip)
+	})
+	undo, err := f.e.UndoJournaled(f.j.last(t).Request.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.answer = rejectBatch(22)
+	if _, err = f.e.UndoJournaled(undo.Request.ID); err == nil || !slices.Equal(released, []string{journalFree}) {
+		t.Fatalf("rejected redo: %v, released %v", err, released)
+	}
+	f.answer = nil
+	f.sink.err = errors.New("busy")
+	redo, err := f.e.UndoJournaled(undo.Request.ID)
+	if !errors.Is(err, ErrActionAuditPending) || redo.Phase != JournalApplied ||
+		!slices.Equal(released, []string{journalFree, journalBlocked}) {
+		t.Fatalf("redo: %v, released %v", err, released)
+	}
+	f.sink.records, f.sink.err = nil, nil
+	if err := f.e.SettleOpenActions(); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.sink.records) != 2 || !slices.Equal(released, []string{journalFree, journalBlocked}) {
+		t.Fatalf("audit retry: %d records, released %v", len(f.sink.records), released)
+	}
+	for _, entry := range f.sink.records {
+		if entry.ActionID != redo.Request.ID || entry.UndoOf != undo.Request.ID {
+			t.Errorf("missing redo link on %s: %q, %q", entry.Target, entry.ActionID, entry.UndoOf)
+		}
 	}
 }
 

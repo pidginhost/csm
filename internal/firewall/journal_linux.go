@@ -70,6 +70,7 @@ func needsJournal(req ActionRequest) bool {
 type journalAction struct {
 	e              *Engine
 	rec            JournalRecord
+	undo           *undoEvidence
 	mayHaveChanged bool
 }
 
@@ -103,7 +104,18 @@ func (e *Engine) beginActionLocked(req ActionRequest, evicted string, prior, nex
 	if req.ID == "" {
 		req.ID = rand.Text()
 	}
-	if req.Operation != "apply" {
+	if op != nil && op.undo != nil {
+		// A replacement during the set dumps invalidates the plan,
+		// including the unrelated rows the undo would write back.
+		saved, digest, err := readClockResetState(e.statePath, "state.json")
+		if err != nil {
+			return nil, err
+		}
+		if digest != op.undo.digest {
+			return nil, ErrActionStale
+		}
+		prior = saved
+	} else if req.Operation != "apply" {
 		var err error
 		prior, err = e.savedJournalStateLocked()
 		if err != nil {
@@ -115,6 +127,7 @@ func (e *Engine) beginActionLocked(req ActionRequest, evicted string, prior, nex
 	}
 	a := &journalAction{e: e, rec: newJournalRecord(req, evicted, prior, next, time.Now())}
 	if op != nil {
+		a.undo = op.undo
 		a.rec.AuditTarget, a.rec.AppliedTTL = op.auditTarget, op.appliedTTL
 		op.record = &a.rec
 	}
@@ -216,8 +229,10 @@ func (a *journalAction) finish(err error) error {
 		}
 	}
 	if saveErr == nil {
+		a.rec = rec
 		saveErr = a.e.deliverJournalAuditLocked(rec)
 	}
+	a.rec.AuditPending = saveErr != nil
 	a.e.noteJournalLocked(saveErr)
 	// A logging fault must never fail startup or a successful rollback.
 	if err == nil && saveErr != nil && !rulesetAction(a.rec.Request.Operation) {

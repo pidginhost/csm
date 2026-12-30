@@ -810,25 +810,23 @@ To recover:
 
 ### Actions with an uncertain outcome
 
-If the kernel does not answer in time, CSM keeps the change open until it can compare the saved state with the live rules. It checks every ten minutes, and `csm firewall restart` settles open changes at once.
+If the kernel does not answer in time, CSM keeps the change open until it can compare the saved state with the live rules. For an address undo it checks both blocks and allows, including the time left on a block. CSM checks every ten minutes. `csm firewall restart` applies the saved state and settles open changes. CSM never replays a journal entry.
 
 `csm firewall actions` lists the open changes with their IDs. The production daemon does not run the [durable firewall action service](#storage-contract-preparation), so `csm firewall actions resolve <id> applied|rejected [note]` returns `durable firewall actions are not active`.
 
 ### Undoing a firewall change
 
-`csm action undo <id>` puts back what one block, unblock, allow or range change replaced. Find the ID with `csm actions`.
+`csm action undo <id>` puts back what one block, unblock, allow or range change replaced. Find the ID with `csm actions`. Check the recorded change with `csm action show <id>`.
 
-- Restored blocks and allows keep their original end times.
-- A block that replaced another address because a limit was full gives that address its block back, unless something else was recorded for it since.
+- Restored blocks and allows keep their original end times. Address blocks follow the firewall clock. Temporary allows follow the system clock.
+- If a new block displaced another address, its old block returns only while still due. CSM leaves that address alone if it is blocked, allowed or protected, or if CSM recorded a later decision for it.
 - Port allows are saved at once and take effect after `csm firewall restart`.
-- The undo gets its own ID, so it can be undone too.
+- Undo later changes first. Each undo gets its own ID. Undoing that ID counts as a new decision.
+- A pending audit warning means the undo took effect. Do not repeat it.
 
-CSM refuses the undo and changes nothing when:
+CSM refuses an undo if the target has changed, the change has ended or the history needed to check it is missing. It also refuses to restore a block on a protected address or exceed a deny limit.
 
-- anything about the target changed since, or the change has already ended;
-- the address is now protected, or its block would exceed a deny limit;
-- the change was a flush or a ruleset apply;
-- the change was an automatic response. Use `csm firewall remove` for its address.
+A flush or ruleset apply cannot be undone. For an automatic response in the admission ledger, release the address with `csm firewall remove`.
 
 ## Details
 
@@ -931,7 +929,7 @@ Temporary IP blocks use a firewall clock that counts elapsed time and never move
 - Setting the system clock back does not add that step to block lifetimes.
 - A forward step can shorten restored blocks.
 - While the firewall clock leads system time, new blocks show expiry times that much later. Elapsed time alone does not close the lead, but a later clock correction can.
-- After a boot whose clock is far ahead of the saved time and not synchronised, only elapsed time counts until it is synchronised, or for the first minutes after boot at most. A wrong clock at boot therefore ends no temporary block. A block placed during that wait keeps its full length, but its Undo is refused once the wait is over: unblock the address instead. When the wait is over, blocks that expired while the host was down are lifted. The service starts after `time-sync.target`, so on a host that enables `systemd-time-wait-sync` or `chrony-wait` it also waits for those.
+- After a boot whose clock is far ahead of the saved time and not synchronised, only elapsed time counts until it is synchronised, or for the first minutes after boot at most. A wrong clock at boot therefore ends no temporary block. A block placed during that wait keeps its full length. After the wait, `csm action undo` uses the adjusted deadline. Web UI bulk Undo refuses a block placed during the wait. When the wait is over, blocks that expired while the host was down are lifted. The service starts after `time-sync.target`, so on a host that enables `systemd-time-wait-sync` or `chrony-wait` it also waits for those.
 - An address whose block expired while the host was down is blocked again on its next attack.
 - `csm store reset-clock` is the only thing that sets the clock back. See [Resetting the saved clock](cli.md#resetting-the-saved-clock).
 - The journal reports the first lead greater than one second once per firewall start.

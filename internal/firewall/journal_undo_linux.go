@@ -17,10 +17,11 @@ import (
 // journalUndo is what an undo changes. Rows are the covered saved rows
 // before and after it.
 type journalUndo struct {
-	req       ActionRequest
-	evicted   string
-	next      FirewallState
-	cur, want JournalRows
+	undoEvidence
+	req     ActionRequest
+	evicted string
+	next    FirewallState
+	live    liveSets
 }
 
 // UndoJournaled puts back the rows a journaled change replaced, with their
@@ -29,13 +30,14 @@ type journalUndo struct {
 func (e *Engine) UndoJournaled(id string) (undo JournalRecord, resultErr error) {
 	op := &journalOp{}
 	var plan journalUndo
-	var freed bool
 	defer func() {
 		if plan.req.Operation != "" {
 			e.legacyFirewallFailure(op, plan.req.Operation, plan.req.Target, plan.req.Reason, plan.req.Source, plan.req.TTL, resultErr)
 		}
-		if freed {
-			e.released(plan.req.Target, ReleaseOperator, resultErr, op)
+		if op.done() && op.record.Phase == JournalApplied {
+			for _, ip := range op.record.ReleasedAddresses() {
+				e.released(ip, ReleaseOperator, resultErr, op)
+			}
 		}
 	}()
 
@@ -51,14 +53,25 @@ func (e *Engine) UndoJournaled(id string) (undo JournalRecord, resultErr error) 
 	if err = rec.undoable(); err != nil {
 		return undo, err
 	}
-	prior := e.loadStateFile()
-	if e.stateReadErr != nil {
-		return undo, e.stateReadErr
-	}
-	plan, err = e.planUndoLocked(rec, prior)
+	// The cache can merge aliases and outlive an unreadable file. Neither
+	// a cached copy nor the absence of the file proves a saved decision.
+	saved, digest, err := readClockResetState(e.statePath, "state.json")
 	if err != nil {
 		return undo, err
 	}
+	if digest == "" {
+		return undo, fmt.Errorf("%w: the saved state is missing", ErrActionStale)
+	}
+	prior := e.loadStateFile()
+	if err = errors.Join(e.stateReadErr, e.stateAsideErr); err != nil {
+		return undo, err
+	}
+	plan, err = e.planUndoLocked(rec, prior, saved)
+	if err != nil {
+		return undo, err
+	}
+	plan.digest = digest
+	op.undo = &plan.undoEvidence
 	plan.req.op = op
 	switch plan.req.Operation {
 	case "configure_port_allow", "remove_port_allow":
@@ -66,7 +79,6 @@ func (e *Engine) UndoJournaled(id string) (undo JournalRecord, resultErr error) 
 	case "block_subnet", "unblock_subnet":
 		err = e.updateSubnetMutation(prior, plan.next, plan.req, nil)
 	default:
-		freed = plan.req.Operation != "block" && plan.req.Operation != "remove_allow"
 		err = e.undoAddressLocked(prior, plan)
 	}
 	if op.done() {
@@ -87,7 +99,7 @@ func (r JournalRecord) undoable() error {
 		return fmt.Errorf("action %s did not take effect", id)
 	case r.Phase != JournalApplied:
 		return fmt.Errorf("action %s cannot be undone: its outcome is not known", id)
-	case r.Summary != nil:
+	case r.Summary != nil || summarized(r.Request.Operation):
 		return fmt.Errorf("action %s (%s) cannot be undone", id, r.Request.Operation)
 	case r.Before.same(r.After):
 		return fmt.Errorf("action %s changed nothing", id)
@@ -95,20 +107,65 @@ func (r JournalRecord) undoable() error {
 	return nil
 }
 
-// changedBy reports whether a later action changed target. A change and
-// its undo cancel out.
-func (r JournalRecord) changedBy(later JournalRecord, target string) bool {
-	if later.Phase == JournalFailed || later.UndoneBy != "" || later.Request.UndoOf != "" {
-		return false
+// A port change affects the address too. Restoring a block on it would
+// drop traffic before the port allow. A port undo still checks just its
+// own port and protocol.
+func (r JournalRecord) touches(target string) bool {
+	port := func(row PortAllowEntry) bool { return journalAddress(row.IP) == target }
+	return slices.Contains(r.Request.targets(r.Evicted), target) ||
+		slices.ContainsFunc(r.Before.PortAllowed, port) || slices.ContainsFunc(r.After.PortAllowed, port)
+}
+
+// Only an applied pair cancels out. A redo, or an undo of a decision
+// outside this history, is itself a later decision.
+func (r JournalRecord) changedBy(later []JournalRecord, target string) string {
+	active := make(map[string]string)
+	for _, next := range later {
+		req := next.Request
+		if next.Phase == JournalFailed || rulesetAction(req.Operation) {
+			continue
+		}
+		if req.Operation == "flush" {
+			if len(r.Before.Blocked) > 0 || len(r.After.Blocked) > 0 {
+				return req.ID
+			}
+			continue
+		}
+		if !next.touches(target) {
+			continue
+		}
+		if next.Phase == JournalApplied {
+			if req.UndoOf != "" && active[req.UndoOf] == req.ID {
+				delete(active, req.UndoOf)
+				continue
+			}
+			if next.Before.same(next.After) {
+				continue
+			}
+		}
+		active[req.ID] = next.UndoneBy
 	}
-	if summarized(later.Request.Operation) {
-		return later.Request.Operation == "flush" && (len(r.Before.Blocked) > 0 || len(r.After.Blocked) > 0)
+	for _, next := range later {
+		if _, ok := active[next.Request.ID]; ok {
+			return next.Request.ID
+		}
 	}
-	return !later.Before.same(later.After) && slices.Contains(later.Request.targets(later.Evicted), target)
+	return ""
+}
+
+// Returning an evicted block is optional. Even an explicit unblock of
+// the already free address takes precedence over that old block.
+func recordedSince(later []JournalRecord, ip string) bool {
+	for _, next := range later {
+		if next.Phase != JournalFailed && next.touches(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // planUndoLocked works out the undo of rec and checks that it may run.
-func (e *Engine) planUndoLocked(rec JournalRecord, prior FirewallState) (journalUndo, error) {
+func (e *Engine) planUndoLocked(rec JournalRecord, prior, saved FirewallState) (journalUndo, error) {
 	var p journalUndo
 	stale := func(why string) (journalUndo, error) {
 		return journalUndo{}, fmt.Errorf("%w: %s", ErrActionStale, why)
@@ -117,39 +174,60 @@ func (e *Engine) planUndoLocked(rec JournalRecord, prior FirewallState) (journal
 	if err != nil {
 		return p, err
 	}
-	changedBy := func(target string) string {
-		for _, r := range later {
-			if rec.changedBy(r, target) {
-				return r.Request.ID
-			}
-		}
-		return ""
-	}
-	now := e.expiryNow()
-	lease := e.leaseAtLocked(now)
+	p.live = e.liveSetsLocked(prior)
+	now, lease, wall := p.live.now, p.live.lease, p.live.wall
 	target := journalAddress(rec.Request.Target)
+	if rec.Request.Operation != "configure_port_allow" && rec.Request.Operation != "remove_port_allow" &&
+		(e.conn == nil || e.setBlocked == nil || e.setAllowed == nil) {
+		return p, fmt.Errorf("%w: the firewall ruleset is not installed", ErrActionUnknown)
+	}
 
+	// Older files can spell a single block several ways. Use the same
+	// deadline for the kernel batch as saveState will keep.
+	previous := FirewallState(e.undoRowsLocked(rec.Before, rec.Request, rec.Evicted))
+	normalizeFirewallStateIPs(&previous)
 	// The address this block pushed out returns only if it is still free.
 	// Its place in the undo of an undo is not optional.
 	if victim := journalAddress(rec.Evicted); rec.Evicted != "" {
-		held := func(row BlockedEntry) bool { return row.IP == victim }
+		row, wasBlocked := blockedStateEntry(previous, victim)
+		_, left := blockTimeout(row.ExpiresAt, lease)
 		_, blocked := blockedStateEntry(prior, victim)
-		if slices.ContainsFunc(rec.After.Blocked, held) ||
-			!blocked && !allowedStateRow(prior, victim, now) && changedBy(victim) == "" && e.blockProtectionLocked(net.ParseIP(victim), victim) == nil {
+		addr := net.ParseIP(victim)
+		if _, returned := blockedStateEntry(FirewallState(rec.After), victim); returned {
+			if id := rec.changedBy(later, victim); id != "" {
+				return stale("action " + id + " changed the returned block")
+			}
 			p.evicted = victim
+		} else if wasBlocked && left && !blocked && !saved.AllowsAddress(addr, wall) &&
+			!recordedSince(later, victim) && e.blockProtectionLocked(addr, victim) == nil {
+			free, err := p.live.freeAddress(victim)
+			if err != nil {
+				return p, err
+			}
+			if free {
+				p.evicted = victim
+			}
 		}
 	}
-	p.cur, _ = journalRows(prior, rec.Request, p.evicted).unexpired(lease, now)
-	p.want, _ = journalRows(FirewallState(rec.Before), rec.Request, p.evicted).unexpired(lease, now)
-	left, _ := journalRows(FirewallState(rec.After), rec.Request, p.evicted).unexpired(lease, now)
-	if !p.cur.same(left) {
+	before := journalRows(previous, rec.Request, p.evicted)
+	after := e.undoRowsLocked(rec.After, rec.Request, p.evicted)
+	p.cur, _ = journalRows(prior, rec.Request, p.evicted).unexpired(lease, now, wall)
+	p.want, _ = before.unexpired(lease, now, wall)
+	liveAfter, _ := after.unexpired(lease, now, wall)
+	if !after.contains(journalRows(saved, rec.Request, p.evicted)) || !p.cur.same(liveAfter) {
 		return stale("its rows are not the ones this action left")
 	}
-	if id := changedBy(rec.Request.targets("")[0]); id != "" {
+	if id := rec.changedBy(later, rec.Request.targets("")[0]); id != "" {
 		return stale("action " + id + " touched the same target later")
 	}
-	if p.want.same(p.cur) {
+	// Eviction alone is never a reason to undo. An expired replacement
+	// must not bring its predecessor back, even a permanent one.
+	if p.targetEnded(before, after) {
 		return p, fmt.Errorf("nothing left to undo: what action %s changed has since ended", rec.Request.ID)
+	}
+	if p.evicted != "" && !firewallStateHasBlocked(FirewallState(p.cur), p.evicted) &&
+		!firewallStateHasBlocked(FirewallState(p.want), p.evicted) {
+		p.evicted = "" // the returned block expired on its own
 	}
 
 	p.next = copyFirewallState(prior)
@@ -167,7 +245,7 @@ func (e *Engine) planUndoLocked(rec JournalRecord, prior FirewallState) (journal
 		p.next.PortAllowed = append(p.next.PortAllowed, p.want.PortAllowed...)
 		return p, nil
 	case "block_subnet", "unblock_subnet":
-		return p, e.planRangeUndoLocked(&p, prior, lease)
+		return p, e.planRangeUndoLocked(&p, prior, now, lease)
 	}
 
 	p.req.Target = target
@@ -178,7 +256,7 @@ func (e *Engine) planUndoLocked(rec JournalRecord, prior FirewallState) (journal
 	if _, blocked := blockedStateEntry(prior, target); !both && op == "remove_allow" && blocked {
 		return stale(target + " is blocked")
 	}
-	if !both && op != "remove_allow" && len(p.want.Blocked) > 0 && allowedStateRow(prior, target, now) {
+	if !both && op != "remove_allow" && firewallStateHasBlocked(FirewallState(p.want), target) && allowedStateRow(prior, target, wall) {
 		return stale(target + " has an allow rule; remove it first")
 	}
 	if both || op != "remove_allow" {
@@ -198,81 +276,167 @@ func (e *Engine) planUndoLocked(rec JournalRecord, prior FirewallState) (journal
 	if row := newRow(p.cur.Allowed, p.want.Allowed); row != nil {
 		p.req.Operation, p.req.Reason = "allow", row.Reason
 		if !row.ExpiresAt.IsZero() {
-			p.req.Operation, p.req.TTL = "temp_allow", row.ExpiresAt.Sub(now)
+			p.req.Operation, p.req.TTL = "temp_allow", row.ExpiresAt.Sub(wall)
 		}
 	}
 	for i := range p.want.Blocked {
 		row := &p.want.Blocked[i]
 		if !slices.ContainsFunc(p.cur.Blocked, func(old BlockedEntry) bool { return SameBlockedEntry(old, *row) }) {
+			if row.Unverified || e.unverifiedBlockActions[row.ActionID] || e.failedBlockActions[row.ActionID] {
+				return stale("the old block was never verified")
+			}
 			if err := e.blockProtectionLocked(net.ParseIP(row.IP), row.IP); err != nil {
 				return journalUndo{}, err
 			}
-			e.adoptRowLocked(&row.ActionID, &row.Unverified, &row.Held, &row.BlockedAt, &row.ExpiresAt)
+			// A restored block belongs to the operator. The original
+			// admission action no longer owns it.
+			row.ActionID = ""
 			row.LoginSpray = row.LoginSpray && row.Automatic
 			row.Automatic = row.LoginSpray
 		}
 		if row.IP == target {
-			p.req.Operation, p.req.Reason = "block", row.Reason
+			p.req.Operation, p.req.Reason, p.req.TTL = "block", row.Reason, 0
 			if !row.ExpiresAt.IsZero() {
 				p.req.TTL = row.ExpiresAt.Sub(lease)
 			}
 		}
 	}
 	p.next.Blocked = append(p.next.Blocked, p.want.Blocked...)
-	return p, e.undoFitsLocked(prior, p.next)
+	return p, e.undoFitsLocked(prior, p)
 }
 
-func (e *Engine) planRangeUndoLocked(p *journalUndo, prior FirewallState, lease time.Time) error {
+func (p journalUndo) targetEnded(before, after JournalRows) bool {
+	cur, want := p.cur, p.want
+	if p.evicted != "" {
+		primary := func(rows JournalRows) JournalRows {
+			rows.Blocked = slices.DeleteFunc(slices.Clone(rows.Blocked), func(row BlockedEntry) bool { return row.IP == p.evicted })
+			return rows
+		}
+		before, after = primary(before), primary(after)
+		cur, want = primary(cur), primary(want)
+	}
+	return want.same(cur) || before.contains(cur) && !before.contains(after)
+}
+
+func (l liveSets) freeAddress(ip string) (bool, error) {
+	blocked, allowed, key, err := l.addressSets(ip)
+	if err != nil || blocked == nil {
+		return false, err // a disabled family cannot take the old block
+	}
+	for _, set := range []*nftables.Set{blocked, allowed} {
+		found, err := l.holds(set, key)
+		if err != nil {
+			return false, errors.Join(ErrActionUnknown, err)
+		}
+		if found {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (e *Engine) planRangeUndoLocked(p *journalUndo, prior FirewallState, now, lease time.Time) error {
 	cidr := journalSubnet(p.req.Target)
 	p.req.Operation, p.req.Target = "unblock_subnet", cidr
-	p.next.BlockedNet = slices.DeleteFunc(p.next.BlockedNet, func(row SubnetEntry) bool { return journalSubnet(row.CIDR) == cidr })
-	if len(p.want.BlockedNet) == 0 {
-		return nil
-	}
 	_, network, err := net.ParseCIDR(cidr)
-	if err == nil {
-		err = e.validateSubnetBlockLocked(network, prior)
-	}
 	if err != nil {
 		return err
 	}
+	if set, _, _ := e.resolveSubnetSet(network); set == nil {
+		return fmt.Errorf("no matching set for %s (IPv6 disabled?)", network)
+	}
+	// A conditional release can leave other owners at this range.
+	// Their rows, even expired ones awaiting retirement, stay theirs.
+	p.next.BlockedNet = slices.DeleteFunc(p.next.BlockedNet, func(row SubnetEntry) bool {
+		return journalSubnet(row.CIDR) == cidr && !row.expired(now, lease)
+	})
+	remaining := slices.Clone(p.cur.BlockedNet)
 	for i := range p.want.BlockedNet {
 		row := &p.want.BlockedNet[i]
-		e.adoptRowLocked(&row.ActionID, &row.Unverified, &row.Held, &row.BlockedAt, &row.ExpiresAt)
+		if k := slices.IndexFunc(remaining, func(old SubnetEntry) bool { return sameSubnetEntry(old, *row) }); k >= 0 {
+			remaining = slices.Delete(remaining, k, k+1)
+			continue
+		}
+		if err := e.validateSubnetBlockLocked(network, prior); err != nil {
+			return err
+		}
+		if row.Unverified || e.unverifiedBlockActions[row.ActionID] || e.failedBlockActions[row.ActionID] {
+			return fmt.Errorf("%w: the old range block was never verified", ErrActionStale)
+		}
+		if row.ActionID != "" && !row.ExpiresAt.IsZero() {
+			// This range now expires on the operator clock.
+			row.ExpiresAt = now.Add(row.ExpiresAt.Sub(lease))
+		}
+		row.ActionID = ""
 		row.Automatic = false
 		p.req.Operation, p.req.Reason, p.req.TTL = "block_subnet", row.Reason, 0
 		if !row.ExpiresAt.IsZero() {
-			p.req.TTL = row.ExpiresAt.Sub(lease)
+			p.req.TTL = row.ExpiresAt.Sub(now)
 		}
 	}
 	p.next.BlockedNet = append(p.next.BlockedNet, p.want.BlockedNet...)
 	return nil
 }
 
-// adoptRowLocked makes a restored row the operator's: the ledger or the
-// automatic path that wrote it has already closed its own action. A row
-// written while the clock was held moves with it, as saved rows do.
-func (e *Engine) adoptRowLocked(owner *string, unverified *bool, held *HeldStamp, at, until *time.Time) {
-	*owner, *unverified = "", false
+// Move both snapshots before testing expiry or comparing them to the
+// saved rows. ReleaseClock moved those rows by the same amounts.
+func (e *Engine) undoRowsLocked(rows JournalRows, req ActionRequest, evicted string) JournalRows {
+	out := journalRows(FirewallState(rows), req, evicted)
 	if e.held.now.IsZero() {
-		held.settle(at, until, func(time.Time) time.Duration { return e.addressJump })
+		for i := range out.Blocked {
+			row := &out.Blocked[i]
+			row.Held.settle(&row.BlockedAt, &row.ExpiresAt, func(time.Time) time.Duration { return e.addressJump })
+		}
+		for i := range out.BlockedNet {
+			row := &out.BlockedNet[i]
+			row.Held.settle(&row.BlockedAt, &row.ExpiresAt, func(time.Time) time.Duration { return e.rangeJump })
+		}
 	}
+	return out
 }
 
 // undoFitsLocked refuses an undo that would exceed a deny limit: it never
 // evicts another block to make room.
-func (e *Engine) undoFitsLocked(prior, next FirewallState) error {
-	count := func(s FirewallState) (perm, temp int) {
-		s = e.filteredRowsLocked(s)
-		s.Blocked = slices.DeleteFunc(slices.Clone(s.Blocked), func(row BlockedEntry) bool { return row.ActionID != "" })
-		return blockedStatePermTempCounts(s, "")
+func (e *Engine) undoFitsLocked(prior FirewallState, p journalUndo) error {
+	if len(p.want.Blocked) == 0 || e.cfg.DenyIPLimit <= 0 && e.cfg.DenyTempIPLimit <= 0 {
+		return nil
 	}
-	wasPerm, wasTemp := count(prior)
-	perm, temp := count(next)
-	if limit := e.cfg.DenyIPLimit; limit > 0 && perm > wasPerm && perm > limit {
+	types := blockedStateTempByIP(prior)
+	admitted := make(map[string]bool)
+	for _, row := range prior.Blocked {
+		if row.ActionID != "" && row.ExpiresAt.After(p.live.lease) {
+			admitted[row.IP] = true
+		}
+	}
+	// Count replacements and occupied slots in the same live image. A
+	// missing element frees no slot, even if its saved row still exists.
+	was, next := map[bool]int{}, map[bool]int{} // temporary or permanent
+	for _, set := range []*nftables.Set{e.setBlocked, e.setBlocked6} {
+		if set == nil {
+			continue
+		}
+		got := p.live.elements(set)
+		if got.err != nil {
+			return errors.Join(ErrActionUnknown, got.err)
+		}
+		for ip, el := range got.members {
+			if admitted[ip] {
+				continue
+			}
+			temp := liveBlockTemporary(el, ip, types)
+			was[temp]++
+			if ip != p.req.Target && ip != p.evicted {
+				next[temp]++
+			}
+		}
+	}
+	for _, row := range p.want.Blocked {
+		next[!row.ExpiresAt.IsZero()]++
+	}
+	if limit := e.cfg.DenyIPLimit; limit > 0 && next[false] > was[false] && next[false] > limit {
 		return fmt.Errorf("permanent deny limit reached (%d)", limit)
 	}
-	if limit := e.cfg.DenyTempIPLimit; limit > 0 && temp > wasTemp && temp > limit {
+	if limit := e.cfg.DenyTempIPLimit; limit > 0 && next[true] > was[true] && next[true] > limit {
 		return fmt.Errorf("temporary deny limit reached (%d)", limit)
 	}
 	return nil
@@ -294,6 +458,22 @@ func newRow(cur, want []AllowedEntry) *AllowedEntry {
 	return nil
 }
 
+// An expired replacement must not bring its predecessor back, and a
+// restored row must still be due when the kernel batch is built.
+func (a *journalAction) checkUndoExpiryLocked(now time.Time) error {
+	if a == nil || a.undo == nil {
+		return nil
+	}
+	lease, wall := a.e.leaseAtLocked(now), a.e.wallNow()
+	for _, rows := range []JournalRows{a.undo.cur, a.undo.want} {
+		live, _ := rows.unexpired(lease, now, wall)
+		if len(live.Blocked) != len(rows.Blocked) || len(live.Allowed) != len(rows.Allowed) || len(live.BlockedNet) != len(rows.BlockedNet) {
+			return errors.New("a firewall entry expired before the undo could be sent")
+		}
+	}
+	return nil
+}
+
 // undoAddressLocked swaps the covered elements in one batch, so a failure
 // leaves both sets as they were.
 func (e *Engine) undoAddressLocked(prior FirewallState, p journalUndo) (resultErr error) {
@@ -305,10 +485,9 @@ func (e *Engine) undoAddressLocked(prior FirewallState, p journalUndo) (resultEr
 	var adds, deletes []element
 	// The kernel can have expired an element a moment ago, and one missing
 	// element rejects the whole batch. Delete only what it still holds.
-	replace := func(set *nftables.Set, key []byte) error {
-		live, _, known := e.liveBlockElementKindLocked(set, key)
-		if !known {
-			_, err := e.dumpBlockedSetLocked(set)
+	removeLive := func(set *nftables.Set, key []byte) error {
+		live, err := p.live.holds(set, key)
+		if err != nil {
 			return fmt.Errorf("the firewall did not answer; nothing was changed: %w", errors.Join(ErrActionUnknown, err))
 		}
 		if live {
@@ -325,7 +504,7 @@ func (e *Engine) undoAddressLocked(prior FirewallState, p journalUndo) (resultEr
 		}
 		set, key, err := e.resolveIPSet(ip, e.setBlocked, e.setBlocked6)
 		if err == nil {
-			err = replace(set, key)
+			err = removeLive(set, key)
 		}
 		if err != nil {
 			return err
@@ -336,15 +515,18 @@ func (e *Engine) undoAddressLocked(prior FirewallState, p journalUndo) (resultEr
 			timed = timed || !until.IsZero()
 		}
 	}
-	if had, has := len(p.cur.Allowed) > 0, len(p.want.Allowed) > 0; had != has {
+	if len(p.cur.Allowed) > 0 || len(p.want.Allowed) > 0 {
 		set, key, err := e.resolveIPSet(p.req.Target, e.setAllowed, e.setAllowed6)
-		if err == nil && had {
-			err = replace(set, key)
-		}
 		if err != nil {
 			return err
 		}
-		if has {
+		if len(p.want.Allowed) == 0 {
+			if err := removeLive(set, key); err != nil {
+				return err
+			}
+		} else if live, err := p.live.holds(set, key); err != nil {
+			return errors.Join(ErrActionUnknown, err)
+		} else if !live {
 			adds = append(adds, element{set: set, key: key})
 		}
 	}
@@ -364,6 +546,9 @@ func (e *Engine) undoAddressLocked(prior FirewallState, p journalUndo) (resultEr
 		return fmt.Errorf("persisting undo for %s: %w", p.req.Target, err)
 	}
 	send := func() error {
+		if err := act.checkUndoExpiryLocked(e.expiryNow()); err != nil {
+			return err
+		}
 		conn := e.newMutationConn()
 		for _, el := range deletes {
 			if err := conn.SetDeleteElements(el.set, []nftables.SetElement{{Key: el.key}}); err != nil {
@@ -376,6 +561,9 @@ func (e *Engine) undoAddressLocked(prior FirewallState, p journalUndo) (resultEr
 				var ok bool
 				if left, ok = blockTimeout(el.until, e.leaseNowLocked()); !ok {
 					return errors.New("restored block expired before send")
+				}
+				if net.IP(el.key).String() == p.req.Target && left != p.req.TTL {
+					act.rec.AppliedTTL = &left
 				}
 			}
 			if err := conn.SetAddElements(el.set, []nftables.SetElement{{Key: el.key, Timeout: left}}); err != nil {

@@ -96,10 +96,14 @@ func subnetIntervalElements(entries []SubnetEntry, ipv6 bool, now, lease time.Ti
 // Rebuild the union in one transaction. Deleting the original boundaries of
 // an overlapping entry could otherwise remove a different source's protection.
 func (e *Engine) replaceBlockedSubnetSets(entries []SubnetEntry, act *journalAction) error {
+	now := e.expiryNow()
+	if err := act.checkUndoExpiryLocked(now); err != nil {
+		return err
+	}
 	// A non-lasting connection only dials at Flush and cannot fail here. A
 	// separate batch also makes any queue error discard the entire update.
 	conn, _ := nftables.New(nftables.WithSockOptions(applyNFTSocketBuffer), nftables.WithNetNSFd(e.conn.NetNS), nftables.WithTestDial(e.conn.TestDial))
-	if err := e.queueBlockedSubnetSets(conn, entries, e.expiryNow(), blockFamilies{v4: true, v6: true}); err != nil {
+	if err := e.queueBlockedSubnetSets(conn, entries, now, blockFamilies{v4: true, v6: true}); err != nil {
 		return err
 	}
 	if err := act.flushed(conn.Flush()); err != nil {

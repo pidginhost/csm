@@ -817,3 +817,107 @@ func TestLaterFirewallActions(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Neither the wall clock nor two random IDs say which change came first.
+func TestLaterFirewallActionsFollowWrites(t *testing.T) {
+	dir, at := t.TempDir(), time.Now()
+	j := openTestJournal(t, dir)
+	for i, id := range []string{"z", "a", "m"} {
+		when := at
+		if i == 2 {
+			when = at.Add(-time.Hour)
+		}
+		if err := j.BeginFirewallAction(journalRecord(id, when)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = openTestJournal(t, dir)
+	for id, want := range map[string]string{"z": "am", "a": "m", "m": ""} {
+		later, err := j.LaterFirewallActions(id)
+		var got string
+		for _, rec := range later {
+			got += rec.Request.ID
+		}
+		if err != nil || got != want {
+			t.Errorf("after %s: %q, want %q, %v", id, got, want, err)
+		}
+	}
+}
+
+// While an audit pins an old action a sweep can trim a newer one. The
+// remaining history cannot prove that the target has not changed.
+func TestLaterFirewallActionsDetectTrimmedHistory(t *testing.T) {
+	j, at := openTestJournal(t, t.TempDir()), time.Now()
+	for i, id := range []string{"pinned", "removed", "kept"} {
+		when := at.Add(time.Duration(i) * time.Minute)
+		if err := j.BeginFirewallAction(journalRecord(id, when)); err != nil {
+			t.Fatal(err)
+		}
+		rec := finishJournal(t, j, id, firewall.JournalApplied, when)
+		if id != "pinned" {
+			if err := j.AckFirewallAudit(id, rec.Version); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if n, err := j.Sweep(at.Add(2 * time.Minute)); err != nil || n != 1 {
+		t.Fatalf("swept %d, %v", n, err)
+	}
+	if later, err := j.LaterFirewallActions("pinned"); !errors.Is(err, firewall.ErrActionStale) || len(later) != 0 {
+		t.Fatalf("accepted partial history: %+v, %v", later, err)
+	}
+	if later, err := j.LaterFirewallActions("kept"); err != nil || len(later) != 0 {
+		t.Fatalf("lost current history: %+v, %v", later, err)
+	}
+}
+
+func TestLaterFirewallActionsAcrossOrderFormats(t *testing.T) {
+	dir, at := t.TempDir(), time.Now()
+	j := openTestJournal(t, dir)
+	// Older journals stored only the time and ID key.
+	if err := j.db.Update(func(tx *bolt.Tx) error {
+		for i, id := range []string{"a", "b"} {
+			rec := journalRecord(id, at.Add(time.Duration(i)*time.Minute))
+			if err := putJournalRecord(tx, rec); err != nil {
+				return err
+			}
+			if err := tx.Bucket(journalOrder).Put(journalOrderKey(rec), nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = openTestJournal(t, dir)
+	if err := j.BeginFirewallAction(journalRecord("c", at.Add(-time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	later, err := j.LaterFirewallActions("a")
+	if err != nil || len(later) != 2 || later[0].Request.ID != "b" || later[1].Request.ID != "c" {
+		t.Fatalf("mixed order: %+v, %v", later, err)
+	}
+}
+
+func TestLaterFirewallActionsRefusesDuplicateOrder(t *testing.T) {
+	j, at := openTestJournal(t, t.TempDir()), time.Now()
+	a, b := journalRecord("a", at), journalRecord("b", at)
+	if err := errors.Join(j.BeginFirewallAction(a), j.BeginFirewallAction(b)); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.db.Update(func(tx *bolt.Tx) error {
+		order := tx.Bucket(journalOrder)
+		return order.Put(journalOrderKey(a), order.Get(journalOrderKey(b)))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.LaterFirewallActions("a"); !errors.Is(err, errDamagedJournal) {
+		t.Fatalf("a duplicate position hid a later decision: %v", err)
+	}
+}

@@ -274,16 +274,18 @@ func (a *Action) UndoChange(id string) (firewall.JournalRecord, Result, error) {
 	if err = res.AuditPending.Settle(err); err != nil {
 		return firewall.JournalRecord{}, Result{}, err
 	}
-	blocked := make(map[string]bool)
-	for _, row := range rec.After.Blocked {
-		blocked[row.IP] = true
-	}
 	var touched []string
-	for _, row := range slices.Concat(rec.Before.Blocked, rec.After.Blocked) {
-		touched = append(touched, row.IP)
-	}
-	for _, row := range slices.Concat(rec.Before.Allowed, rec.After.Allowed) {
-		touched = append(touched, row.IP)
+	for _, rows := range []firewall.JournalRows{rec.Before, rec.After} {
+		for _, row := range rows.Blocked {
+			touched = append(touched, row.IP)
+		}
+		for _, row := range rows.Allowed {
+			touched = append(touched, row.IP)
+		}
+		for _, row := range rows.PortAllowed {
+			touched = append(touched, row.IP)
+			res.IP = row.IP
+		}
 	}
 	if db := store.Global(); db != nil && len(touched) > 0 {
 		if err := db.InvalidateUndoTargets(touched); err != nil {
@@ -291,17 +293,16 @@ func (a *Action) UndoChange(id string) (firewall.JournalRecord, Result, error) {
 		}
 	}
 	blocker, _ := a.fw.(checks.IPBlocker)
-	for _, row := range rec.Before.Blocked {
-		if !blocked[row.IP] {
-			if err := checks.RemoveAutoBlockThreatRow(row.IP, blocker); err != nil {
-				res.Failures = append(res.Failures, fmt.Errorf("drop automatic threat record of %s: %w", row.IP, err))
-			}
+	for _, ip := range rec.ReleasedAddresses() {
+		if err := checks.RemoveAutoBlockThreatRow(ip, blocker); err != nil {
+			res.Failures = append(res.Failures, fmt.Errorf("drop automatic threat record of %s: %w", ip, err))
 		}
 	}
-	if c, ok := a.fw.(CloudflareChecker); ok && blocked[res.IP] {
+	blocked := slices.ContainsFunc(rec.After.Blocked, func(row firewall.BlockedEntry) bool { return row.IP == res.IP })
+	if c, ok := a.fw.(CloudflareChecker); ok && blocked {
 		res.CloudflareCovered = c.CloudflareCovers(res.IP)
 	}
-	if len(touched) > 0 && !blocked[res.IP] {
+	if len(touched) > 0 && !blocked {
 		res.CoveringSubnet = CoveringSubnet(a.fw, res.IP)
 	}
 	return rec, res, nil

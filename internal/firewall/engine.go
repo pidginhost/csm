@@ -210,9 +210,9 @@ type Engine struct {
 	held leaseReading
 	// retimeDue is set when a release left the blocked sets to be retimed.
 	retimeDue bool
-	// addressJump is how far the last release moved the addresses' times, for
-	// a snapshot taken during the hold (RestoreBlockIfUnchanged).
-	addressJump time.Duration
+	// Undo snapshots taken during a hold need the same adjustments as the
+	// saved rows. A lease floor can make the two adjustments differ.
+	addressJump, rangeJump time.Duration
 	// leaseLeadReported is set once a lead over the wall clock is logged.
 	leaseLeadReported bool
 	// bootClock reads the boot ID and the time since boot for the lease
@@ -5300,14 +5300,18 @@ func (e *Engine) applyExpiryAtLocked(now time.Time) {
 // expiryNow is the time rows expire against. While the clock is held it runs
 // from the saved time on elapsed time alone (HoldClock).
 func (e *Engine) expiryNow() time.Time {
-	now := time.Now()
-	if e.expiryClock != nil {
-		now = e.expiryClock()
-	}
+	now := e.wallNow()
 	if !e.held.now.IsZero() {
 		return e.held.now.Add(now.Sub(e.held.at))
 	}
 	return now
+}
+
+func (e *Engine) wallNow() time.Time {
+	if e.expiryClock != nil {
+		return e.expiryClock()
+	}
+	return time.Now()
 }
 
 // expiryDeadline is bound to the cache snapshot it was computed for, so

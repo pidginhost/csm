@@ -18,7 +18,7 @@ csm action show <action_id>      # one automatic response or firewall change
 csm action undo <action_id>      # undo one firewall change
 ```
 
-`csm actions` lists what was recorded, with the `action_id` at the end of the line when a record has one. `csm action show` looks up one automatic response or firewall change; see [Looking up one response](#looking-up-one-response). `csm action undo` works for firewall changes only; see [Undoing a firewall change](firewall.md#undoing-a-firewall-change).
+`csm actions` shows the `action_id` as `id` when a record has one. An undo also shows the original ID as `undo_of`. Use `csm action show` to [look up one response](#looking-up-one-response) or firewall change. See [Undoing a firewall change](firewall.md#undoing-a-firewall-change).
 
 ## Schema
 
@@ -161,9 +161,9 @@ It prints JSON with three parts:
 
 Retention removes a candidate and all its attempts together.
 
-An ID the ledger does not hold is looked up in the firewall journal, which records every other firewall change. The output is then that change: `request`, `phase`, `before` and `after`, plus `undone_by` once it was undone.
+For a firewall journal ID, the command prints `request`, `phase`, `before` and `after`, plus `undone_by` once the change was undone. The `firewall.action_undo.v1` capability advertises lookup and undo of journaled changes.
 
-An automatic response cannot be undone by ID. Release its address with `csm firewall remove`. The `admission.action_show.v1` capability advertises this local read command. It does not indicate that automatic execution is on.
+An automatic response in the admission ledger cannot be undone by ID. Release its address with `csm firewall remove`. The `admission.action_show.v1` capability advertises ledger lookup. It does not indicate that automatic execution is on.
 
 The exact output fields are in [Fields of `csm action show`](#fields-of-csm-action-show). Each lookup is itself recorded; see [How a lookup is recorded](#how-a-lookup-is-recorded).
 
@@ -247,7 +247,9 @@ The sections below are reference material for parsers and edge cases. You do not
 
 ### Fields of `csm action show`
 
-The command uses `candidate_id` for the candidate and `attempts[].action_id` for each attempt, matching the action log's `action_id`. It never uses the log's `action` operation field for an identifier. Times use RFC 3339.
+A firewall journal record has the ID in `request.id`. An undo names the original in `request.undo_of`. The original names the applied undo in `undone_by`.
+
+The tables below cover admission responses. The command uses `candidate_id` for the candidate and `attempts[].action_id` for each attempt, matching the action log's `action_id`. It never uses the log's `action` operation field for an identifier. Times use RFC 3339.
 
 | Top-level field | Present |
 |---|---|

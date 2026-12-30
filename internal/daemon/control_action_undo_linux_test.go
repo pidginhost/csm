@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/actionlog"
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/control"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -103,6 +105,41 @@ func TestControlActionUndo(t *testing.T) {
 	}
 }
 
+func TestActionShowReportsMissingJournal(t *testing.T) {
+	c, sink := journaledListener(t)
+	if resp, _ := c.ask(t, control.CmdFirewallAllowPort, control.FirewallPortArgs{IP: "192.0.2.10", Port: 443}); !resp.OK {
+		t.Fatal(resp.Error)
+	}
+	id := sink.records[0].ActionID
+	if resp, _ := c.ask(t, control.CmdActionShow, control.ActionShowArgs{ID: " " + id + " "}); !resp.OK {
+		t.Errorf("show failed to find an ID that undo accepts: %s", resp.Error)
+	}
+	c.d.fwJournal.close()
+	if resp, _ := c.ask(t, control.CmdActionShow, control.ActionShowArgs{ID: id}); resp.OK || !strings.Contains(resp.Error, firewall.ErrJournalUnavailable.Error()) {
+		t.Fatalf("firewall lookup reported the wrong service: %+v", resp)
+	}
+}
+
+func TestActionUndoLateAuditWarnsOnce(t *testing.T) {
+	c, sink := journaledListener(t)
+	if resp, _ := c.ask(t, control.CmdFirewallAllowPort, control.FirewallPortArgs{IP: "192.0.2.10", Port: 443}); !resp.OK {
+		t.Fatal(resp.Error)
+	}
+	id := sink.records[0].ActionID
+	actionlog.SetSink(nil, "")
+	resp, out := c.ask(t, control.CmdActionUndo, control.ActionUndoArgs{ID: id})
+	if !resp.OK || strings.Count(out, blockop.AuditPendingWarning) != 1 || !strings.Contains(out, "Undid "+id) {
+		t.Fatalf("lost live undo or audit warning: %+v %s", resp, out)
+	}
+	if resp, _ := c.ask(t, control.CmdActionUndo, control.ActionUndoArgs{ID: id}); resp.OK || !strings.Contains(resp.Error, "already undone") {
+		t.Fatalf("retry was accepted: %+v", resp)
+	}
+	due, err := c.d.fwJournal.db.UndeliveredFirewallActions()
+	if err != nil || len(due) != 1 || due[0].Phase != firewall.JournalApplied || due[0].Request.UndoOf != id {
+		t.Fatalf("pending audits: %+v, %v", due, err)
+	}
+}
+
 func TestFirewallActionsListsOpenRecords(t *testing.T) {
 	c := newListenerForTest(t)
 	if _, err := c.handleFirewallActions(nil); !errors.Is(err, firewall.ErrJournalUnavailable) {
@@ -137,5 +174,40 @@ func TestUndoTextNamesTheRestoredBlock(t *testing.T) {
 	undo.After.Blocked[0].IP = "192.0.2.10"
 	if got := undoText(undo); !strings.HasPrefix(got, "192.0.2.10 is blocked again for 1h30m0s.") {
 		t.Fatalf("got %q", got)
+	}
+	sent := 89 * time.Minute
+	undo.AppliedTTL = &sent
+	if got := undoText(undo); !strings.HasPrefix(got, "192.0.2.10 is blocked again for 1h29m0s.") {
+		t.Fatalf("reported more time than the kernel received: %q", got)
+	}
+	undo.Evicted = "192.0.2.11"
+	undo.Before.Blocked = []firewall.BlockedEntry{{IP: undo.Evicted}}
+	if got := undoText(undo); !strings.Contains(got, "192.0.2.11 is no longer blocked") {
+		t.Fatalf("redo omitted the released address: %q", got)
+	}
+}
+
+func TestUndoTextReportsRemainingAllow(t *testing.T) {
+	undo := firewall.JournalRecord{
+		Request: firewall.ActionRequest{ID: "u", Operation: "remove_allow", Target: "192.0.2.10"},
+		After:   firewall.JournalRows{Allowed: []firewall.AllowedEntry{{IP: "192.0.2.10", Source: firewall.SourceWebUI}}},
+	}
+	if got := undoText(undo); !strings.Contains(got, "192.0.2.10 is still allowed") {
+		t.Fatalf("remaining allow not reported: %q", got)
+	}
+	undo.UpdatedAt = time.Now()
+	undo.After.Allowed[0].ExpiresAt = undo.UpdatedAt.Add(-time.Hour)
+	if got := undoText(undo); !strings.Contains(got, "192.0.2.10 is no longer allowed") {
+		t.Fatalf("expired allow reported as live: %q", got)
+	}
+}
+
+func TestUndoTextReportsPartialRangeRelease(t *testing.T) {
+	undo := firewall.JournalRecord{
+		Request: firewall.ActionRequest{ID: "u", Operation: "unblock_subnet", Target: "192.0.2.0/24"},
+		After:   firewall.JournalRows{BlockedNet: []firewall.SubnetEntry{{CIDR: "192.0.2.0/24", ActionID: "another"}}},
+	}
+	if got := undoText(undo); !strings.Contains(got, "one block on 192.0.2.0/24 was removed") {
+		t.Fatalf("reported a full release: %q", got)
 	}
 }
