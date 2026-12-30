@@ -171,6 +171,8 @@ type phpIndirectScan struct {
 	sameLine    bool
 	hiddenName  bool
 	charCodes   bool
+	evalSink    bool  // indirect, with eval or assert as the sink
+	named       []int // openings of calls by value that resolve to eval or a shell
 }
 
 // detectVarFuncDangerousAssignment reports whether content calls a decoder,
@@ -192,17 +194,7 @@ func detectVarFuncDangerousAssignment(content string) bool {
 // escapes, chr() or three-digit character codes. The work is linear in the size
 // of content, whatever it holds.
 func phpIndirectCallIndicators(content string) []string {
-	p := phpIndirectScan{
-		code:     stripPHPCommentsFromCode(content),
-		vars:     map[string]*phpNameValue{},
-		callback: -1,
-		openings: make(map[int]phpCallWindow),
-	}
-	for i := 0; i < len(p.code); {
-		i = p.step(i)
-	}
-	p.endStatement()
-	p.endLine()
+	p := scanPHPIndirectCalls(content)
 
 	var indicators []string
 	// Sharing a line proves less than sharing a statement: a minified file is
@@ -216,6 +208,21 @@ func phpIndirectCallIndicators(content string) []string {
 		indicators = append(indicators, indicatorCharacterCode)
 	}
 	return indicators
+}
+
+func scanPHPIndirectCalls(content string) *phpIndirectScan {
+	p := &phpIndirectScan{
+		code:     stripPHPCommentsFromCode(content),
+		vars:     map[string]*phpNameValue{},
+		callback: -1,
+		openings: make(map[int]phpCallWindow),
+	}
+	for i := 0; i < len(p.code); {
+		i = p.step(i)
+	}
+	p.endStatement()
+	p.endLine()
+	return p
 }
 
 // step consumes the token at i and returns the position after it.
@@ -463,6 +470,9 @@ func (p *phpIndirectScan) call(open int, kind, hidden indirectFuncKind, coded bo
 		f.codedCall = f.codedCall || coded
 	} else {
 		p.openings[open] = w
+		if w.calls&(indirectEval|indirectShell) != 0 {
+			p.named = append(p.named, open)
+		}
 	}
 	p.line.calls |= w.calls
 	p.stmt.calls |= w.calls
@@ -491,6 +501,7 @@ func (p *phpIndirectScan) closeParen(i int) {
 	p.parens = p.parens[:len(p.parens)-1]
 	sink, hidden := f.sink()
 	p.indirect = p.indirect || sink
+	p.evalSink = p.evalSink || sink && (f.calls|f.direct)&indirectEval != 0
 	p.hiddenName = p.hiddenName || hidden
 	p.charCodes = p.charCodes || f.codedCall && f.marks&markRequest != 0
 	marks := f.marks

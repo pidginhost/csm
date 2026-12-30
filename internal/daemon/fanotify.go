@@ -3484,7 +3484,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 			var qPath string
 			var quarantined bool
 			var paused *alert.Finding
-			checks.BindYARAResponse(&finding, scanned, data)
+			checks.BindYARAResponse(&finding, scanned, data, m.RuleName, checks.NewYARAEvidence(yaraScanner))
 			if finding.RuleMayQuarantine && !attempted {
 				fm.siteRoots.BindFinding(&finding)
 				qPath, quarantined, paused = inlineQuarantineSignature(fm.currentCfg(), &finding, path, data, scanned)
