@@ -9,83 +9,121 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+## [4.26.0] - 2026-12-30
+
+### Highlights
+
+- With `permblock` on, an address that keeps coming back can now get a 30-day block with default settings. If your config still sets `permblock_interval` to `24h`, follow the advice from `csm doctor`.
+- With `netblock` on and `mail_spray_mode: enforce`, mail password spray blocks now count toward blocking an IPv4 subnet, unless a known customer uses it.
+- A suppression rule that mutes a whole mail check now also stops its mailbox suspensions and outgoing mail holds. Review these rules before upgrading; new rules can name one mailbox or domain.
+- A suppression rule now also stops quarantine and other automatic changes for the findings it mutes, while address blocks continue. Review rules that mute a whole check.
+- Suppression rules no longer stop abuse reports. If you send reports, put addresses you want left out on the allow list.
+- Abuse reports now also cover webmail attacks, mail server bans and mailbox logins after password guessing. Web firewall attacks stay out until you add `web_attack`.
+- If sites run on Apache's PHP module, run `csm enable --php-shield` after upgrading so accounts cannot replace PHP Shield.
+
 ### Security
 
-- Removing a PHP script exemption no longer freezes mail from a released hold when the script exceeded several limits.
-- Scheduled and realtime scans skip quarantine for suppressed findings while other checks can still protect the same file.
-- Suppressed findings no longer trigger loader removal or virtual patches for exposed files.
-- Suppressing a reported mail filter or guessed login now stops pending mailbox restrictions and outgoing mail holds.
-- Suppressed mail findings no longer suspend mailboxes or hold outgoing mail. Check existing rules that mute a whole mail check.
-- Muting a compromise alert no longer preserves login standing for the affected mailbox.
-- Muting a compromise alert while CSM waits for the mail server now preserves customer standing for the affected addresses.
+#### Suppressions and automatic response
+
+- Suppressed mail findings no longer suspend mailboxes or hold outgoing mail, also when you add the rule while the response is pending. Check existing rules that mute a whole mail check.
+- Suppressed findings no longer trigger quarantine, loader removal or virtual patches, while other checks can still protect the same file.
 - Suppressions saved during a scan or while alerts are queued can stop pending file, process and database changes, including hardening audit repairs.
 - While suppression rules are unreadable, automatic responses to file, process, database and some mail findings pause with an hourly warning.
-- Muting alerts for one site no longer hides alerts about other sites hit by the same scanner.
 - CSM retries pending preload checks once it can read suppressions again.
-- After a restart or a pause, CSM freezes queued mail only for eligible scripts still over their sending limit.
+- Muting alerts for one site no longer hides alerts about other sites hit by the same scanner.
+- Muting a compromise alert no longer keeps login standing on the mailbox, and no longer removes customer standing from its addresses.
 - Scan previews leave kernel hardening settings and web firewall files unchanged.
-- CMS scans and rechecks follow operator links to account homes while keeping customer links within the account.
+
+#### Blocking and login attacks
+
+- With `permblock` on, addresses that resume attacks after each block now qualify for longer blocks by default. Follow the advice from `csm doctor` if your settings prevent longer blocks.
+- A burst of blocks from one kind of attack no longer holds up blocks for other attacks.
+- An address that guessed or cracked mail passwords no longer gains customer standing from a later mail, webmail or cPanel login.
+- Webmail sessions opened on someone else's behalf or without a valid login time no longer excuse addresses from reputation checks.
+- IMAP and POP3 compromise alerts now cover alternate cPanel logins and respect disabled brute-force limits and alert quiet periods.
+
+#### Mail queue
+
+- Removing a PHP script exemption no longer freezes mail from a released hold when the script exceeded several limits.
+- After a restart or a pause, CSM freezes queued mail only for eligible scripts still over their sending limit.
+
+#### Malware and file changes
+
 - CSM reports the last suspicious file change after the cooldown and keeps protecting identical copies without repeating the notification.
 - File alerts held during startup respect dismissals, and past quarantine decisions no longer block PHP checks on newer writes.
 - After restart, queued file rewrites respect newer dismissals and baselines without duplicating alerts in history.
 - Concurrent edits during website configuration cleanup no longer pause automatic file protection for other accounts.
-- CSM still reports new CMS administrators after a database host spelling change, even when older administrator lists disagree.
-- IMAP and POP3 compromise alerts now cover alternate cPanel logins and respect disabled brute-force limits and alert quiet periods.
-- WordPress scans list affected Elementor post IDs and rate scripts from suspicious hosts more severely than scripts from other unfamiliar hosts.
+- PHP scans now report downloaded text used to define a function's parameters as well as its body.
 - JavaScript scans follow computed keyboard event names and flag possible gaps when object conversions or class methods could expose keystrokes.
+
+#### PHP Shield
+
+- PHP Shield blocks more web shells that let a request choose which PHP function runs.
+- Accounts can no longer replace PHP Shield on sites served by Apache's PHP module when the lock is enabled.
+- CSM explains why it cannot disable PHP Shield on Apache and keeps registered security plugins active.
+
+#### CMS and databases
+
+- CMS scans and rechecks follow operator links to account homes while keeping customer links within the account.
 - Database scans and rechecks now cover nested CMS sites under both panel and account document roots.
 - CMS findings keep the correct account on newly mapped volumes and stay open while a site alias is unreadable.
-- Accounts can no longer replace PHP Shield on sites served by Apache's PHP module when the lock is enabled.
-- PHP scans now report downloaded text used to define a function's parameters as well as its body.
-- CSM explains why it cannot disable PHP Shield on Apache and keeps registered security plugins active.
+- CSM still reports new CMS administrators after a database host spelling change, even when older administrator lists disagree.
+- WordPress scans list affected Elementor post IDs and rate scripts from suspicious hosts more severely than scripts from other unfamiliar hosts.
 - Unreadable CMS settings now affect only the checks for that CMS at that site.
-- Addresses that resume attacks after each block now qualify for longer blocks by default. Follow the advice from `csm doctor` if your settings prevent longer blocks.
-- An address that guessed or cracked mail passwords no longer gains customer standing from a later mail, webmail or cPanel login.
-- Webmail sessions opened on someone else's behalf or without a valid login time no longer excuse addresses from reputation checks.
-- PHP Shield blocks more web shells that let a request choose which PHP function runs.
-- A burst of blocks from one kind of attack no longer holds up blocks for other attacks.
 
 ### Added
 
 - Suppression rules for mail checks can name one mailbox or domain, so a false positive can be muted without affecting other mailboxes.
+- CSM can report web attack sources to abuse collectors. Add `web_attack` to the report classes to turn it on.
 - Fedora Server has an experimental signed RPM repository and DNF5 security update checks.
 - CSM recognizes Oracle Linux, Amazon Linux 2023 and compatible derivatives using their own distribution IDs and support dates.
 - Fedora and Oracle Linux hosts get a warning when a newer installed kernel, including Oracle's Unbreakable Enterprise Kernel, waits for a reboot.
-- CSM can report web attack sources to abuse collectors. Add `web_attack` to the report classes to turn it on.
 
 ### Changed
 
-- Mail password spray blocks now count toward blocking an IPv4 subnet unless a known customer uses it.
+- With subnet blocking on, mail password spray blocks now count toward blocking an IPv4 subnet unless a known customer uses it.
 - Customer addresses that only fail on several mailboxes are reported instead of blocked in `enforce` mode.
-- Customer addresses keep the ordinary block length across retries and restarts, and incidents show when the block ends.
-- Automatic subnet blocks for distributed crawls respect the ordinary block length when they cover a customer address.
-- Test reports now show fresh package times for race detection and coverage separately.
+- Customer addresses keep the ordinary block length across retries and restarts, also when a subnet block for a distributed crawl covers them. Incidents show when the block ends.
 - Brute force abuse reports now include webmail attacks, mail server bans and mailbox logins that follow password guessing.
 - Suppression rules no longer stop abuse reports. To keep an address out of reports, add it to the allow list.
 - Blocking or unblocking one address with `csm firewall` now waits until a running Web UI action finishes.
 
 ### Fixed
 
+#### Firewall and blocking
+
 - The Web UI now warns when an address you unblocked is still dropped by a blocked subnet.
-- A slow Web UI request no longer delays other firewall actions.
 - The Threat page now warns when Cloudflare still carries web traffic from an address you blocked.
 - Unblocking an address no longer hides evidence of a new automatic block on the same address.
-- Cross-account scan summaries now exclude muted findings.
-- The service audit no longer suggests disabling firewalld.
-- The security update check no longer calls a repository outdated when its last refresh found nothing new.
-- Account scans triggered by recurring shell processes now keep suppressed findings visible and explain why CSM skipped quarantine.
-- A failed quarantine now counts once when several alerts report the same PHP file change.
-- After a timeout, phishing and exposed-file scans clear fixed findings only for completed accounts and resume with the remaining accounts.
-- Phishing and exposed-file findings stay visible if the daemon shuts down while saving scan progress.
-- WordPress posts whose scripts only print the current date no longer raise an injection alert.
-- Apache sites can enable PHP Shield when other settings load from the same directory.
-- PHP Shield no longer blocks some plugins that keep form data and a fixed callback name in one list.
-- PHP Shield uses less memory when checking deeply nested lists of form fields.
-- Requests blocked by PHP Shield get the 403 page on every PHP version, also when the server disables some PHP functions.
+- A slow Web UI request no longer delays other firewall actions.
+
+#### Abuse reports
+
 - SSH and FTP brute force and credential stuffing now reach the abuse database, as the documentation says.
 - Updates about known attackers keep going out after a server reaches the abuse database's daily limit for new addresses.
 - Abuse reports about attacks found in older log lines now give the time of the attack.
 - Abuse reports now include attacks found while CSM starts.
+
+#### PHP Shield
+
+- PHP Shield no longer blocks some plugins that keep form data and a fixed callback name in one list.
+- Requests blocked by PHP Shield get the 403 page on every PHP version, also when the server disables some PHP functions.
+- Apache sites can enable PHP Shield when other settings load from the same directory.
+- PHP Shield uses less memory when checking deeply nested lists of form fields.
+
+#### Scans and findings
+
+- After a timeout, phishing and exposed-file scans clear fixed findings only for completed accounts and resume with the remaining accounts.
+- Phishing and exposed-file findings stay visible if the daemon shuts down while saving scan progress.
+- Account scans triggered by recurring shell processes now keep suppressed findings visible and explain why CSM skipped quarantine.
+- Cross-account scan summaries now exclude muted findings.
+- A failed quarantine now counts once when several alerts report the same PHP file change.
+- WordPress posts whose scripts only print the current date no longer raise an injection alert.
+
+#### System audit
+
+- The security update check no longer calls a repository outdated when its last refresh found nothing new.
+- The service audit no longer suggests disabling firewalld.
 
 ## [4.25.0] - 2026-12-28
 
