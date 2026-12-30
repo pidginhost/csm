@@ -25,6 +25,13 @@ func operatorForceBlock(e interface {
 	return err
 }
 
+type operatorFirewall interface {
+	BlockIPForce(ip, reason, source string, timeout time.Duration) error
+	UnblockIP(ip string) error
+	CloudflareCovers(ip string) bool
+	BlockedSubnetCovering(ip string) (string, bool)
+}
+
 func (c *ControlListener) handleFirewallBlock(argsRaw json.RawMessage) (any, error) {
 	var args control.FirewallIPArgs
 	if len(argsRaw) > 0 {
@@ -35,7 +42,7 @@ func (c *ControlListener) handleFirewallBlock(argsRaw json.RawMessage) (any, err
 	if net.ParseIP(args.IP) == nil {
 		return nil, fmt.Errorf("invalid ip: %q", args.IP)
 	}
-	if c.d.fwEngine == nil {
+	if c.d.operatorFW == nil {
 		return nil, fmt.Errorf("firewall disabled in csm.yaml")
 	}
 	reason := args.Reason
@@ -43,11 +50,11 @@ func (c *ControlListener) handleFirewallBlock(argsRaw json.RawMessage) (any, err
 		reason = "Blocked via CLI"
 	}
 	// Operator-initiated: bypass auto_response.dry_run gate.
-	if err := operatorForceBlock(c.d.fwEngine, args.IP, reason, 0); err != nil {
+	if err := operatorForceBlock(c.d.operatorFW, args.IP, reason, 0); err != nil {
 		return nil, fmt.Errorf("block %s: %w", args.IP, err)
 	}
 	msg := fmt.Sprintf("Blocked %s - %s", args.IP, reason)
-	msg += cloudflareCoverageSuffix(c.d.fwEngine, args.IP)
+	msg += cloudflareCoverageSuffix(c.d.operatorFW, args.IP)
 	return control.FirewallAckResult{Message: msg}, nil
 }
 
@@ -71,17 +78,17 @@ func (c *ControlListener) handleFirewallUnblock(argsRaw json.RawMessage) (any, e
 	if net.ParseIP(args.IP) == nil {
 		return nil, fmt.Errorf("invalid ip: %q", args.IP)
 	}
-	if c.d.fwEngine == nil {
+	if c.d.operatorFW == nil {
 		return nil, fmt.Errorf("firewall disabled in csm.yaml")
 	}
-	if err := c.d.fwEngine.UnblockIP(args.IP); err != nil {
+	if err := c.d.operatorFW.UnblockIP(args.IP); err != nil {
 		return nil, fmt.Errorf("unblock %s: %w", args.IP, err)
 	}
 	checks.DropAutoBlockThreatRow(args.IP)
 	msg := fmt.Sprintf("Unblocked %s", args.IP)
 	// A blocked subnet covering the address keeps dropping it whatever
 	// happens to the per-IP element; say so instead of reporting success.
-	if cidr, covered := c.d.fwEngine.BlockedSubnetCovering(args.IP); covered {
+	if cidr, covered := c.d.operatorFW.BlockedSubnetCovering(args.IP); covered {
 		msg += fmt.Sprintf(" (still dropped by blocked subnet %s; unblock that subnet to restore access)", cidr)
 	}
 	return control.FirewallAckResult{Message: msg}, nil
@@ -222,7 +229,7 @@ func (c *ControlListener) handleFirewallTempBan(argsRaw json.RawMessage) (any, e
 	if net.ParseIP(args.IP) == nil {
 		return nil, fmt.Errorf("invalid ip: %q", args.IP)
 	}
-	if c.d.fwEngine == nil {
+	if c.d.operatorFW == nil {
 		return nil, fmt.Errorf("firewall disabled in csm.yaml")
 	}
 	reason := args.Reason
@@ -230,11 +237,11 @@ func (c *ControlListener) handleFirewallTempBan(argsRaw json.RawMessage) (any, e
 		reason = "Temp-banned via CLI"
 	}
 	// Operator-initiated: bypass auto_response.dry_run gate.
-	if err := operatorForceBlock(c.d.fwEngine, args.IP, reason, timeout); err != nil {
+	if err := operatorForceBlock(c.d.operatorFW, args.IP, reason, timeout); err != nil {
 		return nil, fmt.Errorf("tempban %s: %w", args.IP, err)
 	}
 	msg := fmt.Sprintf("Temp-banned %s for %s - %s", args.IP, timeout, reason)
-	msg += cloudflareCoverageSuffix(c.d.fwEngine, args.IP)
+	msg += cloudflareCoverageSuffix(c.d.operatorFW, args.IP)
 	return control.FirewallAckResult{Message: msg}, nil
 }
 
