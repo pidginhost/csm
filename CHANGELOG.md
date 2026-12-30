@@ -31,6 +31,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM reports more `.htaccess` rules that send only search engine crawlers to another site.
 - With automatic quarantine on, CSM now quarantines more PHP web shells and droppers that match its shipped YARA rules. Plugins that only store malware signatures stay in place.
 - CSM now reports small web shells that run a function or shell command chosen by the visitor, and quarantines them when automatic quarantine is on.
+- Mail filter checks now also report filters that send a copy of incoming mail outside in a new message or an automatic reply.
+- Forwarder checks now read the lists that aliases include and report external addresses and commands in them. Review any include reported as unchecked.
+- Mail scanning no longer mistakes text that the mail server stores with a queued message for its headers.
 
 ## [4.26.0] - 2026-12-30
 

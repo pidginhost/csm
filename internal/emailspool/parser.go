@@ -215,7 +215,7 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 				inHeaders = true
 				continue
 			}
-			if n, ok := aclValueLength(line); ok {
+			if n, ok := ACLValueLength(line); ok {
 				variableBytes = n + 1
 				continue
 			}

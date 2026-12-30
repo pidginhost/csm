@@ -55,6 +55,10 @@ type filterAction struct {
 	doubtful bool
 	// folder marks a save into a folder of the mailbox and not to a path.
 	folder bool
+	// messageFile names the file whose text decides whether a new message holds
+	// the mail. captured says that "$1" and the like can hold it too.
+	messageFile string
+	captured    bool
 	// pos orders the actions of one file. inherited marks one that belongs to
 	// an enclosing branch.
 	pos       int
@@ -142,6 +146,8 @@ type eximScanner struct {
 	pos int
 	// runs holds the texts whose expansion may run a command.
 	runs []filterAction
+	// captured is set once a text reads the message, so a match can keep a part.
+	captured bool
 }
 
 // Brackets end a word only inside a condition.
@@ -209,6 +215,7 @@ func (s *eximScanner) item(stops string) eximToken {
 	if eximMayRunCommand(t.text) {
 		s.runs = append(s.runs, filterAction{verb: "run", arg: t.text})
 	}
+	s.captured = s.captured || eximMessageContent.MatchString(t.text)
 	return t
 }
 
@@ -506,7 +513,9 @@ func parseEximFilter(content string) ([]filterRule, error) {
 				// unquoted them, so an escape there can hide the "$".
 				action.unresolved = strings.ContainsAny(eximOwnAddress.ReplaceAllLiteralString(action.arg, ""), `$\`)
 			case "mail", "vacation":
-				s.readMailOptions(verb)
+				for _, forward := range s.readMailOptions(verb) {
+					addAction(forward)
+				}
 			}
 			addAction(action)
 		case "logfile", "logwrite", "testprint", "errors_to":
@@ -624,6 +633,8 @@ const (
 
 func (m filterMailbox) placeOf(a filterAction, localDomains map[string]bool) mailPlace {
 	switch {
+	case a.verb == "mail" && a.arg != "" && (a.unresolved || destIsExternal(a, m, localDomains)):
+		return placeOutside
 	case a.verb != "deliver" && a.verb != "save":
 		return placeNone
 	case m.keepsCopy(a):
@@ -638,11 +649,35 @@ func (m filterMailbox) placeOf(a filterAction, localDomains map[string]bool) mai
 	return placeElsewhere
 }
 
+// eximMessageContent matches the variables that hold the text of the message.
+var eximMessageContent = regexp.MustCompile(`\$\{?message_(?:body|body_end|headers|headers_raw)\b`)
+
+// eximCapture matches what an earlier match kept.
+var eximCapture = regexp.MustCompile(`\$\{?[0-9]`)
+
+// eximReplyAddress matches an address that only leads back to the sender.
+var eximReplyAddress = func() *regexp.Regexp {
+	const (
+		name  = `(?:reply_address|sender_address|return_path|h(?:eader)?_(?:from|reply-to|sender):)`
+		value = `\$(?:\{` + name + `\}|` + name + `)`
+	)
+	return regexp.MustCompile(`(?i)^(?:` + value + `|\$\{address:` + value + `\})$`)
+}()
+
+var (
+	eximHeaderFold      = regexp.MustCompile(`\n[ \t]+`)
+	eximHeaderName      = regexp.MustCompile(`^[\w-]+[ \t]*$`)
+	eximRecipientHeader = regexp.MustCompile(`(?i)^(?:resent-)?(?:to|b?cc)[ \t]*$`)
+)
+
 // readMailOptions reads past the options of mail and vacation, whose values can
-// be any word, and records the message files that Exim expands.
-func (s *eximScanner) readMailOptions(verb string) {
+// be any word, and records the message files that Exim expands. It returns one
+// action for each address that gets, or may get, the text of the mail.
+func (s *eximScanner) readMailOptions(verb string) []filterAction {
 	var files []string
-	expand := false
+	// Exim keeps the last value of a repeated option.
+	values := map[string]string{}
+	expand, copies := false, false
 options:
 	for {
 		option := s.peek(eximSpace)
@@ -655,8 +690,12 @@ options:
 		case option.text == "file":
 			s.item(eximSpace)
 			files = append(files, s.peek(eximSpace).text)
-		case option.text == "return", eximMailOptions[option.text]:
+		case option.text == "return":
 			s.item(eximSpace)
+			copies = true
+		case eximMailOptions[option.text]:
+			s.item(eximSpace)
+			values[option.text] = s.peek(eximSpace).text
 		default:
 			break options
 		}
@@ -670,6 +709,53 @@ options:
 			s.runs = append(s.runs, filterAction{verb: "message file", arg: file})
 		}
 	}
+
+	for _, name := range []string{"from", "reply_to", "subject", "extra_headers", "text"} {
+		copies = copies || eximMessageContent.MatchString(values[name]) || s.captured && eximCapture.MatchString(values[name])
+	}
+	messageFile := ""
+	if !copies {
+		if !expand || len(files) == 0 {
+			return nil
+		}
+		messageFile = files[len(files)-1]
+	}
+	var out []filterAction
+	for _, list := range mailRecipientLists(values) {
+		// Only a forward list ends at a "#" or a directive in its first item.
+		walkMailList("x,"+expandEximEscapes(list), func(item string, _ bool) bool {
+			dest := unquoteValiasDest(item)
+			if !strings.ContainsAny(dest, "@$") || eximReplyAddress.MatchString(dest) {
+				return true
+			}
+			out = append(out, filterAction{
+				verb: "mail", arg: dest, unseen: true,
+				expands:     !strings.Contains(list, `\`),
+				unresolved:  strings.Contains(eximOwnAddress.ReplaceAllLiteralString(dest, ""), "$"),
+				messageFile: messageFile, captured: s.captured,
+			})
+			return true
+		})
+	}
+	return out
+}
+
+// mailRecipientLists returns the address lists of a mail command. Exim takes
+// recipients from extra headers too. A header line that an expansion can change
+// counts as a list.
+func mailRecipientLists(values map[string]string) []string {
+	lists := []string{values["to"], values["cc"], values["bcc"]}
+	headers := eximHeaderFold.ReplaceAllLiteralString(expandEximEscapes(values["extra_headers"]), " ")
+	for line := range strings.SplitSeq(headers, "\n") {
+		name, list, _ := strings.Cut(line, ":")
+		switch {
+		case !eximHeaderName.MatchString(name) || strings.Contains(list, "${"):
+			lists = append(lists, line)
+		case eximRecipientHeader.MatchString(name):
+			lists = append(lists, list)
+		}
+	}
+	return lists
 }
 
 // readFilterMessage accepts links within the home, including absolute ones.
@@ -720,33 +806,51 @@ func readFilterMessage(home, path string, limit int) ([]byte, error) {
 	return data, nil
 }
 
+// messageFileVerdict is what the text of a message file can do.
+type messageFileVerdict struct {
+	harmless, copies, captures bool
+}
+
 // dropHarmlessMessageFiles removes files whose text cannot run a command or
-// that do not exist. Repeated references share one verdict and all the files
-// of one filter share its text budget.
+// that do not exist, and new messages whose file does not hold the mail. A file
+// that cannot be checked stays as such. Repeated references share one verdict
+// and all the files of one filter share its text budget.
 func dropHarmlessMessageFiles(rules []filterRule, mb filterMailbox) {
-	harmless := make(map[string]bool)
+	verdicts := make(map[string]messageFileVerdict)
 	budget := newFilterBudget()
+	judge := func(arg string) messageFileVerdict {
+		rest, ok := mb.underHome(arg)
+		if mb.home == "" || !ok {
+			return messageFileVerdict{}
+		}
+		path := filepath.Join(mb.home, rest)
+		if v, checked := verdicts[path]; checked {
+			return v
+		}
+		if budget.text <= 0 || budget.steps <= 0 {
+			return messageFileVerdict{}
+		}
+		data, err := readFilterMessage(mb.home, path, budget.text)
+		withinBudget := budget.take(1, len(data))
+		text := string(data)
+		v := messageFileVerdict{
+			harmless: errors.Is(err, os.ErrNotExist) || withinBudget && err == nil && !eximMayRunCommand(text),
+			copies:   eximMessageContent.MatchString(text),
+			captures: eximCapture.MatchString(text),
+		}
+		verdicts[path] = v
+		return v
+	}
 	for i := range rules {
 		rules[i].actions = slices.DeleteFunc(rules[i].actions, func(a filterAction) bool {
-			if a.verb != "message file" || mb.home == "" {
-				return false
+			switch {
+			case a.verb == "message file":
+				return judge(a.arg).harmless
+			case a.messageFile != "":
+				v := judge(a.messageFile)
+				return !v.copies && (!a.captured || !v.captures)
 			}
-			rest, ok := mb.underHome(a.arg)
-			if !ok {
-				return false
-			}
-			path := filepath.Join(mb.home, rest)
-			if safe, checked := harmless[path]; checked {
-				return safe
-			}
-			if budget.text <= 0 || budget.steps <= 0 {
-				return false
-			}
-			text, err := readFilterMessage(mb.home, path, budget.text)
-			withinBudget := budget.take(1, len(text))
-			safe := errors.Is(err, os.ErrNotExist) || withinBudget && err == nil && !eximMayRunCommand(string(text))
-			harmless[path] = safe
-			return safe
+			return false
 		})
 	}
 }
@@ -1474,7 +1578,7 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 			place := mb.placeOf(a, localDomains)
 			left[place] = true
 			switch a.verb {
-			case "deliver":
+			case "deliver", "mail":
 				if place == placeOutside {
 					recipient, unresolved := mb.recipient(a)
 					external = append(external, externalDelivery{

@@ -102,9 +102,9 @@ func sourceOption(line string) (name, value string, ok bool) {
 	return name, value, name != ""
 }
 
-// aclValueLength reads "-aclm <name> <length>", the option line of an ACL
+// ACLValueLength reads "-aclm <name> <length>", the option line of an ACL
 // variable. Its value follows on the next lines.
-func aclValueLength(line string) (int, bool) {
+func ACLValueLength(line string) (int, bool) {
 	name, value, _ := sourceOption(line)
 	if name != "acl" && name != "aclc" && name != "aclm" {
 		return 0, false

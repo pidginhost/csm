@@ -18,6 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/pidginhost/csm/internal/emailspool"
 	"github.com/pidginhost/csm/internal/zipdir"
 )
 
@@ -498,10 +499,17 @@ func reconstructEximHeaderBytes(data []byte) []byte {
 	// A single header line (DKIM/ARC signatures, long base64) can be large but
 	// is bounded by the -H file already in memory.
 	sc.Buffer(make([]byte, 0, 8192), len(data)+64)
+	lineBytes := 0 // of the current line in the file, its line ending included
+	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		n, line, err := bufio.ScanLines(data, atEOF)
+		lineBytes = n
+		return n, line, err
+	})
 
 	var out bytes.Buffer
 	lineNum := 0
 	inHeaders := false
+	variableBytes := 0 // left of an ACL variable's value and its newline
 	skippingDeleted := false
 	haveLiveHeader := false
 	for sc.Scan() {
@@ -511,7 +519,12 @@ func reconstructEximHeaderBytes(data []byte) []byte {
 			continue // message-id marker, then envelope-user line
 		}
 		if !inHeaders {
-			if line == "" {
+			// The value may hold any text, blank and header lines included.
+			if variableBytes > 0 {
+				variableBytes -= lineBytes
+			} else if n, ok := emailspool.ACLValueLength(line); ok {
+				variableBytes = n + 1
+			} else if line == "" {
 				inHeaders = true
 			}
 			continue // envelope metadata / recipient block

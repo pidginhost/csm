@@ -163,13 +163,17 @@ func (fw *ForwarderWatcher) handleFileChange(domain string) {
 	if fw.knownForwarders != nil {
 		known = fw.knownForwarders()
 	}
-	for _, f := range valiasFindings(data, path, domain, loadLocalDomainsForWatcher(), known, includeExternal) {
+	findings, entries := valiasFindingsAndEntries(data, path, domain, loadLocalDomainsForWatcher(), known, includeExternal)
+	for _, f := range findings {
 		if !fw.enqueue(domain, path, f) {
 			delivered = false
 		}
 	}
 	if delivered && db != nil {
 		_ = db.SetForwarderHash(key, current)
+		if includeKey, hash, _ := checks.ValiasIncludeState(db, domain, entries); includeKey != "" {
+			_ = db.SetForwarderHash(includeKey, hash)
+		}
 	}
 }
 
