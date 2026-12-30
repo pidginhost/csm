@@ -10,9 +10,9 @@ import (
 )
 
 // serverSpecDigest pins the spec and vectors to the copy the central service
-// published at csm-abuse-db 4a1e7ad. The wire format is fixed there; a
+// published at csm-abuse-db 9c12e1c. The wire format is fixed there; a
 // change here is a change to the protocol, not to CSM.
-const serverSpecDigest = "f4100ee7526d6976ddff3470302438567df06b1214bdf0c33f77dd7b5c7b5929"
+const serverSpecDigest = "ee874e3299b3a49607b67740bfa50ffe9b59b94e9a069a264c23a18aa1db6c3b"
 
 var docsSrc = filepath.Join("..", "..", "docs", "src")
 
@@ -23,8 +23,8 @@ func TestSpecCopyMatchesServer(t *testing.T) {
 	}
 	sort.Strings(vectors)
 	paths := append([]string{filepath.Join(docsSrc, "protocol-v2.md")}, vectors...)
-	if len(paths) != 37 {
-		t.Fatalf("got %d spec files, want 37", len(paths))
+	if len(paths) != 39 {
+		t.Fatalf("got %d spec files, want 39", len(paths))
 	}
 	h := sha256.New()
 	for _, p := range paths {

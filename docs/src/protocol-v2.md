@@ -26,7 +26,7 @@ in the protocol:
 | Root A, the primary root | The online root. It certifies signing keys and signs the discovery document. Its private key stays in a signing service that never exports it. |
 | Root B, the recovery root | The offline root. Its private key never touches a networked machine. It is used only in an emergency: to revoke root A, and to sign certificates and discovery documents in its place. |
 | Signing key | An online key that signs the lists. Root A certifies it for 60 days. |
-| Node key | Each node's own key, registered at enrollment. It signs the node's requests. |
+| Node key | Each node's own key, registered when it joins. It signs the node's requests. |
 
 A renewal job runs every week. When the current signing certificate has
 30 days or less left, it generates a new signing key and has root A
@@ -402,7 +402,7 @@ level 1 reader knows:
 
 - format 2;
 - the classes `bruteforce`, `php_relay`, `credential_stuffing`,
-  `bad_asn_egress` and `spam`;
+  `bad_asn_egress`, `spam` and `web_attack`;
 - no `requires` features.
 
 A later revision of this spec defines each higher level.
@@ -561,7 +561,7 @@ signed file.
 
 ### Envelope v2
 
-Every request to the list and report endpoints carries an Ed25519
+Every request except the one for the discovery document carries an Ed25519
 signature by the node's key over these canonical bytes:
 
 ```
@@ -575,12 +575,12 @@ is the timestamp as 8 bytes big-endian, Unix seconds. Each field is at most
 | Field | Value |
 |---|---|
 | `host` | The host name of the endpoint URL, lowercase, without port. An IPv6 literal goes without brackets. For `https://rep.pidginhost.net/v2/list` it is `rep.pidginhost.net`. |
-| `node_id` | The node id given at enrollment, `n_` and 24 lowercase hex digits. |
-| `key_id` | The id of the node key given at enrollment or rotation, `k_` and 24 lowercase hex digits. It is not a key id of the form in Key ids. |
+| `node_id` | The node id given when the node joined, `n_` and 24 lowercase hex digits. In a request to join it is `new`. |
+| `key_id` | The id of the node key given when the node joined or changed its key, `k_` and 24 lowercase hex digits. It is not a key id of the form in Key ids. In a request to join it is `new`. |
 | `method` | The HTTP method: `GET` or `POST`. |
 | `path` | The request path without the query string, such as `/v2/list`. The `since` parameter is not signed. |
 | `body_hash` | The 32 bytes of the SHA-256 of the request body. A GET has an empty body. |
-| `nonce` | A string the node never uses again. 16 random bytes as 32 lowercase hex digits is enough. |
+| `nonce` | A nonempty UTF-8 header value the node never uses again. For example, encode 16 random bytes as 32 lowercase hex digits. |
 | `TS` | The time of the request. |
 
 The request carries the envelope in five headers, each exactly once and not
@@ -601,16 +601,26 @@ format 1 endpoints only envelope v1, so a signature made for one never
 verifies on the other.
 
 The service refuses a timestamp more than 5 minutes behind its clock or more
-than 30 seconds ahead of it, and a nonce the same node already used within
-that window. Every refusal of the envelope answers 401 without saying which
-check failed.
+than 30 seconds ahead of it. It checks for repeated nonces across all keys
+and formats of the node. Requests to join use a separate nonce history per
+public key. Only successful joins enter that history. PostgreSQL keeps each
+nonce until 6 minutes after the signed time, including a minute for clock
+differences. Sign retries with a fresh timestamp and nonce.
+
+A missing, repeated or malformed envelope header, an invalid signature, an
+unknown, pending or revoked node, a retired key, a bad timestamp or a replay
+gives 401.
+The service does not say which check failed. A limit can give 429 before
+these checks finish. A failed store check gives 503.
 
 ### Endpoints and status codes
 
-403 never comes from the service. The gateway in front of it answers 403 to
-a client whose address is not on its node allowlist, on every endpoint.
+The gateway answers 403 on every endpoint if the client's address is outside
+its node allowlist. With format 2 disabled, the service answers 404 on all
+the endpoints below.
 
-`GET /.well-known/csm-discovery` carries no envelope.
+`GET /.well-known/csm-discovery` carries no envelope. HEAD returns the same
+headers without the body.
 
 | Status | When |
 |---|---|
@@ -625,12 +635,12 @@ holds no list leaves out `since` or sends `since=0`.
 |---|---|
 | 200 | The body is a diff from N to the current version when the service has one, otherwise the current snapshot. The reader picks the type from a verified signature (see Accepted files). |
 | 304 | N is the current version. There is no body. |
-| 400 | `since` is not a decimal unsigned integer, or the request carries a body. |
+| 400 | The query is malformed, `since` is repeated or cannot be parsed as an unsigned 64-bit decimal integer, or the request declares a body or transfer encoding. |
 | 401 | The envelope is refused. |
 | 403 | From the gateway, as above. |
 | 405 | The method is not GET. |
 | 429 | The node pulls too often, or too many requests from its address failed authentication. `Retry-After` gives the seconds to wait. |
-| 503 | No list is published yet, the service is behind the node (N is above its current version), or a store the check needs is down. Retry later. |
+| 503 | The replica has no signed format 2 list, N is above its current version, or a store the check needs is down. Retry later. |
 
 `POST /v2/report` with the report body below.
 
@@ -643,8 +653,118 @@ holds no list leaves out `since` or sends `since=0`.
 | 405 | The method is not POST. |
 | 413 | The body is over 64 KiB. |
 | 422 | The report decodes but is invalid: `ip` is missing, not an address or not a public one; `class` is missing or unknown; `count` is missing or below 1; `first_seen` or `last_seen` is missing; or `first_seen` is after `last_seen`. A member of JSON null counts as missing, and a body of JSON null as an object with every member missing. |
-| 429 | The node sends too fast, it has reached its daily cap of new addresses, or too many requests from its address failed authentication. `Retry-After` gives the seconds to wait: until the next UTC midnight for the cap. |
+| 429 | The node sends too fast, it has reached its daily cap of new addresses, or too many requests from its address failed authentication. `Retry-After` gives the seconds to wait: until the next UTC midnight for the cap. Only the cap also sends `X-CSM-Retry-Scope: address`: reports of addresses the node already reported are still accepted. |
 | 503 | A store is down. Retry later. |
+
+## Joining, changing the key and leaving
+
+Registration starts closed. These four endpoints require format 2 and
+PostgreSQL. Without either, the service answers 404. They accept only POST
+and return 405 for any other method. The gateway's 403 applies here too.
+An operator's node cannot change its key or leave through these endpoints.
+
+A server that joins can pull the list and report at once. Its reports do
+not count towards the list until an operator raises its trust. It may send
+one report a second per replica, with bursts of 30, and add 500 new
+addresses per UTC day across all replicas. The service removes it after
+90 days without contact. A successful join or renewal counts. So does
+any signed request that passes authentication and the replay check, even
+if the service later refuses the body.
+
+The service checks the envelope headers before reading the body. It answers
+413 for a body over 4 KiB, even on a route that expects no body. A read
+failure gives 400. Join and key change each take one UTF-8 JSON object.
+Member names are case-sensitive. Repeated top-level names and wrong types
+give 400. Unknown members are ignored. A null value counts as missing.
+Write the 32-byte Ed25519 public key and 64-byte proof as canonical
+unpadded base64url.
+
+### Join
+
+`POST /v2/register`. The server generates its key pair first and signs the
+envelope with it, with `node_id` and `key_id` set to `new`.
+
+| Member | Type | Rule |
+|---|---|---|
+| `public_key` | string | The key that signed this request. |
+| `terms_version` | integer | The version of the contributor terms that the server's admin accepted. It must be the version in force. |
+| `location_confirmed` | boolean | `true`: the admin confirmed the section of the terms on where a server may be. |
+
+A client MUST NOT send `terms_version` or `location_confirmed` unless an admin
+agreed to them.
+
+The answer is a JSON object with `node_id` and `key_id`, which the node uses
+from then on. Retry a lost answer with the same key and a new nonce to get
+the same ids. Use the same procedure to accept new terms. A retry or renewal
+with an active key works even when registration is closed or full.
+
+Each replica allows 20 attempts per source, then one per hour. IPv6
+addresses count together by /64. This limit applies before the envelope
+headers are read. Both ids must be `new`. The service reads the key from
+the body, verifies the envelope, then checks the terms and confirmation.
+
+| Status | When |
+|---|---|
+| 200 | The server takes part. The body holds its ids. |
+| 400 | The body is malformed, or `public_key` is missing or not a key. |
+| 401 | Either id differs from `new`, or the envelope is refused. |
+| 409 | The key belongs to an operator's node, was retired, or belongs to a server that left or was removed. Use a new key. |
+| 413 | The body is over 4 KiB. |
+| 422 | `terms_version` is missing or differs from the version in force, or `location_confirmed` is missing or false. |
+| 429 | The source has tried too often or the daily limit on new servers is full. `Retry-After` gives the seconds to wait, until UTC midnight for the daily limit. |
+| 503 | Registration is closed to new servers (`Retry-After: 86400`), this replica is busy with joins (`Retry-After: 1`), or a store failed. |
+
+### Change the key
+
+1. `POST /v2/key`, signed with the current key:
+
+   | Member | Type | Rule |
+   |---|---|---|
+   | `public_key` | string | The new key. |
+   | `signature` | string | The new key's signature over the ASCII text `csm-new-key-v1`, one space and the node id. |
+
+   The answer is a JSON object with `key_id`, the id of the new key. Both keys
+   work now. Repeating the request with a fresh envelope gives the same id
+   until confirmation. Starting over with the current key and another new
+   key retires the unconfirmed key. Only the signing key and the proposed
+   key stay active.
+2. The node stores the new key and its id.
+3. `POST /v2/key/confirm`, signed with the new key and without a body. Every
+   other key of the node stops working. The answer is 204.
+
+Only the proposed key can confirm a pending change. It cannot start another
+change before confirmation. If it is already the only active key, repeating
+the confirmation succeeds. A replaced key can never be used again.
+
+### Leave
+
+`POST /v2/leave`, signed with the node's key and without a body. The service
+deletes the node's reports and refuses its keys from then on. The answer is
+204. If the answer is lost, retry with a fresh envelope. A completed departure
+causes the retry to get 401. Other authentication failures also give 401, so
+that status alone does not confirm deletion. To take part again, the server
+joins with a new key.
+
+The contributor terms say what the server then does with its copy of the list.
+
+### Status codes
+
+For `/v2/key`, `/v2/key/confirm` and `/v2/leave`, the service verifies the
+envelope before interpreting the body. These routes share one limit per
+node per replica. They allow 10 attempts, then one per hour. A signed
+attempt spends an allowance even if the body is refused.
+
+| Status | When |
+|---|---|
+| 200 | `/v2/key` returns the new key id. |
+| 204 | Confirmation or departure succeeded. There is no body. |
+| 400 | The body is malformed, `public_key` is missing or not a key, or a request without a body has one. |
+| 401 | The envelope is refused, or the node or key is revoked. |
+| 409 | An operator added the node, the proposed key was already used, or the signer cannot start or confirm this change. |
+| 413 | The body is over 4 KiB. |
+| 422 | On `/v2/key`, `signature` is missing, is not canonical base64url or does not prove the new key. |
+| 429 | The node sends too many of these requests, or too many requests from its address failed authentication. `Retry-After` gives the seconds to wait. |
+| 503 | A store operation failed. Retry with a fresh envelope, including when the service could not delete the reports. |
 
 ## Report body
 
@@ -682,7 +802,7 @@ set to the service's time, and so is a `first_seen` ahead of it.
 
 The vectors are JSON files, one per vector, published with this document in
 the directory `protocol/vectors` next to it. A file's name is its `name`
-member. There are 36: 34 reader vectors and two envelope vectors. Every
+member. There are 38: 34 reader vectors and four envelope vectors. Every
 error category has at least one.
 
 ### Test keys
@@ -698,11 +818,12 @@ public test material. Never trust or enroll them anywhere.
 | root-x | A root no reader trusts | `ed25519-67e9a46fb081ba63` |
 | sig-1 | A signing key | `ed25519-eb0c22e1cb2683ad` |
 | sig-2 | A second signing key | `ed25519-4d4aa76946692a1d` |
-| node-1 | The node key of the envelope vectors | Not used: the envelope carries an enrollment key id |
+| node-1 | The node key of the envelope vectors | Not used: the envelope carries the id the service gave the key |
+| node-2 | The new key in `envelope-v2-key` | Not used |
 
 ### Reader vectors
 
-Every vector but `envelope-v2` and `envelope-v2-list` is a reader vector:
+Every vector whose name does not start with `envelope-v2` is a reader vector:
 
 | Member | Value |
 |---|---|
@@ -806,7 +927,9 @@ not node behaviour:
 
 `envelope-v2` is a signed report request. `envelope-v2-list` is a signed
 `GET /v2/list?since=7`: its `path` has no query and its body is empty, so
-`body_hex` is empty and `body_hash` is the SHA-256 of no bytes. Both have
+`body_hex` is empty and `body_hash` is the SHA-256 of no bytes.
+`envelope-v2-register` is a request to join, and `envelope-v2-key` a request
+to change the key to node-2, with node-2's signature in its body. All have
 these members:
 
 | Member | Value |

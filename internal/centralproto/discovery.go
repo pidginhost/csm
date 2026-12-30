@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// ReaderLevel is the spec level this reader implements: format 2, the five
+// ReaderLevel is the spec level this reader implements: format 2, the
 // level 1 classes and no requires features.
 const ReaderLevel int64 = 1
 

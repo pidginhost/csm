@@ -68,6 +68,50 @@ func openSnapshot(t *testing.T, payload any) *List {
 	return l
 }
 
+// A list that names web_attack is acted on for it. A class this reader does
+// not know is dropped, and the rest of the list stays in use.
+func TestOpenListWebAttackAndUnknownClass(t *testing.T) {
+	l := openSnapshot(t, snapshotPayload(7,
+		entry("192.0.2.1", "web_attack"),
+		entry("192.0.2.2", "web_attack", "future_class", "spam"),
+		entry("192.0.2.3", "future_class"),
+	))
+	want := map[string][]string{
+		"192.0.2.1": {"web_attack"},
+		"192.0.2.2": {"web_attack", "spam"},
+		"192.0.2.3": nil,
+	}
+	check := func(name string, l *List) {
+		t.Helper()
+		if len(l.Entries) != len(want) {
+			t.Fatalf("%s: %d entries, want %d", name, len(l.Entries), len(want))
+		}
+		for key, classes := range want {
+			e, held := l.Entries[key]
+			if !held || e.Opaque || !slices.Equal(e.Classes, classes) || e.Acted() != (len(classes) > 0) {
+				t.Errorf("%s: %s = %+v, held %v, want classes %q", name, key, e, held, classes)
+			}
+		}
+	}
+	check("opened", l)
+
+	meta, err := l.StoredMeta()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := map[string][]byte{}
+	for key, e := range l.Entries {
+		if stored[StoredEntryKey(key)], err = StoredEntry(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restored, ok := RestoreList(meta, stored)
+	if !ok {
+		t.Fatal("stored list not restored")
+	}
+	check("restored", restored)
+}
+
 func TestOpenListEntries(t *testing.T) {
 	nullClasses := entry("192.0.2.3")
 	nullClasses["classes"] = nil

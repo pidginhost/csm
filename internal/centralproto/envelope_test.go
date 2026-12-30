@@ -27,7 +27,7 @@ type envelopeVector struct {
 }
 
 func TestEnvelopeVectors(t *testing.T) {
-	for _, name := range []string{"envelope-v2", "envelope-v2-list"} {
+	for _, name := range []string{"envelope-v2", "envelope-v2-list", "envelope-v2-register", "envelope-v2-key"} {
 		t.Run(name, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join(vectorsDir, name+".json"))
 			if err != nil {
@@ -68,6 +68,11 @@ func TestEnvelopeLimits(t *testing.T) {
 	cases := map[string]func(e *Envelope){
 		"empty host":        func(e *Envelope) { e.Host = "" },
 		"65537-byte path":   func(e *Envelope) { e.Path = strings.Repeat("a", 65537) },
+		"empty nonce":       func(e *Envelope) { e.Nonce = "" },
+		"non-UTF-8 nonce":   func(e *Envelope) { e.Nonce = "a\xff" },
+		"control in nonce":  func(e *Envelope) { e.Nonce = "a\x00b" },
+		"space at start":    func(e *Envelope) { e.Nonce = " a" },
+		"tab at end":        func(e *Envelope) { e.Nonce = "a\t" },
 		"65537-byte nonce":  func(e *Envelope) { e.Nonce = strings.Repeat("a", 65537) },
 		"31-byte body hash": func(e *Envelope) { e.BodyHash = make([]byte, 31) },
 	}
@@ -82,6 +87,11 @@ func TestEnvelopeLimits(t *testing.T) {
 	e.Path = strings.Repeat("a", 65536)
 	if _, err := e.Canonical(); err != nil {
 		t.Errorf("65536-byte path: %v", err)
+	}
+	e = ok()
+	e.Nonce = "a b\t\u00e9"
+	if _, err := e.Canonical(); err != nil {
+		t.Errorf("UTF-8 nonce with internal whitespace: %v", err)
 	}
 	if _, err := ok().Sign(ed25519.PrivateKey(make([]byte, 10))); !errors.Is(err, ErrInvalidEnvelope) {
 		t.Errorf("short key: err = %v", err)

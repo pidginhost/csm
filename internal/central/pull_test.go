@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -170,6 +171,46 @@ func TestPullAppliesDiff(t *testing.T) {
 	if !strings.Contains(string(st.get(keyList)), `"Version":8`) {
 		t.Fatal("applied list not saved")
 	}
+}
+
+func TestPullWebAttackDiffSurvivesRestart(t *testing.T) {
+	fake := newFakeCentral(t)
+	c, _ := heldClient(t, fake)
+
+	// Fill the reader's class buffer exactly, then exceed it with a repeat.
+	all := []string{"bruteforce", "php_relay", "credential_stuffing", "bad_asn_egress", "spam", "web_attack"}
+	repeated := append([]string{"web_attack", "future_class"}, all...)
+	p := diffPayload(7, 8, testNow, []any{
+		entry("192.0.2.2", all...),
+		entry("192.0.2.3", repeated...),
+	}, nil)
+	p["changed"] = []any{entry("192.0.2.1", "web_attack")}
+	fake.setLists(reply{body: listFile(p, centralproto.TypeDiff, "root-a", "sig-1")})
+	if _, err := c.pull(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string][]string{
+		"192.0.2.1": {"web_attack"},
+		"192.0.2.2": all,
+		"192.0.2.3": append([]string{"web_attack"}, all...),
+	}
+	check := func(stage string, client *Client) {
+		t.Helper()
+		if got := client.Status().ListVersion; got != 8 {
+			t.Fatalf("%s: version %d, want 8", stage, got)
+		}
+		if got := len(client.list.Entries); got != len(want) {
+			t.Fatalf("%s: %d entries, want %d", stage, got, len(want))
+		}
+		for ip, classes := range want {
+			if e, ok := client.Lookup(ip); !ok || !slices.Equal(e.Classes, classes) {
+				t.Errorf("%s: lookup %s = %q, %t, want %q, true", stage, ip, e.Classes, ok, classes)
+			}
+		}
+	}
+	check("applied", c)
+	check("restored", mustNew(t, c.cfg))
 }
 
 func TestPullVersionGapRepullsSnapshot(t *testing.T) {

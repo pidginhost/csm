@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -56,7 +57,7 @@ func loadReaderVectors(t testing.TB) []readerVector {
 	}
 	var out []readerVector
 	for _, p := range paths {
-		if base := filepath.Base(p); base == "envelope-v2.json" || base == "envelope-v2-list.json" {
+		if base := filepath.Base(p); strings.HasPrefix(base, "envelope-v2") {
 			continue
 		}
 		data, err := os.ReadFile(p)
