@@ -97,10 +97,10 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 		at = now
 	}
 	if at.IsZero() {
-		at, country = now, ""
+		at, country, hidden = now, "", false
 	}
 	trusted := countryTrusted(country, cfg.Suppressions.TrustedCountries)
-	var novel bool
+	var novel, earlier bool
 	apply := db.UpdateGeoLogin
 	if !record {
 		// A line any local user could have written gets the verdict the
@@ -125,10 +125,22 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 	result, err := apply(user, now, geoAlertCooldownH*time.Hour, func(h *store.GeoHistory) bool {
 		if country != "" {
 			h.Countries = pruneOldCountries(h.Countries, at.Unix(), geoHistoryMaxAge)
+			for c := range h.NewSince {
+				if _, ok := h.Countries[c]; !ok {
+					delete(h.NewSince, c)
+				}
+			}
 			seenAt, known := h.Countries[country]
 			h.Countries[country] = max(seenAt, at.Unix())
 			h.LoginCount++
 			novel = !trusted && !known && h.LoginCount >= geoMinLoginCount
+			earlier = at.Before(h.NewSince[country])
+			if novel || earlier {
+				if h.NewSince == nil {
+					h.NewSince = make(map[string]time.Time)
+				}
+				h.NewSince[country] = at
+			}
 		} else if hidden {
 			h.LoginCount++
 		}
@@ -142,7 +154,10 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 		fmt.Fprintf(os.Stderr, "[%s] Warning: failed to record geo login for %s: %v\n", ts(), user, err)
 		return nil
 	}
-	if !novel {
+	if record && earlier {
+		correctCountryLogin(db, user, result.History)
+	}
+	if !novel || !record && !result.Notify {
 		return nil
 	}
 	countryName := info.CountryName
@@ -182,23 +197,13 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 		TenantID:  tenant,
 		Timestamp: now,
 	}
-	var findings []alert.Finding
-	if record {
-		s := mailboxSignal{
-			kind: signalNewCountry, key: country, at: at,
-			detail: fmt.Sprintf("%s login from %s (%s)", via, countryName, ip),
-		}
-		// Logins alone never suspend, so a second country inside the
-		// cooldown is reported here or not at all.
-		if !result.Notify {
-			s.summary = finding
-		}
-		findings = observeMailboxSignal(cfg, user, s)
+	if !record {
+		return []alert.Finding{finding}
 	}
-	if result.Notify {
-		findings = append(findings, finding)
-	}
-	return findings
+	return observeMailboxSignal(cfg, user, mailboxSignal{
+		kind: signalNewCountry, key: country, at: at, summary: finding,
+		detail: fmt.Sprintf("%s login from %s (%s)", via, countryName, ip),
+	})
 }
 
 // parseDovecotLoginFields extracts user and remote IP from a Dovecot login line.

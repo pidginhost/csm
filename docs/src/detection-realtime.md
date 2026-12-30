@@ -702,7 +702,7 @@ Mailboxes listed in `email_protection.high_volume_senders` are not profiled.
 ### New countries
 
 - A country listed in `suppressions.trusted_countries` is never treated as new.
-- Sends through satellite networks, in-flight networks and Microsoft's Outlook servers have no country.
+- CSM distinguishes satellite, in-flight and Outlook gateways from the sender's location.
 - CSM recognizes countries seen in the preceding 62 UTC days, counted from the day of the send.
 - A mailbox needs established prior activity before a new country counts.
 - A newly seen country remains relevant if unusual sending develops later in the same UTC day.
@@ -744,7 +744,7 @@ When the evidence adds up, CSM suspends the mailbox and raises one Critical `ema
 | An external redirect | `email_filter_exfil` |
 | Outbound reputation deferrals | `email_outbound_reputation` |
 
-Two new countries seen close together carry more weight when mail was also sent from one of them. Logins alone, from any number of new countries, do not suspend a mailbox. A redirect created soon after a foreign login also carries more weight.
+CSM compares the logged times of mailbox activity in new countries, including across UTC midnight. A direct SMTP submission close to activity in another new country can carry extra weight. A redirect created soon after a foreign login also carries more weight.
 
 How signs count:
 
@@ -782,19 +782,16 @@ This sign uses the logged login time, including when a backlog is read. Expired 
 
 ### A login or send from a new country
 
-A login from a new country is an `email_suspicious_geo` finding. Each new country is its own finding in the audit log and history.
+CSM reports each new country in the ledger once as an `email_suspicious_geo` finding. Logins and sends from the same country share that finding, even across UTC midnight. Each new country appears separately in the audit log and history.
 
 - A mailbox needs a few logins of history first.
 - A country in `suppressions.trusted_countries` is never new.
 - Webmail, IMAP and POP3 logins share the same history and use the login time in the log.
-- Satellite networks, in-flight networks and Microsoft's Outlook servers do not show where the person is. A login or send through them counts as activity, but its country is neither new nor learned.
-- Satellite and in-flight networks are recognized by network number, which needs a GeoIP ASN or ISP database. Without one their country counts like any other.
+- Logins and sends through satellite, in-flight and Outlook gateways count as mailbox activity. CSM uses the GeoIP ASN or ISP database to identify satellite and in-flight networks.
 - A session opened by the panel or a reseller is not treated as the mailbox owner's location.
 - A login read from a mail log file is checked against that history but never added to it or counted as evidence. Its alerts keep a separate daily limit.
 
-Two kinds of send are the same sign: an authenticated send from a country the mailbox never logged in from, and a webmail send after a webmail login from a new country. A send reports `email_suspicious_geo` the first time the ledger records its country.
-
-Ordinary travel, where the owner's devices or webmail log in from each country on the way, is reported but does not suspend a mailbox on its own.
+An authenticated send can be the first sighting of a new country. Webmail submissions use the location and time of the associated login when CSM compares countries. CSM uses the timestamps in the logs even when the records arrive out of order.
 
 ### External redirects
 

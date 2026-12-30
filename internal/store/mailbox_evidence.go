@@ -35,6 +35,16 @@ func FoldMailName(name string) string {
 	return string(b)
 }
 
+// MailboxCountry keeps the times that can form a country pair. A webmail
+// submission belongs in the row's total but does not move these times.
+type MailboxCountry struct {
+	FirstLogin time.Time `json:"first_login,omitzero"`
+	LastLogin  time.Time `json:"last_login,omitzero"`
+	// EarlierSends precede LastSend, in time order. A delayed login
+	// may disqualify one or more of the latest sends.
+	EarlierSends []time.Time `json:"earlier_sends,omitempty"`
+}
+
 // MailboxSignal is one kind of compromise evidence seen for a mailbox. Key
 // tells repeats of the same evidence (one country, one redirect target)
 // apart from new evidence of that kind.
@@ -42,14 +52,15 @@ type MailboxSignal struct {
 	LastDatedRedirect time.Time `json:"last_dated_redirect,omitzero"`
 	// LastSend is the latest mail sent from a new country no login had made
 	// known. Rows stored before the field existed read as logins.
-	LastSend time.Time `json:"last_send,omitzero"`
-	Overflow bool      `json:"overflow,omitempty"`
-	Kind     string    `json:"kind"`
-	Key      string    `json:"key,omitempty"`
-	First    time.Time `json:"first"`
-	Last     time.Time `json:"last"`
-	Count    int       `json:"count"`
-	Detail   string    `json:"detail"`
+	LastSend time.Time       `json:"last_send,omitzero"`
+	Country  *MailboxCountry `json:"country,omitempty"`
+	Overflow bool            `json:"overflow,omitempty"`
+	Kind     string          `json:"kind"`
+	Key      string          `json:"key,omitempty"`
+	First    time.Time       `json:"first"`
+	Last     time.Time       `json:"last"`
+	Count    int             `json:"count"`
+	Detail   string          `json:"detail"`
 }
 
 // MailboxEvidence is a mailbox's compromise ledger. ReportedAt marks the
@@ -58,8 +69,14 @@ type MailboxSignal struct {
 type MailboxEvidence struct {
 	Signals        []MailboxSignal `json:"signals,omitempty"`
 	LastNewCountry time.Time       `json:"last_new_country,omitzero"`
-	ClearedAt      time.Time       `json:"cleared_at,omitzero"`
-	ReportedAt     *time.Time      `json:"reported_at,omitempty"`
+	// GroupedCountries remembers notices after the named rows overflow.
+	// These countries never contribute to a pair.
+	GroupedCountries map[string]time.Time `json:"grouped_countries,omitempty"`
+	ClearedAt        time.Time            `json:"cleared_at,omitzero"`
+	ReportedAt       *time.Time           `json:"reported_at,omitempty"`
+	// LegacyPairUntil preserves a report made before sends were marked
+	// even when a new observation merges into one of its rows.
+	LegacyPairUntil time.Time `json:"legacy_pair_until,omitzero"`
 	// Sending is handled once a restriction stops the mailbox or sending
 	// evidence has had its own response. A withheld login response is not
 	// enough, including after a restart.

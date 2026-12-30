@@ -216,7 +216,7 @@ func TestMailboxEvidence_StaleSignalDoesNotCount(t *testing.T) {
 	cfg := dryRunConfig()
 	old := time.Now().Add(-8 * 24 * time.Hour)
 	observeMailboxSignal(cfg, "real@victim.example", newCountry("DE", old))
-	if got := observeMailboxSignal(cfg, "real@victim.example", newCountry("BR", old)); len(got) != 0 {
+	if got := observeMailboxSignal(cfg, "real@victim.example", newCountrySend("BR", old)); len(got) != 0 {
 		t.Fatalf("replayed week-old evidence reported %+v", got)
 	}
 	e, err := db.GetMailboxEvidence("real@victim.example")
@@ -336,7 +336,7 @@ func TestMailboxEvidence_QueuedBeforeRelease(t *testing.T) {
 	done := make(chan []alert.Finding, 1)
 	var returned atomic.Bool
 	go func() {
-		done <- observeMailboxSignal(cfg, row.Subject, newCountry("BR", at))
+		done <- observeMailboxSignal(cfg, row.Subject, newCountrySend("BR", at))
 		returned.Store(true)
 	}()
 	waitMailLifecycle(t, row.ID, returned.Load)
@@ -347,7 +347,7 @@ func TestMailboxEvidence_QueuedBeforeRelease(t *testing.T) {
 	if got := <-done; len(got) != 0 {
 		t.Errorf("reported evidence cleared by release: %+v", got)
 	}
-	observeMailboxSignal(cfg, row.Subject, newCountry("BR", at))
+	observeMailboxSignal(cfg, row.Subject, newCountrySend("BR", at))
 	if got := observeMailboxSignal(cfg, row.Subject, newCountry("DE", time.Now())); len(got) != 0 {
 		t.Errorf("used a pre-release observation: %+v", got)
 	}
@@ -530,7 +530,7 @@ func TestMailboxEvidence_ReleasePredatingLedger(t *testing.T) {
 	row.ReleasedAt = &at
 	putRows(t, db, row)
 	observeMailboxSignal(cfg, row.Subject, newCountry("DE", at))
-	if got := observeMailboxSignal(cfg, row.Subject, newCountry("BR", time.Now())); len(got) != 0 {
+	if got := observeMailboxSignal(cfg, row.Subject, newCountrySend("BR", time.Now())); len(got) != 0 {
 		t.Fatalf("used evidence from before the stored release: %+v", got)
 	}
 }

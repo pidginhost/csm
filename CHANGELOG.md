@@ -15,11 +15,12 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Changed
 
-- CSM now reports every new country a mailbox logs in from, not only the first one each day.
+- CSM reports each new mailbox country once across logins and sends, even when the activity spans midnight.
 
 ### Fixed
 
-- Travelling, satellite or in-flight internet and Outlook's cloud sync no longer suspend a mailbox only because it was used from two new countries.
+- Mailbox checks now distinguish ordinary travel, satellite and in-flight connections, and Outlook sync from suspicious activity.
+- Mailbox alerts now follow the times in the mail logs and keep new incidents separate from released ones.
 
 ## [4.26.0] - 2026-12-30
 

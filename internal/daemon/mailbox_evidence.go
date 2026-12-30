@@ -57,34 +57,27 @@ const (
 // mailboxSignal is one sign of compromise. since, when set, is when the
 // evidence began, earlier than its observation: a redirect's file time.
 // summary, when set, is the summary-class finding that reports the sign
-// the first time the ledger holds it. send marks a new country as seen on
-// sent mail rather than a login.
+// the first time the ledger holds it. Only a direct send (send) can
+// establish a pair. Webmail submissions inherit their login's location.
 type mailboxSignal struct {
-	kind    string
-	key     string
-	at      time.Time
-	since   time.Time
-	send    bool
-	detail  string
-	summary alert.Finding
-	source  *mailResponseSource
+	kind        string
+	key         string
+	at          time.Time
+	since       time.Time
+	send        bool
+	webmailSend bool
+	detail      string
+	summary     alert.Finding
+	source      *mailResponseSource
 }
 
 // mailboxEvidenceScore weighs each kind of sign once, whatever its repeats.
 func mailboxEvidenceScore(e store.MailboxEvidence) int {
 	score := 0
 	seen := make(map[string]bool)
-	var countryPair, datedRedirect bool
-	for i, s := range e.Signals {
-		switch s.Kind {
-		case signalNewCountry:
-			if !s.Overflow && !countryPair {
-				countryPair = slices.ContainsFunc(e.Signals[:i], func(other store.MailboxSignal) bool {
-					return other.Kind == s.Kind && !other.Overflow && other.Key != s.Key &&
-						(!s.LastSend.IsZero() || !other.LastSend.IsZero()) && nearbyCountrySightings(s, other)
-				})
-			}
-		case signalRedirect:
+	var datedRedirect bool
+	for _, s := range e.Signals {
+		if s.Kind == signalRedirect {
 			datedRedirect = datedRedirect || !s.LastDatedRedirect.IsZero() || !s.Overflow && followsForeignLogin(s.First, e.LastNewCountry)
 		}
 		if seen[s.Kind] {
@@ -102,7 +95,7 @@ func mailboxEvidenceScore(e store.MailboxEvidence) int {
 			score++
 		}
 	}
-	if countryPair {
+	if send, _ := countryPair(e.Signals); send >= 0 {
 		score += 2
 	}
 	if datedRedirect {
@@ -129,6 +122,7 @@ func followsForeignLogin(created, login time.Time) bool {
 func expireMailboxEvidence(e *store.MailboxEvidence, now time.Time) {
 	cutoff := now.Add(-mailboxEvidenceTTL)
 	e.Signals = slices.DeleteFunc(e.Signals, func(s store.MailboxSignal) bool { return s.Last.Before(cutoff) })
+	trimCountryEvents(e, cutoff)
 	// An overflow row can outlive the qualifying redirect it includes.
 	for i := range e.Signals {
 		if e.Signals[i].LastDatedRedirect.Before(cutoff) {
@@ -141,13 +135,17 @@ func expireMailboxEvidence(e *store.MailboxEvidence, now time.Time) {
 	if e.LastNewCountry.Before(now.Add(-redirectAfterLoginWindow)) {
 		e.LastNewCountry = time.Time{}
 	}
-	if e.ReportedAt == nil || mailboxEvidenceScore(*e) < mailboxCompromiseScore {
+	if e.ReportedAt != nil && e.LegacyPairUntil.IsZero() {
+		e.LegacyPairUntil = legacyPairExpiry(e)
+	}
+	if e.ReportedAt == nil || now.After(e.LegacyPairUntil) && mailboxEvidenceScore(*e) < mailboxCompromiseScore {
 		clearMailboxReport(e)
 	}
 }
 
 func clearMailboxReport(e *store.MailboxEvidence) {
 	e.ReportedAt = nil
+	e.LegacyPairUntil = time.Time{}
 	e.MutedReport = false
 	e.SendingHandled = false
 }
@@ -158,20 +156,100 @@ func pruneMailboxEvidence(db *store.DB, now time.Time) error {
 	return db.PruneMailboxEvidence(func(_ string, e *store.MailboxEvidence) { expireMailboxEvidence(e, now) })
 }
 
+// A verified login can still report its new country when the ledger
+// cannot be updated. During replay check for an earlier send notice
+// without adding the old login to the evidence.
+func (s mailboxSignal) loginNotice(mailbox string) []alert.Finding {
+	if s.kind != signalNewCountry || s.send || s.webmailSend || s.summary.Check == "" {
+		return nil
+	}
+	if db := store.Global(); db != nil {
+		if e, err := db.GetMailboxEvidence(mailbox); err == nil {
+			expireMailboxEvidence(&e, time.Now())
+			if countryReported(e, s.key) {
+				return nil
+			}
+		}
+	}
+	return []alert.Finding{s.summary}
+}
+
+func countryReported(e store.MailboxEvidence, country string) bool {
+	if _, grouped := e.GroupedCountries[country]; grouped {
+		return true
+	}
+	return slices.ContainsFunc(e.Signals, func(row store.MailboxSignal) bool {
+		return row.Kind == signalNewCountry && !row.Overflow && row.Key == country
+	})
+}
+
+// Release and new observations share the address lock. Drop it before
+// resolving the response target, which may need to lock several aliases.
+func saveMailboxSignal(db *store.DB, mailbox, addressID string, s mailboxSignal, now time.Time) (store.MailboxEvidence, bool, error) {
+	unlock := lockMailResponse(addressID)
+	defer unlock()
+	// A release or suspension can hold this lock for a minute. Even
+	// one weak sign saved after that wait can suspend a mailbox later.
+	if s.source.check() != nil {
+		return store.MailboxEvidence{}, false, nil
+	}
+	response := evidenceResponse{id: addressID}
+	var history store.GeoHistory
+	var released time.Time
+	if s.kind == signalNewCountry {
+		// The login reader commits the history before building its notice.
+		// Recheck all countries, including those with a notice still pending.
+		history, _ = db.GetGeoHistory(mailbox)
+		if s.send && loginBeforeSend(history, s.key, s.at) {
+			return store.MailboxEvidence{}, false, nil
+		}
+		// A stored release can predate ledger cutoffs. Apply it before
+		// merging a row so an old notice cannot hide the first new one.
+		var err error
+		released, err = response.lastRelease(db, mailbox)
+		if err != nil {
+			return store.MailboxEvidence{}, false, err
+		}
+	}
+	fresh := false
+	e, err := db.UpdateMailboxEvidence(mailbox, func(e *store.MailboxEvidence) {
+		if released.After(e.ClearedAt) && !released.Before(now.Add(-mailboxEvidenceTTL)) {
+			discardReleasedEvidence(e, released)
+		}
+		if len(history.NewSince) > 0 {
+			reconcileCountrySends(e, history.NewSince)
+		}
+		expireMailboxEvidence(e, now)
+		if !s.at.After(e.ClearedAt) {
+			return
+		}
+		fresh = recordMailboxSignal(e, s)
+		if s.kind == signalNewCountry || s.kind == signalRedirect {
+			dateMailboxRedirects(e)
+		}
+	})
+	// An old country report can also be followed by a different kind
+	// of evidence. A release must end that report before we act.
+	if err == nil && s.kind != signalNewCountry && !e.LegacyPairUntil.IsZero() {
+		e, err = response.currentEvidence(db, mailbox)
+	}
+	return e, fresh, err
+}
+
 // observeMailboxSignal adds a sign to the mailbox's ledger and returns its
 // summary finding when the sign is new to the ledger. The first time the
 // ledger reaches the compromise score it also suspends the mailbox and
 // returns the one incident finding.
 func observeMailboxSignal(cfg *config.Config, mailbox string, s mailboxSignal) (out []alert.Finding) {
 	if replayTooOldToAct(s.at) {
-		return nil
+		return s.loginNotice(mailbox)
 	}
 	mailbox = store.MailboxEvidenceKey(mailbox)
 	if len(mailbox) > maxSprayMailboxBytes || !strings.Contains(mailbox, "@") {
-		return nil
+		return s.loginNotice(mailbox)
 	}
 	if _, err := mail.ParseAddress("<" + mailbox + ">"); err != nil {
-		return nil
+		return s.loginNotice(mailbox)
 	}
 	switch s.kind {
 	case signalForgedSender, signalBulkRecipients:
@@ -184,44 +262,27 @@ func observeMailboxSignal(cfg *config.Config, mailbox string, s mailboxSignal) (
 	}
 	db := store.Global()
 	if db == nil {
-		return nil
+		return s.loginNotice(mailbox)
 	}
 	now := time.Now()
 	if s.at.After(now) {
 		s.at = now
 	}
 	if s.at.Before(now.Add(-mailboxEvidenceTTL)) {
-		return nil
+		return s.loginNotice(mailbox)
 	}
-	addressID := evidenceAddressLock(activeMailBackend.name(), mailbox)
-	unlockAddress := lockMailResponse(addressID)
 	if s.source != nil {
 		defer func() {
 			if s.source.pause != nil {
 				out = append(out, *s.source.pause)
 			}
 		}()
-		// A release or suspension can hold this lock for a minute. Even
-		// one weak sign saved after that wait can suspend a mailbox later.
-		if s.source.check() != nil {
-			unlockAddress()
-			return nil
-		}
 	}
-	fresh := false
-	e, err := db.UpdateMailboxEvidence(mailbox, func(e *store.MailboxEvidence) {
-		expireMailboxEvidence(e, now)
-		if s.at.After(e.ClearedAt) {
-			fresh = recordMailboxSignal(e, s)
-			if s.kind == signalNewCountry || s.kind == signalRedirect {
-				dateMailboxRedirects(e)
-			}
-		}
-	})
-	unlockAddress()
+	addressID := evidenceAddressLock(activeMailBackend.name(), mailbox)
+	e, fresh, err := saveMailboxSignal(db, mailbox, addressID, s, now)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Warning: mailbox evidence for %s: %v\n", ts(), mailbox, err)
-		return nil
+		return s.loginNotice(mailbox)
 	}
 	if fresh && s.summary.Check != "" {
 		out = append(out, s.summary)
@@ -251,6 +312,10 @@ func observeMailboxSignal(cfg *config.Config, mailbox string, s mailboxSignal) (
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Warning: reading mailbox evidence for %s: %v\n", ts(), mailbox, err)
 		return out
+	}
+	// Target resolution may have outlasted another reader's history update.
+	if h, ok := db.GetGeoHistory(mailbox); ok {
+		reconcileCountrySends(&e, h.NewSince)
 	}
 	expireMailboxEvidence(&e, time.Now())
 	score := mailboxEvidenceScore(e)
@@ -303,10 +368,13 @@ func recordMailboxSignal(e *store.MailboxEvidence, s mailboxSignal) bool {
 	if len(s.key) > 256 {
 		s.key = fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(s.key)))
 	}
+	fresh := true
 	if s.kind == signalNewCountry {
 		e.LastNewCountry = maxTime(e.LastNewCountry, s.at)
+		// A new UTC day needs another timing row, not another notice.
+		fresh = !countryReported(*e, s.key)
 	}
-	keys, oldest, overflow := 0, -1, -1
+	keys, overflow := 0, -1
 	for i := range e.Signals {
 		old := &e.Signals[i]
 		if old.Kind != s.kind {
@@ -319,37 +387,42 @@ func recordMailboxSignal(e *store.MailboxEvidence, s mailboxSignal) bool {
 		}
 		sameDay := old.First.Truncate(24 * time.Hour).Equal(first.Truncate(24 * time.Hour))
 		if old.Key == s.key && (s.kind != signalNewCountry || sameDay) {
+			if s.kind == signalNewCountry {
+				noteCountryEvent(old, s)
+			}
 			old.Count++
 			old.Last = maxTime(old.Last, s.at)
-			if s.send {
-				old.LastSend = maxTime(old.LastSend, s.at)
-			}
 			if first.Before(old.First) {
 				old.First = first
+				if s.kind == signalNewCountry {
+					old.Detail = truncateDaemon(s.detail, 300)
+				}
 				old.LastDatedRedirect = time.Time{}
 			}
 			return false
 		}
-		if oldest < 0 || old.Last.Before(e.Signals[oldest].Last) {
-			oldest = i
-		}
 	}
 	next := store.MailboxSignal{Kind: s.kind, Key: s.key, First: first, Last: s.at, Count: 1, Detail: truncateDaemon(s.detail, 300)}
-	if s.send {
-		next.LastSend = s.at
+	if s.kind == signalNewCountry {
+		next.Country = &store.MailboxCountry{}
+		noteCountryEvent(&next, s)
 	}
 	if keys < mailboxSignalKeysPerKind {
 		e.Signals = append(e.Signals, next)
-		return true
+		return fresh
 	}
 	// Keep a count for displaced keys without attributing their sightings
 	// to any of the individual keys still named in the incident.
+	oldest := mailboxOverflowRow(e.Signals, next)
 	if overflow < 0 {
 		old := &e.Signals[oldest]
+		rememberGroupedCountry(e, *old)
 		old.Key, old.Detail, old.Overflow = "", "Additional "+s.kind+" observations", true
+		old.Country, old.LastSend = nil, time.Time{}
 		return recordMailboxSignal(e, s)
 	}
 	summary, displaced := &e.Signals[overflow], e.Signals[oldest]
+	rememberGroupedCountry(e, displaced)
 	summary.Count += displaced.Count
 	summary.LastDatedRedirect = maxTime(summary.LastDatedRedirect, displaced.LastDatedRedirect)
 	if displaced.First.Before(summary.First) {
@@ -357,8 +430,32 @@ func recordMailboxSignal(e *store.MailboxEvidence, s mailboxSignal) bool {
 	}
 	summary.Last = maxTime(summary.Last, displaced.Last)
 	e.Signals[oldest] = next
-	// Past the cap a rotated key is not reported again either.
-	return false
+	return fresh && s.kind == signalNewCountry
+}
+
+// Keep a qualifying pair so a run of logins cannot end a live incident.
+// Keep the newest send too, in case the login reader is still catching up.
+func mailboxOverflowRow(rows []store.MailboxSignal, next store.MailboxSignal) int {
+	left, right, newestSend := -1, -1, -1
+	if next.Kind == signalNewCountry {
+		left, right = countryPair(append(rows, next))
+		last := next.LastSend
+		for i, row := range rows {
+			if row.Kind == next.Kind && !row.Overflow && row.LastSend.After(last) {
+				newestSend, last = i, row.LastSend
+			}
+		}
+	}
+	oldest := -1
+	for i, row := range rows {
+		if row.Kind != next.Kind || row.Overflow || i == left || i == right || i == newestSend {
+			continue
+		}
+		if oldest < 0 || row.Last.Before(rows[oldest].Last) {
+			oldest = i
+		}
+	}
+	return oldest
 }
 
 // Preserve a confirmed creation time relationship after its login ages
@@ -404,12 +501,22 @@ func (r evidenceResponse) currentEvidence(db *store.DB, mailbox string) (store.M
 	if err != nil || len(e.Signals) == 0 {
 		return e, err
 	}
+	released, err := r.lastRelease(db, mailbox)
+	if err != nil || !released.After(e.ClearedAt) || released.Before(time.Now().Add(-mailboxEvidenceTTL)) {
+		return e, err
+	}
+	return db.UpdateMailboxEvidence(mailbox, func(e *store.MailboxEvidence) {
+		discardReleasedEvidence(e, released)
+	})
+}
+
+func (r evidenceResponse) lastRelease(db *store.DB, mailbox string) (time.Time, error) {
 	var released time.Time
 	if activeMailBackend.name() == "stalwart" && r.ref == "" {
 		// Observational mode must not contact the directory to get an ID.
 		rows, err := db.ListMailboxSuspensions()
 		if err != nil {
-			return e, err
+			return released, err
 		}
 		for _, row := range rows {
 			if row.Backend == "stalwart" && store.MailboxEvidenceKey(row.Subject) == mailbox && row.ReleasedAt != nil {
@@ -419,41 +526,38 @@ func (r evidenceResponse) currentEvidence(db *store.DB, mailbox string) (store.M
 	} else {
 		row, _, err := db.GetMailboxSuspension(r.id)
 		if err != nil {
-			return e, err
+			return released, err
 		}
 		if row.ReleasedAt != nil {
 			released = *row.ReleasedAt
 		}
 	}
-	if !released.After(e.ClearedAt) || released.Before(time.Now().Add(-mailboxEvidenceTTL)) {
-		return e, nil
+	return released, nil
+}
+
+func discardReleasedEvidence(e *store.MailboxEvidence, released time.Time) {
+	e.ClearedAt = released
+	e.Signals = slices.DeleteFunc(e.Signals, func(s store.MailboxSignal) bool { return !s.Last.After(released) })
+	trimCountryEvents(e, released.Add(time.Nanosecond))
+	for i := range e.Signals {
+		s := &e.Signals[i]
+		if !s.First.After(released) {
+			// Of a group spanning release, only its last observation is
+			// known to belong to the new incident. Keep redirect creation time.
+			if s.Kind != signalRedirect {
+				s.First = s.Last
+			}
+			s.Count = 1
+		}
+		s.LastDatedRedirect = time.Time{}
 	}
-	return db.UpdateMailboxEvidence(mailbox, func(e *store.MailboxEvidence) {
-		e.ClearedAt = released
-		e.Signals = slices.DeleteFunc(e.Signals, func(s store.MailboxSignal) bool { return !s.Last.After(released) })
-		for i := range e.Signals {
-			s := &e.Signals[i]
-			if !s.First.After(released) {
-				// Of a group spanning release, only its last observation is
-				// known to belong to the new incident. Keep redirect creation time.
-				if s.Kind != signalRedirect {
-					s.First = s.Last
-				}
-				s.Count = 1
-			}
-			if !s.LastSend.After(released) {
-				s.LastSend = time.Time{}
-			}
-			s.LastDatedRedirect = time.Time{}
-		}
-		if !e.LastNewCountry.After(released) {
-			e.LastNewCountry = time.Time{}
-		}
-		if e.ReportedAt != nil && !e.ReportedAt.After(released) {
-			clearMailboxReport(e)
-		}
-		dateMailboxRedirects(e)
-	})
+	if !e.LastNewCountry.After(released) {
+		e.LastNewCountry = time.Time{}
+	}
+	if e.ReportedAt != nil && !e.ReportedAt.After(released) {
+		clearMailboxReport(e)
+	}
+	dateMailboxRedirects(e)
 }
 
 func mailboxSendingSignal(kind string) bool {
