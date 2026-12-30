@@ -114,7 +114,10 @@ func TestKernelJournalDelivery(t *testing.T) {
 					got[line.Unit] = message
 					line.Process(func(Line) bool { return true })
 				case <-deadline:
-					t.Fatalf("journal delivery timed out: %+v", got)
+					t.Errorf("journal delivery timed out: %+v", got)
+					// By message, so an entry without a unit shows too.
+					t.Fatalf("journal:\n%s", command("journalctl", "--no-pager", "-o", "verbose",
+						"--output-fields=_SYSTEMD_UNIT,_TRANSPORT,MESSAGE", "--grep=csm-mail-"))
 				}
 			}
 			for i, unit := range units {
