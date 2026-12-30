@@ -164,6 +164,24 @@ Automatic and manual cleaning remove whole directives, so the file stays valid:
 
 The PHP content analysis reports a shell call that takes request input as High `suspicious_php_content`. The input can be in the arguments of the call or on the line that starts it. Uploaded files and the raw request body count as request input. That includes the temporary path of an upload, because the command can run the uploaded file. A script that passes this path straight to a converter is therefore reported too. A value the web server sets itself, such as the client address, counts when the script also reads other request data. Spaces, comments and line breaks inside the call do not hide it. Calls that PHP runs from inside a string, such as `"{${system (...)}}"`, count too. A second indicator in the same file makes the finding Critical `obfuscated_php`.
 
+### Request input that runs as code
+
+The realtime monitor and the PHP content analysis follow request input through the variables of one function. They report a script that lets the request:
+
+- name the function it calls with other request input, directly, through a variable or as the callback of `call_user_func()` and similar functions,
+- supply a shell command in backticks, directly or through a variable.
+
+| What the content shows | Realtime | Scheduled scan |
+|------------------------|----------|----------------|
+| The request alone picks the function or the program | Critical, file quarantined at once | Critical `obfuscated_php`, file quarantined |
+| The script asks whether the function exists, may supply its own callback handler or text filter, or only adds input to its own command | Critical, file stays | High `suspicious_php_content`, file stays |
+
+Quarantine needs `auto_response.enabled` and `auto_response.quarantine_files`. In the end part of a large file these flows are reported but not proven.
+
+Input that the script checks before use is not reported: a comparison with a fixed value, a lookup in a list, or a call to a function that may validate it. Method names from the request and backticks with a fixed command are not reported either. CSM does not follow input through properties, function parameters, `list()` or `extract()`.
+
+CSM follows captured variables and their array entries into closures and arrow functions. A check through `$_REQUEST` can cover the same field in `$_GET`, `$_POST` or `$_COOKIE`. Checking a GET field alone does not validate a POST field with the same name.
+
 ### Hidden function names
 
 The PHP content analysis works out which function a script calls through a variable or an expression. It reads names that are:
@@ -1355,6 +1373,10 @@ How findings are grouped:
 
 An address counts as local only when it is written plainly: `name@domain`, with or without quotes, or a name followed by the address in angle brackets. Any other address, such as one with a comment, a backslash or an open quote, is reported and listed as external, because Exim can read it differently than it looks. A list that starts with `#` is ignored, as Exim does. A list that starts with `:fail:`, `:defer:` or `:blackhole:` ends there, so an address in the message after them is not a forward. After any other item, CSM still reports what follows a `#` or one of these words, because Exim can read it as part of a broken item, but it is no proof that the mailbox keeps a copy.
 
+When an alias uses `:include:`, CSM reads the included list, and lists that it includes in turn, and judges each destination like one in the alias file. The finding names the included file. CSM reads a list only inside the home directory of the domain's account, also behind links, and within limits on size, depth and total work. A list that it cannot check is reported as an external forwarder with its path. To accept such an include, add it to `known_forwarders` as written in the finding. A change in an included list is found by the next scheduled audit, because the real-time watcher follows only the alias files. The Web UI forwarder list does not show included destinations.
+
+The account must own the list. CSM treats a list with multiple hard links as unchecked. It also discards the destinations if the list changes or its directory moves during the read.
+
 If the real-time watcher loses events in a burst of changes, it checks every forwarder file again. Unchanged files raise nothing.
 
 ### Mail filters
@@ -1377,6 +1399,10 @@ An expansion anywhere else in an Exim filter, such as in a condition, a save pat
 Exim also expands the message file of `mail` or `vacation` with the `expand` option, and `~/.vacation.msg` for a `vacation` without a `file` option. CSM checks the text of that file the same way. It reports the filter when the file cannot be read or lies outside the account's home directory.
 
 A filter can build a forwarding address from a variable or an expansion. CSM treats a forward as external when its address is only known at delivery, and says so in the finding. Exim variables that hold the mailbox's own address do not count. The [address rule for forwarders](#forwarders) applies here too. A Sieve redirect whose domain is written out is judged by that domain, unless the address also holds a comment. A forward to an address only known at delivery cannot be listed in `known_forwarders`; write the address into the filter instead.
+
+The `mail` and `vacation` commands send a new message. CSM treats one as a forward that keeps a copy when it goes to an external address, in any recipient option or extra header, and holds the original mail. That is the case with `return message`, or when its text or expanded message file uses the message body or the full headers. A reply to the sender does not count, and neither does a notice that quotes single headers such as the subject.
+
+All recipients of one command share the same local delivery. If CSM cannot verify an expanded message file, it reports the unchecked file and draws no conclusions from its contents.
 
 A forward that leaves the mailbox its own copy is what a webmail forward rule produces. Its severity depends on corroboration:
 

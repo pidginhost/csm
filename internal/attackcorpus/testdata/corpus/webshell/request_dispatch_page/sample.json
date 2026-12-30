@@ -1,0 +1,19 @@
+{
+  "name": "request_dispatch_page",
+  "category": "webshell",
+  "kind": "control",
+  "source": "synthetic",
+  "description": "A page that calls one of a fixed list of callbacks, maps a request to a method and runs a fixed command in backticks.",
+  "provenance": "written for the corpus",
+  "files": [
+    {
+      "path": "public_html/dashboard.php",
+      "b64": "dashboard.php.b64"
+    }
+  ],
+  "expect": {
+    "realtime": {},
+    "tier": {},
+    "fullscan": {}
+  }
+}

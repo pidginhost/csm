@@ -127,8 +127,9 @@ The action log (`actions.jsonl`) and the firewall audit log (`<state>/firewall/a
 A joined run needs a manifest, and a manifest needs a build of a known commit without local changes. Build the tool from a clean checkout first:
 
 ```bash
-go build -o /tmp/finding-stream ./scripts/finding-stream
-/tmp/finding-stream anonymize \
+mkdir -p .cache
+go build -o .cache/finding-stream ./scripts/finding-stream
+.cache/finding-stream anonymize \
     --salt-file ~/.local/share/csm/finding-streams/salt \
     --out host-a/findings.jsonl.gz \
     --actions raw/actions.jsonl --actions-out host-a/actions.jsonl.gz \
@@ -256,7 +257,7 @@ Compare a dry-run window. Once admission executes, the legacy path does not appl
 `compare` reads the outputs of one joined run. For each legacy automatic block in the preview window, it looks up what the preview did with the block's finding:
 
 ```bash
-/tmp/finding-stream compare --findings host-a/findings.jsonl.gz --actions host-a/actions.jsonl.gz --status host-a/status.json
+.cache/finding-stream compare --findings host-a/findings.jsonl.gz --actions host-a/actions.jsonl.gz --status host-a/status.json
 ```
 
 Older unstamped finding rows still supply their identifiers and checks for joins.
@@ -428,8 +429,9 @@ Batch correlation counts all qualifying rows grouped into that dispatch batch. R
 It reports what the model would have done with the recorded findings. It does not report what the host did, or whether any block was right.
 
 ```bash
-go build -o /tmp/response-replay ./scripts/response-replay
-/tmp/response-replay --findings host-a/findings.jsonl.gz --out replay/host-a.json \
+mkdir -p .cache
+go build -o .cache/response-replay ./scripts/response-replay
+.cache/response-replay --findings host-a/findings.jsonl.gz --out replay/host-a.json \
     --max-blocks-per-hour 200 --deny-temp-ip-limit 500 --seed 1 --hour-zone UTC \
     --manifest host-a/manifest.json
 ```

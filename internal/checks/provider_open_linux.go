@@ -31,6 +31,26 @@ func openSiteSettings(name string, lookupFlags int) (*os.File, error) {
 	return openPinned(name, lookupFlags, unix.O_NONBLOCK, judgeSiteFile)
 }
 
+// openMailFile checks the kernel's resolved name and inode before opening
+// the pinned file for reading. A link can change while it is being checked.
+func openMailFile(name string, check func(string, os.FileInfo) error) (*os.File, error) {
+	return openPinned(name, 0, unix.O_NONBLOCK, func(fd int, kind uint32) error {
+		if err := judgeSiteFile(fd, kind); err != nil {
+			return err
+		}
+		ref := fmt.Sprintf("/proc/self/fd/%d", fd)
+		path, err := os.Readlink(ref)
+		if err != nil {
+			return errFileChanged
+		}
+		info, err := os.Stat(ref)
+		if err != nil {
+			return errFileChanged
+		}
+		return check(path, info)
+	})
+}
+
 // openLinkedReadable is openSiteSettings for a file whose content is evidence
 // against the account: it waits for a lease instead of failing on it.
 func openLinkedReadable(name string) (*os.File, error) {

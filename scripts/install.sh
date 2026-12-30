@@ -2,11 +2,20 @@
 # Continuous Security Monitor - Standalone Installer
 #
 # Download and review before running:
-#   curl -fsSLo /tmp/csm-install.sh https://raw.githubusercontent.com/pidginhost/csm/main/scripts/install.sh
-#   less /tmp/csm-install.sh && sudo bash /tmp/csm-install.sh
+#   (
+#     set -eu
+#     work=$(mktemp -d)
+#     trap 'rm -rf -- "$work"' EXIT
+#     curl -fsSL -o "$work/csm-install.sh" https://raw.githubusercontent.com/pidginhost/csm/main/scripts/install.sh
+#     sha256sum "$work/csm-install.sh"
+#     less "$work/csm-install.sh"
+#     read -rp 'Run this script? [y/N] ' answer
+#     [ "$answer" = y ]
+#     sudo bash "$work/csm-install.sh"
+#   )
 #
-# Non-interactive:
-#   bash install.sh --email admin@example.com --non-interactive
+# Non-interactive options: --email admin@example.com --non-interactive
+# docs/src/installation.md has the unattended example with a checksum check.
 set -euo pipefail
 
 # --- Defaults ---

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -253,9 +255,11 @@ func TestAnalyze_FactLimitReportsResourceLimitWithoutResults(t *testing.T) {
 }
 
 // limitDeadline is how long a file may take to reach a limit. Coverage counters
-// together with race detection slow the analysis over 50 times.
+// together with race detection slow the analysis over 50 times. Race detection
+// alone still leaves a busy runner close to the plain deadline.
 func limitDeadline(d time.Duration) time.Duration {
-	if testing.CoverMode() != "" {
+	info, ok := debug.ReadBuildInfo()
+	if testing.CoverMode() != "" || ok && slices.Contains(info.Settings, debug.BuildSetting{Key: "-race", Value: "true"}) {
 		return 10 * d
 	}
 	return d

@@ -14,6 +14,7 @@ func TestMatchRefutedOnlyJudgesItsRules(t *testing.T) {
 		"backdoor_systemd_service":           true,
 		"backdoor_systemd_service_malicious": true,
 		"spam_htaccess_redirect":             true,
+		"backdoor_ssh_key_injection":         false,
 		"webshell_generic":                   false,
 	} {
 		if got := MatchRefuted(rule, clean); got != want {

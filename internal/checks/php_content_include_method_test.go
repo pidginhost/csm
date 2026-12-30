@@ -109,9 +109,15 @@ func TestDangerousIncludeScalesLinearlyWithWhitespace(t *testing.T) {
 	// Warm the code path so first-call effects land outside the comparison.
 	measure(1 << 16)
 
+	// A pause on a busy runner only ever adds time, so the fastest of several
+	// runs is the closest to the real cost. Alternating the sizes keeps one
+	// slow spell from covering every run of the same size.
 	const base = 1 << 20
-	small := measure(base)
-	large := measure(4 * base)
+	small, large := measure(base), measure(4*base)
+	for range 4 {
+		small = min(small, measure(base))
+		large = min(large, measure(4*base))
+	}
 
 	// A timer floor keeps a sub-millisecond baseline from turning scheduler
 	// jitter into a ratio. Linear growth is about 4x for 4x the input and

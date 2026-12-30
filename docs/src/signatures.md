@@ -273,7 +273,7 @@ Most YARA matches are findings for review. With [automatic quarantine](auto-resp
 - The rule has severity `critical` and category `webshell` or `dropper`.
 - The rule matches the file itself. Matches on individual archive parts stay visible for review.
 - The bytes that matched pass the content check in [Safety guards](auto-response.md#safety-guards).
-- CSM finds execution of request input, a loader, a command runner probe that reports disabled functions, or a [plugin that hides its own administrator](#plugins-that-hide-an-administrator) in executable PHP. A short PHP tag alone is insufficient. For a PHP archive, the cookie file gadget carrying a request shell must be in the global metadata of a complete archive with a matching checksum.
+- CSM finds [evidence in the code](#evidence-in-the-code), a command runner probe that reports disabled functions, or a [plugin that hides its own administrator](#plugins-that-hide-an-administrator). The file name must be one that PHP runs. Code after a short `<?` tag does not count. For a PHP archive, the cookie file gadget carrying a request shell must be in the global metadata of a complete archive with a matching checksum.
 - The file is at most 16 MiB. CSM must verify the same file, the whole contents, the bytes matched by the rule and any recorded site owner.
 - No ignored path or suppression rule covers the finding, and CSM can read the suppression rules.
 
@@ -286,6 +286,22 @@ WordPress core, plugin and theme files are cleaned in place, with the [same exce
 Rules from YARA Forge and your own rules never act, whatever severity and category they declare. If you edit `malware.yar`, none of its rules act any more, and the daemon log says so at each rule load. A package upgrade replaces `malware.yar`. Put your own rules in a separate `.yar` file and turn a shipped rule off with [`signatures.disabled_rules`](#disabling-rules) instead. The other shipped rules then keep acting.
 
 A real-time finding names the strongest matching rule and takes its severity. The details list the other rules.
+
+### Evidence in the code
+
+Security plugins and documentation hold malware signatures as text. CSM therefore looks at the PHP code outside comments and strings.
+
+These are evidence by themselves:
+
+- A request value, or decoded text, that goes straight to `eval`. For a shell function, only a request value counts.
+- The same through a variable, when the script uses the value for nothing else. Another use can be a check that makes the call harmless.
+- A function call where the request picks the name. A name that the script checks or takes from its own list does not count.
+- A function call whose name the script assembles from pieces, when CSM can resolve it to `eval` or a shell function.
+- An include from a temporary directory or of decoded text.
+
+Storing a callable for later does not count as invoking it. CSM follows the name into closures and arrow functions that capture it. A request value or decoded result that only selects between fixed commands does not count as the command itself.
+
+Harmless plugins also use `eval`, `assert`, `create_function`, shell functions, backticks and includes with a variable path. For these, the script must read a request value, and the same rule must still match after CSM blanks all comments and strings. Otherwise the match stays for review.
 
 ### Plugins that hide an administrator
 
@@ -689,6 +705,8 @@ Signatures that look for a tool, drug or group name need the name itself, not a 
 CSM reports a crawler condition paired with a rewrite rule that sends the crawler to another host. An external address can redirect without an explicit redirect flag. A block, an error response, a proxy to a rendering service or a redirect to the current host does not count. A later redirect cannot turn a block into a match.
 
 CSM checks the destination host separately from the request path. It considers empty captures and the default value of a missing rewrite map. It follows continued lines and quoted arguments, including patterns with literal newline escapes. A block inside a check for the rewrite module still ends the crawler condition. A block in a section Apache may skip does not rule out a later redirect.
+
+File, directory and virtual host sections have their own rules. A condition inside one of these sections cannot select a redirect outside it. CSM also keeps these sections separate when a script writes the configuration.
 
 YARA selects candidate files, including scripts that write rewrite rules. CSM checks rules passed to functions and follows flags across strings and lines, even in a long path expression. Flags in an unrelated string do not apply. The YAML scanner uses the same check on its matches.
 

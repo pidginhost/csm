@@ -241,6 +241,7 @@
     "internal/checks.parseHIBPCount": "internal/checks.FuzzMailboxPasswordFile",
     "internal/checks.parseHexAddr": "internal/checks.FuzzC2SocketDestination",
     "internal/checks.parseHiddenCSSState": "internal/checks.FuzzHiddenOffsiteLinks",
+    "internal/checks.parseIncludedList": "internal/checks.FuzzParseValiasEntries",
     "internal/checks.parseJConfig": "internal/checks.FuzzCMSConfigFiles",
     "internal/checks.parseJavaRelease": "internal/checks.FuzzParseJavaRelease",
     "internal/checks.parseJavaVersion": "internal/checks.FuzzParseJavaVersion",

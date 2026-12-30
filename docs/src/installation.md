@@ -173,16 +173,36 @@ Use the standalone installer when the host has Internet access but cannot use th
 4. It installs outside the package manager.
 
 ```bash
-curl -fsSLo /tmp/csm-install.sh https://raw.githubusercontent.com/pidginhost/csm/main/scripts/install.sh
-less /tmp/csm-install.sh
-sudo bash /tmp/csm-install.sh
+(
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  curl -fsSL -o "$work/csm-install.sh" https://raw.githubusercontent.com/pidginhost/csm/main/scripts/install.sh
+  sha256sum "$work/csm-install.sh"
+  less "$work/csm-install.sh"
+  read -rp 'Run this script? [y/N] ' answer
+  [ "$answer" = y ]
+  sudo bash "$work/csm-install.sh"
+)
 ```
 
-The installer auto-detects the hostname and alert email, generates a Web UI token, and prompts before applying. For non-interactive mode:
+This block downloads the script to a new directory that only you and root can use. It prints the checksum, shows you the script and asks before it runs that same file. A failed download or any answer other than `y` stops it.
+
+The installer auto-detects the hostname and alert email, generates a Web UI token, and prompts before applying. For non-interactive mode, review the script first and set `reviewed_sha256` to the checksum printed then:
 
 ```bash
-sudo bash /tmp/csm-install.sh --email admin@example.com --non-interactive
+(
+  set -eu
+  reviewed_sha256=REVIEWED_SHA256
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  curl -fsSL -o "$work/csm-install.sh" https://raw.githubusercontent.com/pidginhost/csm/main/scripts/install.sh
+  echo "$reviewed_sha256  $work/csm-install.sh" | sha256sum -c -
+  sudo bash "$work/csm-install.sh" --email admin@example.com --non-interactive
+)
 ```
+
+If the published script changes, the checksum no longer matches and nothing runs. Review the new script and update the checksum.
 
 This is not an offline or air-gapped installation path. Mirror the signed packages and repository metadata for disconnected environments.
 
@@ -224,9 +244,25 @@ Replace `VERSION` with a published version. The package mirror also holds the la
 
 ## Manual (deploy.sh)
 
+Run these commands in a root shell. The first block keeps the script in a directory only root can use, and runs it only after a complete download and your review:
+
 ```bash
-curl -fsSL -o /tmp/csm-deploy.sh https://raw.githubusercontent.com/pidginhost/csm/main/scripts/deploy.sh
-bash /tmp/csm-deploy.sh install
+(
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  curl -fsSL -o "$work/csm-deploy.sh" https://raw.githubusercontent.com/pidginhost/csm/main/scripts/deploy.sh
+  sha256sum "$work/csm-deploy.sh"
+  less "$work/csm-deploy.sh"
+  read -rp 'Run this script? [y/N] ' answer
+  [ "$answer" = y ]
+  bash "$work/csm-deploy.sh" install
+)
+```
+
+After the install succeeds:
+
+```bash
 vi /etc/csm/csm.yaml   # set hostname, alert email, infra IPs
 csm validate
 systemctl enable --now csm.service

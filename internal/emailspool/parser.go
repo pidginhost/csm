@@ -198,7 +198,7 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 	// headers AFTER a blank line that follows the recipient list; recipients
 	// are preceded by a numeric count line.
 	inHeaders := false
-	variableBytes := 0 // left of an ACL variable's value and its newline
+	variableBytes := -1 // zero still needs the newline after a value
 	var preamble []string
 	var current *string
 	scriptSeen := false
@@ -207,7 +207,7 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 		line := sc.Text()
 		if !inHeaders {
 			// The value may hold any text, blank and option lines included.
-			if variableBytes > 0 {
+			if variableBytes >= 0 {
 				variableBytes -= lineBytes
 				continue
 			}
@@ -215,8 +215,8 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 				inHeaders = true
 				continue
 			}
-			if n, ok := aclValueLength(line); ok {
-				variableBytes = n + 1
+			if n, ok := ACLValueLength(line); ok {
+				variableBytes = n
 				continue
 			}
 			preamble = append(preamble, line)

@@ -32,7 +32,7 @@ func testYARAFinding(t *testing.T, m yara.Match, path string, data []byte, diges
 	if err != nil {
 		t.Fatal(err)
 	}
-	BindYARAResponse(&f, info, data)
+	BindYARAResponse(&f, info, data, m.RuleName, NewYARAEvidence(yara.Active()))
 	return f
 }
 

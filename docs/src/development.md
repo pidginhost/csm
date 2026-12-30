@@ -283,7 +283,9 @@ The cloud integration job is manual on `main` and can omit cPanel. Version tags 
 
 Release builds and preflight run in branch and tag pipelines, including scheduled and manually started runs. They are excluded from merge-request pipelines. Merge requests use the checks in the branch pipeline.
 
-The default suite executes on every pipeline, even when compiled packages are cached.
+A schedule that sets `ADVISORY_FEED=1` or `YARA_FORGE_MIRROR=1` runs only the jobs of that feed. Start the rules of a new job with `*skip-in-feed-schedules`, or extend `.go-cache` or `.branch-and-tag-pipelines` when it needs no rules of its own. A pipeline test fails for a job that does neither.
+
+The default suite executes on every other branch and tag pipeline, even when compiled packages are cached.
 
 ### Image jobs
 
@@ -390,13 +392,18 @@ To cut a release:
 1. Move the `[Unreleased]` heading in `CHANGELOG.md` to the new version (e.g. `[2.4.2] - YYYY-MM-DD`), commit as `release: cut X.Y.Z`.
 
    `CHANGELOG.md` holds one block of ten minor versions. The first release of a new block (3.40.0, 3.50.0, 4.0.0) moves the previous block and its link references to `docs/changelog/<first>-<last>.md` and adds that file to the archive list at the top of `CHANGELOG.md`.
-2. Tag and push:
+2. If the release fixes a vulnerability in CSM, add it to the [security advisories](security-advisories.md) before you tag:
+   - Give it the next `CSM-YYYY-NNN` reference. Never reuse or renumber one.
+   - State the severity and why, the impact, the affected and fixed versions, and what operators must do. Write "unknown" for a version bound you cannot confirm.
+   - Link an existing CVE or GitHub advisory ID. Do not invent one.
+   - Keep the report and the entry out of public branches until the coordinated disclosure date. The entry must say no more than the public changelog.
+3. Tag and push:
    ```bash
    git tag vX.Y.Z
    git push origin main vX.Y.Z
    ```
-3. Wait. The tag pipeline runs integration, publishes packages to the mirror, creates the GitHub release, and uploads every artifact including the fresh `merged-coverage.out` and the test summary. No manual pipeline clicks needed.
-4. Pin the new release as the cPanel upgrade baseline in `build/integration-upgrade.json`. The test suite fails until you do. See [cPanel release tests](cpanel-release-tests.md#upgrade-from-the-pinned-baseline).
+4. Wait. The tag pipeline runs integration, publishes packages to the mirror, creates the GitHub release, and uploads every artifact including the fresh `merged-coverage.out` and the test summary. No manual pipeline clicks needed.
+5. Pin the new release as the cPanel upgrade baseline in `build/integration-upgrade.json`. The test suite fails until you do. See [cPanel release tests](cpanel-release-tests.md#upgrade-from-the-pinned-baseline).
 
 Installs and upgrades on end-user servers come from the GitHub release artifacts or the apt/dnf mirror. The internal GitLab package registry is operational tooling only.
 

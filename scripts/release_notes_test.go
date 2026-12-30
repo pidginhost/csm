@@ -480,3 +480,56 @@ func TestReleaseNotesCarryTheTestResults(t *testing.T) {
 		}
 	}
 }
+
+// Every release page links the advisory index in view, and the index has the
+// entries and links it promises.
+func TestReleaseNotesLinkTheAdvisoryIndex(t *testing.T) {
+	const page = "docs/src/security-advisories.md"
+	const want = "\n\nSecurity advisories for CSM: [index](https://github.com/pidginhost/csm/blob/main/" + page + ")\n"
+	whole := strings.Replace(changelogWithHighlights, "### Highlights", "### Notes", 1)
+	for name, changelog := range map[string]string{"highlights": changelogWithHighlights, "whole section": whole} {
+		body, stderr, code := runReleaseNotes(t, writeChangelog(t, changelog), "3.32.0", "v3.32.0")
+		visible, _, _ := strings.Cut(body, "<details>")
+		if code != 0 || strings.Count(visible, want) != 1 {
+			t.Errorf("%s: exit %d, stderr %s, release page misses the advisory index:\n%s", name, code, stderr, body)
+		}
+	}
+
+	root := repoRoot(t)
+	for path, link := range map[string]string{
+		"SECURITY.md":             "](" + page + ")",
+		"docs/src/SUMMARY.md":     "](security-advisories.md)",
+		"docs/src/development.md": "](security-advisories.md)",
+	} {
+		body, err := os.ReadFile(filepath.Join(root, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(body), link) {
+			t.Errorf("%s does not link the advisory index", path)
+		}
+	}
+
+	index, err := os.ReadFile(filepath.Join(root, page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := strings.Split(string(index), "\n## ")[1:]
+	if len(entries) == 0 {
+		t.Fatal("advisory index has no entries")
+	}
+	for _, entry := range entries {
+		id, _, _ := strings.Cut(entry, "\n")
+		if !regexp.MustCompile(`^CSM-\d{4}-\d{3}$`).MatchString(id) {
+			t.Errorf("advisory heading %q is not a stable reference", id)
+		}
+		if row := "| [" + id + "](#" + strings.ToLower(id) + ") |"; strings.Count(string(index), row) != 1 {
+			t.Errorf("%s needs one row in the index table", id)
+		}
+		for _, part := range []string{"| Severity | ", "| Affected versions | ", "| Fixed version | ", "| Other IDs | ", "**Impact:**", "**What to do:**"} {
+			if !strings.Contains(entry, part) {
+				t.Errorf("%s misses %q", id, part)
+			}
+		}
+	}
+}

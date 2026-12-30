@@ -574,9 +574,10 @@ func scanCompanionFile(ctx context.Context, cfg *config.Config, dir *tenantDirec
 			if err != nil {
 				file.note = "YARA could not scan it"
 			}
+			evidence := NewYARAEvidence(scan.backend)
 			for _, m := range matches {
 				f := scheduledYARAFinding(m, path, data, contentSHA256)
-				BindYARAResponse(&f, info, data)
+				BindYARAResponse(&f, info, data, m.RuleName, evidence)
 				findings = append(findings, f)
 			}
 		case yaraAvailable():

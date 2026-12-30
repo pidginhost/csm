@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -874,6 +875,7 @@ func phpMayRedirectUnqualifiedBuiltin(code string) bool {
 	classDepth := 0
 	var braceStack []bool
 	pendingClassScope := false
+	importing := false
 	i := 0
 	for i < len(code) {
 		c := code[i]
@@ -915,6 +917,7 @@ func phpMayRedirectUnqualifiedBuiltin(code string) bool {
 			continue
 		case ';':
 			pendingClassScope = false
+			importing = false
 		}
 		if !isPHPIdentifierStart(c) {
 			prev = c
@@ -926,6 +929,11 @@ func phpMayRedirectUnqualifiedBuiltin(code string) bool {
 			i++
 		}
 		word := strings.ToLower(code[start:i])
+		// Track simple and grouped imports in this pass. Searching to the
+		// next semicolon at every "use" is quadratic in incomplete code.
+		if importing && word == "function" {
+			return true
+		}
 		guarded := isPHPIdentifierPart(prev) || prev == '$' || prev == '>' || prev == ':' || prev == '\\'
 		prev = code[i-1]
 		if guarded {
@@ -948,9 +956,7 @@ func phpMayRedirectUnqualifiedBuiltin(code string) bool {
 			if j < len(code) && code[j] == '(' {
 				continue // closure capture
 			}
-			if phpUseStatementImportsFunction(code, j) {
-				return true
-			}
+			importing = true
 		}
 	}
 	return false
@@ -970,31 +976,6 @@ func phpFunctionDeclarationShadowsNonStringBuiltin(code string, from int) bool {
 	}
 	_, shadows := phpNonStringReturnBuiltins[strings.ToLower(code[start:i])]
 	return shadows
-}
-
-// phpUseStatementImportsFunction scans one use statement (until the first
-// semicolon) for the function keyword, covering both use function a\b and
-// use a\{function b} forms.
-func phpUseStatementImportsFunction(code string, from int) bool {
-	i := from
-	for i < len(code) && code[i] != ';' {
-		if isPHPQuote(code[i]) {
-			i = skipPHPString(code, i) + 1
-			continue
-		}
-		if !isPHPIdentifierStart(code[i]) {
-			i++
-			continue
-		}
-		start := i
-		for i < len(code) && isPHPIdentifierPart(code[i]) {
-			i++
-		}
-		if strings.ToLower(code[start:i]) == "function" {
-			return true
-		}
-	}
-	return false
 }
 
 // hasPregReplaceEvalWithRequest reports a preg_replace() call whose pattern
@@ -2691,10 +2672,20 @@ func analyzePHPWindows(path string, head, tail []byte, tailOffset int64, readOK 
 		// executable tail code we did read.
 		return mergePHPAnalysisResults(
 			analyzePHPCode(path, phpCodeOnly(string(head)), readOK),
-			analyzePHPCode(path, phpCodeOnly("<?php\n"+string(tail)), readOK),
+			unprovenPHPTail(analyzePHPCode(path, phpCodeOnly("<?php\n"+string(tail)), readOK)),
 		)
 	}
 	return analyzePHPCode(path, phpCodeOnlyWindows(head, tail), readOK)
+}
+
+// unprovenPHPTail keeps what the end of a large file shows as a reason to look
+// at it. The skipped bytes may open the string that this text stands in, or
+// check the input, so it proves nothing.
+func unprovenPHPTail(result phpAnalysisResult) phpAnalysisResult {
+	for i, indicator := range result.indicators {
+		result.indicators[i] = strings.TrimPrefix(indicator, indicatorProvenShell)
+	}
+	return result
 }
 
 func mergePHPAnalysisResults(results ...phpAnalysisResult) phpAnalysisResult {
@@ -2841,7 +2832,23 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	// Backtick shell execution with request input -- `...$_GET...`.
 	// Match only executable backtick spans, not quoted examples.
 	if hasBacktickSuperglobal(commentStripped) {
-		indicators = append(indicators, "backtick shell execution with request input")
+		indicators = append(indicators, indicatorRequestShell)
+	}
+
+	// Request input that names the function it is passed to, and a variable
+	// with request input in backticks. A fixed list of callbacks, a method
+	// name and a fixed command do not count.
+	if request := JudgePHPRequestCode(commentStripped, structure); request.Found() {
+		proof := ""
+		if request.Proven {
+			proof = indicatorProvenShell
+		}
+		if request.Call {
+			indicators = append(indicators, proof+indicatorRequestCall)
+		}
+		if request.Shell {
+			indicators = append(indicators, proof+indicatorRequestShell)
+		}
 	}
 
 	// Callback-position exec: an exec/decoder function name passed as a
@@ -3090,8 +3097,9 @@ func phpAnalysisFromIndicators(indicators []string, readOK bool) phpAnalysisResu
 	// pastebin URLs in support docstrings and release notes). Require
 	// two converging indicators before the severity crosses the
 	// destructive-action threshold; single hits surface as High and stay
-	// in the operator queue.
-	if len(indicators) >= 2 {
+	// in the operator queue. A traced flow that lets the request pick the
+	// code to run is proof by itself.
+	if len(indicators) >= 2 || slices.ContainsFunc(indicators, phpIndicatorProves) {
 		return phpAnalysisResult{
 			severity:   alert.Critical,
 			check:      "obfuscated_php",
@@ -3115,8 +3123,15 @@ func phpAnalysisFromIndicators(indicators []string, readOK bool) phpAnalysisResu
 const (
 	indicatorPasteURL     = "remote payload URL: "
 	indicatorHexStrings   = "heavy hex-encoded strings with concatenation"
+	indicatorRequestCall  = "function named by request input and called with request input"
+	indicatorRequestShell = "backtick shell execution with request input"
+	indicatorProvenShell  = "confirmed web shell: "
 	indicatorCommandRelay = "base64 encode+decode with execution on same line (command relay)"
 )
+
+func phpIndicatorProves(indicator string) bool {
+	return strings.HasPrefix(indicator, indicatorProvenShell)
+}
 
 // phpIndicatorExecutes reports whether an indicator names code that runs
 // something. An address or odd strings alone do not.

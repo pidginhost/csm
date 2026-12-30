@@ -9,9 +9,9 @@ import (
 	"testing"
 )
 
-// Inspect the samples without executing them. Keep the two implementations
-// identical so a positive or negative case tests both distributions.
-func TestShieldInspectsCallbackValues(t *testing.T) {
+// Keep the two implementations identical so a positive or negative
+// case tests both distributions, even on builders without a PHP runtime.
+func TestShieldInspectorCopiesMatch(t *testing.T) {
 	ref, err := os.ReadFile(filepath.Join("..", "..", "configs", "php_shield.php"))
 	if err != nil {
 		t.Fatal(err)
@@ -32,10 +32,13 @@ func TestShieldInspectsCallbackValues(t *testing.T) {
 	if section(strings.ReplaceAll(string(ref), "csm_shield_", "csm_")) != section(shieldContent) {
 		t.Fatal("deployed and reference Shield inspectors differ")
 	}
+}
 
+// Inspect the samples without executing them.
+func TestShieldInspectsCallbackValues(t *testing.T) {
 	dir := t.TempDir()
 	shield := filepath.Join(dir, "shield.php")
-	if err = os.WriteFile(shield, []byte(shieldContent), 0o600); err != nil {
+	if err := os.WriteFile(shield, []byte(shieldContent), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// Ask the running PHP about the expressions whose meaning changed. In
@@ -49,7 +52,7 @@ $doc = token_get_all("<?php <<<LABEL\n  x\n  LABEL;\n");
 echo (int) ($o->$name[0] === 'x'), " ", (int) is_string("2" . 3 - 1), " ",
     (int) (strlen("\e") === 2), " ", (int) ("\u{e9}" === "\xc3\xa9"), " ",
     (int) defined('T_ELLIPSIS'), " ", (int) defined('T_PIPE'), " ", PHP_INT_MAX, " ", -PHP_INT_MAX - 1, " ",
-    (int) (@$name[-1] === 'b'), " ", (int) (isset($doc[3]) && $doc[3][0] === T_END_HEREDOC);`
+    (int) (@$name[-1] === 'b'), " ", (int) (isset($doc[3]) && $doc[3][0] === T_END_HEREDOC), " ", (int) defined('T_FN');`
 	out, err := exec.Command("php", "-r", probe).Output()
 	if err != nil {
 		t.Fatal(err)
@@ -57,9 +60,9 @@ echo (int) ($o->$name[0] === 'x'), " ", (int) is_string("2" . 3 - 1), " ",
 	var literalIndex, appendIndex int
 	var indexName, concatLast, slashE, unicodeEscape, ellipsis, pipe bool
 	var maxKey, minKey string
-	var negativeOffset, flexibleHeredoc bool
+	var negativeOffset, flexibleHeredoc, arrow bool
 	if _, err := fmt.Sscan(string(out), &literalIndex, &appendIndex, &indexName, &concatLast, &slashE, &unicodeEscape,
-		&ellipsis, &pipe, &maxKey, &minKey, &negativeOffset, &flexibleHeredoc); err != nil {
+		&ellipsis, &pipe, &maxKey, &minKey, &negativeOffset, &flexibleHeredoc, &arrow); err != nil {
 		t.Fatalf("PHP expression probe returned %q: %v", out, err)
 	}
 	optionalItems := `$ok ? array('trim') : array()`
@@ -71,6 +74,18 @@ echo (int) ($o->$name[0] === 'x'), " ", (int) is_string("2" . 3 - 1), " ",
 	indent := ""
 	if flexibleHeredoc {
 		indent = "  "
+	}
+	shadow := "function ($f) { return $f('x'); }"
+	capture := "function () use ($f) { return $f('x'); }"
+	local := "function () { return $f = $_GET['page']; }"
+	nested := "function ($f) { return function () use ($f) { $f('x'); }; }"
+	param := "function ($f = 'exec') { return $f($_GET['q']); }"
+	if arrow {
+		shadow = "fn($f) => $f('x')"
+		capture = "fn() => $f('x')"
+		local = "fn() => ($f = $_GET['page'])"
+		nested = "fn($f) => function () use ($f) { $f('x'); }"
+		param = "fn($f = 'exec') => $f($_GET['q'])"
 	}
 	// Older tokenizers read three dots as concatenations. Give them the expanded arguments.
 	unpack := func(src, expanded string) string {
@@ -88,10 +103,139 @@ echo (int) ($o->$name[0] === 'x'), " ", (int) is_string("2" . 3 - 1), " ",
 	across := func(before, after string) string {
 		return "/*" + strings.Repeat("x", 65536-len("<?php /**/ $pad = 0; ")-len(before)) + "*/ $pad = 0; " + before + after
 	}
+	// Unwritten sources can be dropped. Reads of a written variable
+	// exercise the large graph search even with that optimization.
+	var copies, reads strings.Builder
+	for i := 0; i < 21000; i++ {
+		fmt.Fprintf(&copies, "$f = $v%d;", i)
+		fmt.Fprintf(&reads, "$x[%d]();", i)
+	}
+	manyReads := "$x = $other;" + reads.String()
+	const own = `class P { static function t($v) { return $v; } public function m($v) { return trim($v); } } function same($v) { return $v; } `
+	const pick = `function resolve($v) { return $v === 'a' ? 'trim' : 'strlen'; } `
 	for _, tc := range []struct {
 		name, src string
 		block     bool
 	}{
+		{"copied name", `$a = $_GET['q']; $f = $a; $f('x');`, true},
+		{"name copied twice", `$a = $_GET['q']; $b = $a; $f = $b; call_user_func($f, 'x');`, true},
+		{"copied array", `$a = $_GET; $b = $a; $b['q']('x');`, true},
+		{"element of stored array", `$a = $_GET; $f = $a['q']; $f('x');`, true},
+		{"object cast to array", `$o = (object) $_GET; $b = (array) $o; $b['q']('x');`, true},
+		{"property in object cast to array", `$o->q = $_GET['q']; $b = (array) $o; $b['q']('x');`, true},
+		{"item of copied array", `$a = array('q' => $_GET['q']); $b = $a; $b['q']('x');`, true},
+		{"other item of copied array", `$a = array('q' => $_GET['q'], 'cb' => 'trim'); $b = $a; $b['cb']('x');`, false},
+		{"copied array in a loop", `$a = $_GET; foreach ($a as $f) $f('x');`, true},
+		{"copied through trim and default", `$a = $_GET['q']; $f = trim($a) ?: 'trim'; $f('x');`, true},
+		{"copy joined to empty text", `$a = $_GET['q']; $f = $a . ''; $f('x');`, true},
+		{"copy in a property", `class A { function a() { $a = $_GET['q']; $this->k = $a; } function b() { call_user_func($this->k, 'x'); } }`, true},
+		{"copy under a dynamic key", `$a = $_GET['q']; $x[$i] = $a; $x['cb']('x');`, true},
+		{"copy under a replaced key", `$a = $_GET['q']; $x = array($k => $a, 'cb' => 'trim'); $x['cb']('x');`, false},
+		{"copy from own element", `$n = $_GET; $n = $n['next']; $n = $n['prev']; $f = $n['call']; $f('x');`, true},
+		{"unrelated copy from own element", `$q = $_GET['q']; $n = $n['next']; $n = $n['prev']; $f = $n['call']; $f('x');`, false},
+		{"copies in a circle", `$q = $_GET['q']; $a = $b; $b = $a; $f = $b; $f('x');`, false},
+		{"copy only tested", `$a = $_GET['q']; $b = $a; if ($b === 'x') { $f = 'trim'; $f('x'); }`, false},
+		{"copy only passed on", `$a = $_GET['q']; $b = $a; $f = 'trim'; $f($b);`, false},
+		{"copy in another function", `function a() { $a = $_GET['q']; $f = $a; } function b($f) { $f('x'); }`, false},
+		{"copy after a fixed prefix", `$a = $_GET['page']; $f = 'page_' . $a; $f();`, false},
+		{"copy after a stored prefix", `$a = $_GET['page']; $f = $prefix . $a; $f();`, false},
+		{"copy before a stored suffix", `$a = $_GET['page']; $f = $a . $x . $suffix; $f();`, false},
+		{"many copies", `$a = $_GET['q']; $f = $a;` + copies.String() + `$f('x');`, true},
+		{"many unrelated copies", `$a = $_GET['q'];` + copies.String() + `$f('x');`, false},
+		// Past the budget of the exact search a variable counts as a whole, so
+		// padding a script cannot hide which of its fields is called.
+		{"many copies and a computed key", `$a[$i] = $_GET['q']; $b = $a;` + copies.String() + `$b[$j]('x');`, true},
+		{"many copies and a computed read", `$a['filter'] = $_GET['q']; $f = $a[$j];` + copies.String() + `$f('x');`, true},
+		{"many copies keep fields apart", `$a = array('title' => $_GET['q'], 'filter' => 'trim'); $f = $a;` + copies.String() + `$f['filter']('x');`, false},
+		{"many copies of one field", `$a = array('filter' => $_GET['q']); $f = $a['filter'];` + copies.String() + `$f('x');`, true},
+		{"many copies of a record", `$a = array('filter' => $_GET['q']); $f = $a;` + copies.String() + `$f['filter']('x');`, true},
+		{"many reads of copied records", manyReads + `$a = array('filter' => $_GET['q']); $b = $a; $f = $b; $f['filter']('x');`, true},
+		{"many reads keep copied fields apart", manyReads + `$a = array('title' => $_GET['q']); $b = $a; $f = $b; $f['filter']('x');`, true},
+		{"many reads with a cycle", manyReads + `$a = $b; $b = $a; $title = $_GET['q']; $a['filter']('x');`, false},
+		{"copied command function", `$a = 'exec'; $f = $a; $f($_GET['q']);`, true},
+		{"reference to copied command", `$a = 'exec'; $f = $a; $page = $_GET['page'];` + unpack(`$ref = $f(...);`, `$ref = $f;`), false},
+		{"invoked reference to copied command", `$a = 'exec'; $f = $a;` + unpack(`$ref = $f(...);`, `$ref = $f;`) + `$ref($_GET['q']);`, true},
+		{"copied command reference", unpack(`$f = exec(...);`, `$f = 'exec';`) + `$ref = $f; $page = $_GET['page'];`, false},
+		{"invoked command reference", unpack(`$f = exec(...);`, `$f = 'exec';`) + `$ref = $f; $ref($_GET['q']);`, true},
+		{"unpacked command arguments", unpack(`exec(...$args);`, `exec($args[0]);`) + `$page = $_GET['page'];`, true},
+		{"copied decoder reference", unpack(`$f = base64_decode(...);`, `$f = 'base64_decode';`) + `$ref = $f; eval($template);`, false},
+		{"invoked decoder reference", unpack(`$f = base64_decode(...); $ref = $f; eval($ref($text));`, `eval(base64_decode($text));`), true},
+		{"decoder reference still returns text", unpack(`$f = base64_decode(...);`, `$f = 'base64_decode';`) + `$cb = $f($_GET['q']); $cb('x');`, true},
+		{"copied command in another field", `$a = array('name' => 'exec', 'filter' => 'trim'); $f = $a; $f['filter']($_GET['q']);`, false},
+		{"copied into a closure", `$a = $_GET['q']; $f = $a; $run = function () use ($f) { $f('x'); };`, true},
+		{"closure parameter shadows copy", `$a = $_GET['q']; $f = $a; $run = function ($f) { return $f('x'); }; $run('trim');`, false},
+		{"copy local to closure", `$f = 'trim'; $run = function () { $v = $_GET['page']; $f = $v; }; $f('x');`, false},
+		{"copy into captured local", `$f = 'trim'; $run = function () use ($f) { $v = $_GET['page']; $f = $v; }; $f('x');`, false},
+		{"copy into captured reference", `$f = 'trim'; $run = function () use (&$f) { $v = $_GET['page']; $f = $v; }; $run(); $f('x');`, true},
+		{"arrow parameter shadows copy", `$a = $_GET['q']; $f = $a; $run = ` + shadow + `; $run('trim');`, false},
+		{"arrow captures copy", `$a = $_GET['q']; $f = $a; $run = ` + capture + `; $run();`, true},
+		{"arrow assignment stays local", `$f = 'trim'; $run = ` + local + `; $f('x');`, false},
+		{"inner closure captures arrow argument", `$f = $_GET['q']; $run = ` + nested + `; $run('trim');`, false},
+		{"arrow default in body", `$run = ` + param + `; $run();`, true},
+		{"function default in body", `function run($f = 'exec') { $f($_GET['q']); } run();`, true},
+		{"function default stays local", `$f = 'trim'; function run($f = 'exec') {} $f($_GET['page']);`, false},
+		{"long comment in closure", `$f = 0 ? function () { echo 1; /*` + strings.Repeat("x", 70000) + `*/ } : $_GET['q']; $f('x');`, true},
+		{"long list with last request", `$x = [` + strings.Repeat("0, ", 70000) + `$_GET['q']]; $x[70000]('x');`, true},
+		{"long list with other item", `$x = [` + strings.Repeat("0, ", 70000) + `$_GET['text']]; $x[69999]('x');`, false},
+		{"long list after markup", `?>` + strings.Repeat("<p>", 30000) + `<?php $x = [` + strings.Repeat("0, ", 70000) + `$_GET['q']]; $x[70000]('x');`, true},
+		{"long list of text", `$x = array(` + strings.Repeat("'k',", 70000) + `$_GET['q']); call_user_func($x[70000], 'x');`, true},
+		{"long table", `$x = [` + strings.Repeat("[1, 'a' => null],", 30000) + `$_GET['q']]; $x[30000]('x');`, true},
+		{"long table with other row", `$x = [` + strings.Repeat("[1, 'a' => null],", 30000) + `$_GET['text']]; $x[29999]('x');`, false},
+		{"long list with a command function", `$x = [` + strings.Repeat("0, ", 70000) + `'exec', ` + strings.Repeat("0, ", 70000) + `]; $x[70000]($_GET['q']);`, true},
+		{"long inner list", `$x = [['trim', ` + strings.Repeat("0, ", 70000) + `], $_GET['q']]; $x[1]('x');`, true},
+		{"long inner list with fixed name", `$x = [['trim', ` + strings.Repeat("0, ", 70000) + `], $_GET['text']]; $x[0][0]('x');`, false},
+		{"long table with keys", `$x = [` + strings.Repeat("'k' => 'text', ", 60000) + `]; $f = 'trim'; $f($_GET['text']);`, false},
+		{"own function returns name", own + `$f = same($_GET['q']); $f('x');`, true},
+		{"own function defined later", `$f = same($_GET['q']); $f('x'); ` + own, true},
+		{"own function as callback argument", own + `array_map(same($_GET['q']), $rows);`, true},
+		{"own static method returns name", own + `$f = P::t($_GET['q']); $f('x');`, true},
+		{"own method returns name", own + `$p = new P; $f = $p->m($_GET['q']); $f('x');`, true},
+		{"own function result only passed on", own + `$v = same($_GET['q']); $f = 'trim'; $f($v);`, false},
+		{"own function picks name", pick + `$f = resolve($_GET['page']); $f('x');`, false},
+		{"own function checks name", `function resolve($v) { return isset($map[$v]) ? $v : 'home'; } $f = resolve($_GET['page']); $f();`, false},
+		{"own function looks name up", `function resolve($v) { return $map[$v]; } $f = resolve($_GET['page']); $f();`, false},
+		{"own function adds prefix", `function resolve($v) { return 'page_' . $v; } $f = resolve($_GET['page']); $f();`, false},
+		{"own function returns other argument", `function resolve($v, $f) { return $f; } $f = resolve($_GET['page'], 'trim'); $f('x');`, false},
+		{"own function collects arguments", `function all(...$v) { return $v; } $f = all($_GET['page']); $f();`, false},
+		{"unknown function", `$f = resolve($_GET['page']); $f();`, false},
+		{"own methods with one name", `class A { static function t($v) { return $v; } } class B { static function t($v) { return 'trim'; } } $f = B::t($_GET['page']); $f('x');`, false},
+		{"function and unrelated method", own + `$f = $router->same($_GET['page']); $f('x');`, false},
+		{"method and unrelated function", own + `$f = m($_GET['page']); $f('x');`, false},
+		{"different namespace", own + unpack(`$f = Another\same($_GET['page']); $f('x');`, `$f = Another_same($_GET['page']); $f('x');`), false},
+		{"qualified own function", unpack(`namespace Demo\Tools; function same($v) { return $v; } $f = \Demo\Tools\same($_GET['q']);`,
+			own+`$f = same($_GET['q']);`) + `$f('x');`, true},
+		{"relative own function", unpack(`namespace Demo; function same($v) { return $v; } $f = namespace\same($_GET['q']);`,
+			own+`$f = same($_GET['q']);`) + `$f('x');`, true},
+		{"same name in different namespaces", unpack(`namespace Demo; function same($v) { return $v; } namespace Other; $f = same($_GET['page']);`,
+			own+`$f = Other_same($_GET['page']);`) + `$f('x');`, false},
+		{"namespace falls back to global", unpack(`namespace { function same($v) { return $v; } } namespace Demo { $f = same($_GET['q']); $f('x'); }`,
+			own+`$f = same($_GET['q']); $f('x');`), true},
+		{"stored text function", `$t = 'trim'; $f = $t($_GET['q']); $f('x');`, true},
+		{"stored text function on a copy", `$t = 'trim'; $a = $_GET['q']; $f = $t($a); $f('x');`, true},
+		{"stored lookup function", `$t = 'findPage'; $f = $t($_GET['page']); $f('x');`, false},
+		{"stored closure returns name", `$t = function ($v) { return $v; }; $f = $t($_GET['q']); $f('x');`, true},
+		{"stored closure picks name", `$t = function ($v) { return $v ? 'trim' : 'strlen'; }; $f = $t($_GET['page']); $f('x');`, false},
+		{"caller named by text", `'call_user_func'($_GET['q']);`, true},
+		{"caller in a variable", `$c = 'call_user_func'; $c($_GET['q']);`, true},
+		{"other function named by text", `'findPage'($_GET['page']);`, false},
+		{"assertion on a called test", `$is = 'is_numeric'; assert(is_numeric($_GET['q'])); assert($is($_GET['q']));`, false},
+		{"piped through variable", `$t = trim(...); $f = $_GET['q'] |> $t; $f('x');`, true},
+		{"piped through variable in callback", `$t = trim(...); array_map($_GET['q'] |> $t, ['x']);`, true},
+		{"piped through unknown variable", `$f = $_GET['page'] |> $t; $f('x');`, false},
+		{"piped through closure", `$f = $_GET['q'] |> (fn($v) => $v); $f('x');`, true},
+		{"piped through full closure", `$f = $_GET['q'] |> (function ($v) { return $v; }); $f('x');`, true},
+		{"piped through closure in callback", `array_map($_GET['q'] |> (fn($v) => $v), ['x']);`, true},
+		{"piped through closure that picks", `$f = $_GET['page'] |> (fn($v) => $v === 'a' ? 'trim' : 'strlen'); $f('x');`, false},
+		{"piped through own function", own + `$f = $_GET['q'] |> same(...); $f('x');`, true},
+		{"piped through own function by name", own + `$f = $_GET['q'] |> 'same'; $f('x');`, true},
+		{"piped through own function in callback", own + `array_map($_GET['q'] |> same(...), ['x']);`, true},
+		{"piped through own static method", own + `$f = $_GET['q'] |> P::t(...); $f('x');`, true},
+		{"piped through own method", own + `$f = $_GET['q'] |> [new P, 'm']; $f('x');`, true},
+		{"piped through own function in variable", own + `$t = same(...); $f = $_GET['q'] |> $t; $f('x');`, true},
+		{"piped through own lookup", pick + `$f = $_GET['page'] |> resolve(...); $f();`, false},
+		{"piped through own lookup method", `class P { function m($v) { return $this->map[$v]; } } $f = $_GET['page'] |> [new P, 'm']; $f();`, false},
+		{"piped into named caller", `$_GET['q'] |> 'call_user_func';`, true},
+		{"piped into caller in variable", `$c = 'call_user_func'; $_GET['q'] |> $c;`, true},
 		{"fixed choices", `call_user_func($_GET['upper'] ? 'strtoupper' : 'strtolower', 'x');`, false},
 		{"grouped choices", `call_user_func(($_GET['upper'] ? 'strtoupper' : 'strtolower'), 'x');`, false},
 		{"grouped default", `call_user_func(($fixed ? 'trim' : $_GET['format']), 'x');`, true},
@@ -114,6 +258,7 @@ echo (int) ($o->$name[0] === 'x'), " ", (int) is_string("2" . 3 - 1), " ",
 		{"literal prefix", `$format = 'bexec'; $format($_GET['value']);`, false},
 		{"literal suffix", `call_user_func("execB", $_GET['value']);`, false},
 		{"method named like a decoder", `$codec->base64_decode($value); eval($template);`, false},
+		{"method returns by reference", `class Query { function &exec() { return $this->result; } } $page = $_GET['page'];`, false},
 		{"unpacker outside eval", `$ok = eval($template) && strrev($name);`, false},
 		{"request in assertion string", `$x = $_GET['value']; assert('is_string($x)');`, true},
 		{"boolean assertion", `assert(trim($_GET['value']) !== '');`, false},

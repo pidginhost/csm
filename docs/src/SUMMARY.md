@@ -54,6 +54,7 @@
 - [PAM Hook](operator-pam-install.md)
 - [Pre-start Hooks](operator-systemd-dropins.md)
 - [Vulnerability Advisories](supply-chain-advisories.md)
+- [CSM Security Advisories](security-advisories.md)
 - [Upstream Threat-Intel Contract](upstream-threat-intel-contract.md)
 - [Verdict Callback Contract](verdict-callback-contract.md)
 - [Fleet Correlation Contract](fleet-correlation-contract.md)
