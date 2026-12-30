@@ -87,7 +87,7 @@ func TestSpoolerChecksProtectionBeforeSending(t *testing.T) {
 	sp := NewSpooler(spool, NewSender(srv.Client(), nil), []Target{{Name: "a", URL: srv.URL, Transport: TransportHMAC, NodeID: "n", KeyID: "k", HMACSecret: []byte("example-secret")}}, time.Minute)
 	sp.logf = func(string, ...any) {}
 	readable, listed := false, false
-	sp.Protected = func(r Report) (bool, bool) { return listed && r.IP == "203.0.113.1", readable }
+	sp.CheckProtection = func(r Report) Protection { return ListProtection(listed && r.IP == "203.0.113.1", readable) }
 	for _, ip := range []string{"203.0.113.1", "203.0.113.2"} {
 		if err := sp.Enqueue(Report{IP: ip, Class: ClassBruteforce, Count: 1}); err != nil {
 			t.Fatal(err)

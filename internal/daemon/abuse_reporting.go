@@ -59,6 +59,16 @@ func (d *Daemon) startAbuseReporting() func() {
 		log.Printf("abuse-reporting: enabled but no valid classes configured; reporting stays off")
 		return nil
 	}
+	// A failed read stops intake but does not withdraw the operator's
+	// permission to send saved reports after a successful restart.
+	webConfigured := enabled[reporting.ClassWebAttack]
+	if webConfigured && !d.knownCustomers.loaded {
+		log.Printf("abuse-reporting: customer history unavailable at startup. Web attack reports are paused until restart")
+		delete(enabled, reporting.ClassWebAttack)
+		if len(enabled) == 0 {
+			return nil
+		}
+	}
 	if enabled[reporting.ClassPHPRelay] {
 		log.Printf("abuse-reporting: class php_relay is not reported at present: its address comes from a mail header a local account can forge")
 	}
@@ -101,16 +111,19 @@ func (d *Daemon) startAbuseReporting() func() {
 	d.abuseReportStop = stopCh
 	d.abuseReportDone = doneCh
 	// The lists can change while a report waits for its collector.
-	spooler.Protected = func(r reporting.Report) (protected, known bool) {
+	spooler.CheckProtection = func(r reporting.Report) reporting.Protection {
 		if firebreak(r.IP) {
-			return true, true
+			return reporting.ProtectionListed
 		}
-		// Without a current list of shared mail services the report is dropped,
-		// not held: that can last, and would hold up every report behind it.
+		// A stale shared sender list can last indefinitely. Discard these
+		// reports so they cannot fill the queue.
 		if r.Class == reporting.ClassSpam && (spam == nil || spam.covers(net.ParseIP(r.IP))) {
-			return true, true
+			return reporting.ProtectionListed
 		}
-		return d.reportProtection(r.IP)
+		if r.Class == reporting.ClassWebAttack && !webConfigured {
+			return reporting.ProtectionListed
+		}
+		return d.queuedReportProtection(r)
 	}
 	var withheld sync.Once
 	var reads checks.WebPeerReads
@@ -123,7 +136,7 @@ func (d *Daemon) startAbuseReporting() func() {
 			}
 			return nil
 		}
-		if d.neverReported(q.report.IP) {
+		if d.neverReported(q.report) {
 			return nil
 		}
 		return spooler.Enqueue(q.report)
@@ -157,22 +170,66 @@ func abuseReportFor(gate reporting.Gate, f alert.Finding) (reporting.Report, boo
 	if checks.UnverifiedAddress(f.Check, f.Observation.Producer) {
 		return reporting.Report{}, false
 	}
-	return gate.Consider(f)
+	r, ok := gate.Consider(f)
+	if !ok || r.Class != reporting.ClassWebAttack {
+		return r, ok
+	}
+	// A partial log line can resemble a denial even without address
+	// rewriting. Only a complete record gets a ModSecurity producer.
+	if f.Observation.Producer == "" || checks.CustomerStanding(r.IP) {
+		return reporting.Report{}, false
+	}
+	return r, true
 }
 
-// neverReported reports whether a new report must not name ip. A list that
+// customerWebAttack reports whether r names a known customer for a web attack.
+// Site owners trip the web firewall on their own sites, and other servers must
+// not act on that.
+func customerWebAttack(r reporting.Report) bool {
+	return r.Class == reporting.ClassWebAttack && checks.CustomerStanding(r.IP)
+}
+
+// neverReported reports whether a new report must be withheld. A list that
 // cannot be read refuses it: a wrong report harms other servers, a missed one
 // does not.
-func (d *Daemon) neverReported(ip string) bool {
-	protected, known := d.reportProtection(ip)
+func (d *Daemon) neverReported(r reporting.Report) bool {
+	if customerWebAttack(r) {
+		return true
+	}
+	protected, known := d.reportProtection(r)
 	return protected || !known
 }
 
-// reportProtection reports whether ip is an address of this host or on a list
-// that keeps it from being treated as an attacker. The lists are read live,
-// and known is false when one cannot be. The firewall lookups can wait for a
-// rule change to finish, so this must stay off the alert path.
-func (d *Daemon) reportProtection(ip string) (protected, known bool) {
+// Logins made during downtime can give an address standing. Keep accepting
+// reports for the spool while replay catches up, but wait to send them.
+func (d *Daemon) queuedReportProtection(r reporting.Report) reporting.Protection {
+	if customerWebAttack(r) {
+		return reporting.ProtectionListed
+	}
+	if r.Class == reporting.ClassWebAttack && !d.knownCustomers.loaded {
+		return reporting.ProtectionPending
+	}
+	if r.Class == reporting.ClassWebAttack && d.logReplay != nil {
+		select {
+		case <-d.logReplay.live:
+		default:
+			return reporting.ProtectionPending
+		}
+		// Stopping mid-replay also releases the live readers.
+		select {
+		case <-d.stopCh:
+			return reporting.ProtectionPending
+		default:
+		}
+	}
+	return reporting.ListProtection(d.reportProtection(r))
+}
+
+// reportProtection checks whether the address is local or on a protected
+// list. The lists are read live, and known is false when one cannot be.
+// Firewall lookups can wait for a rule change, so this stays off the alert path.
+func (d *Daemon) reportProtection(r reporting.Report) (protected, known bool) {
+	ip := r.IP
 	addr := net.ParseIP(ip)
 	if local, readable := netutil.IsHostLocal(addr); local || !readable {
 		return local, readable
@@ -207,7 +264,12 @@ func (d *Daemon) reportProtection(ip string) (protected, known bool) {
 		return false, false
 	}
 	listed, readable := db.WhitelistStatus(ip)
-	return listed || checks.IsTrustedProxy(ip, d.currentCfg()), readable && d.blockEngine.Load() == engine
+	listed = listed || checks.IsTrustedProxy(ip, d.currentCfg())
+	// A login can arrive while the worker waits for the firewall or whitelist.
+	if customerWebAttack(r) {
+		return true, true
+	}
+	return listed, readable && d.blockEngine.Load() == engine
 }
 
 type abuseReportQueues struct {
@@ -257,6 +319,7 @@ func classSet(names []string) map[reporting.Class]bool {
 		reporting.ClassCredentialStuffing: true,
 		reporting.ClassBadASNEgress:       true,
 		reporting.ClassSpam:               true,
+		reporting.ClassWebAttack:          true,
 	}
 	out := make(map[reporting.Class]bool)
 	for _, n := range names {

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -21,9 +22,11 @@ import (
 	"github.com/pidginhost/csm/internal/challenge"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/netutil"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/reporting"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // webPeerCases are the peers that can stand behind a logged web address on a
@@ -61,13 +64,31 @@ func rewrittenWebFinding(t *testing.T, peer string) alert.Finding {
 func TestAbuseReportNeedsAVerifiedWebAddress(t *testing.T) {
 	for _, tc := range webPeerCases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := reportedBy(t, nil, rewrittenWebFinding(t, tc.peer), gateFinding("pam_bruteforce", checks.ProducerPAMSocket, gateControl))
-			want := 1
-			if tc.want {
-				want = 2
-			}
-			if len(got) != want || got[len(got)-1].IP != gateControl {
-				t.Fatalf("reported %+v, want the web address: %v", got, tc.want)
+			request := rewrittenWebFinding(t, tc.peer)
+			for _, source := range []struct {
+				check    string
+				producer admission.ProducerID
+				severity alert.Severity
+				class    reporting.Class
+			}{
+				{"wp_login_bruteforce", checks.ProducerAccessLog, alert.Critical, reporting.ClassBruteforce},
+				{"modsec_block_escalation", checks.ProducerModSecLog, alert.Critical, reporting.ClassWebAttack},
+				{"modsec_csm_block_escalation", checks.ProducerModSecLog, alert.Critical, reporting.ClassWebAttack},
+				{"waf_attack_blocked", checks.ProducerModSecAuditScan, alert.High, reporting.ClassWebAttack},
+			} {
+				t.Run(source.check, func(t *testing.T) {
+					f := request
+					f.Check, f.Severity, f.Observation.Producer = source.check, source.severity, string(source.producer)
+					got := reportedBy(t, nil, f, gateFinding("pam_bruteforce", checks.ProducerPAMSocket, gateControl))
+					want := 1
+					if tc.want {
+						want = 2
+					}
+					if len(got) != want || got[len(got)-1].IP != gateControl ||
+						tc.want && (got[0].IP != gateIP || got[0].Class != source.class) {
+						t.Fatalf("reported %+v, want the web address: %v", got, tc.want)
+					}
+				})
 			}
 		})
 	}
@@ -114,24 +135,59 @@ func TestCentralCountsAnUnverifiedWebAddressOnce(t *testing.T) {
 	}
 }
 
-// The control follows both spam reports, so its arrival proves that the
+const (
+	queuedSpam     = "192.0.2.80"
+	reportCustomer = "203.0.113.81"
+	queuedWeb      = "203.0.113.82"
+	newCustomer    = "203.0.113.83"
+	freshWeb       = "203.0.113.84"
+)
+
+// The control follows all conditional reports, so its arrival proves that the
 // collector's queue advanced past every discarded report.
 func TestQueuedAbuseReportChecksTheListsBeforeSending(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		change   func(*testing.T, *config.Config)
-		sendSpam bool
+		name    string
+		change  func(*testing.T, *config.Config)
+		want    []string
+		keptWeb []string
 	}{
-		{"current list", func(*testing.T, *config.Config) {}, true},
+		{"current list", func(*testing.T, *config.Config) {}, []string{queuedWeb, queuedSpam, gateControl, freshWeb, reportCustomer}, nil},
 		{"shared mail services out of date", func(t *testing.T, cfg *config.Config) {
 			writeSharedSenders(t, cfg.StatePath, time.Now().Add(-30*24*time.Hour))
-		}, false},
+		}, []string{queuedWeb, gateControl, freshWeb, reportCustomer}, nil},
 		{"spam class turned off", func(_ *testing.T, cfg *config.Config) {
-			cfg.Reputation.Report.Classes = []string{"bruteforce"}
-		}, false},
+			cfg.Reputation.Report.Classes = []string{"bruteforce", "web_attack"}
+		}, []string{queuedWeb, gateControl, freshWeb, reportCustomer}, nil},
+		{"web attack class turned off", func(_ *testing.T, cfg *config.Config) {
+			cfg.Reputation.Report.Classes = []string{"bruteforce", "spam"}
+		}, []string{queuedSpam, gateControl, reportCustomer}, nil},
+		{"customer history unreadable", func(t *testing.T, cfg *config.Config) {
+			cfg.Reputation.Report.Classes = []string{"bruteforce", "web_attack"}
+			if err := store.Global().Close(); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{gateControl, reportCustomer}, []string{reportCustomer, newCustomer, queuedWeb}},
 	} {
-		t.Run(tc.name, func(t *testing.T) { checkQueuedReports(t, tc.change, tc.sendSpam) })
+		t.Run(tc.name, func(t *testing.T) {
+			path := checkQueuedReports(t, tc.change, nil, tc.want)
+			var kept []string
+			for _, r := range readQueuedReports(t, path) {
+				if r.Class == reporting.ClassWebAttack {
+					kept = append(kept, r.IP)
+				}
+			}
+			if !slices.Equal(kept, tc.keptWeb) {
+				t.Errorf("kept web reports for %v, want %v", kept, tc.keptWeb)
+			}
+		})
 	}
+}
+
+// Pending logins should only hold the web attack reports. The last brute
+// force report releases replay after a login clears one of those addresses.
+func TestQueuedAbuseReportDeliversOtherClassesDuringReplay(t *testing.T) {
+	checkQueuedReports(t, func(*testing.T, *config.Config) {}, newLogReplay(), []string{queuedSpam, gateControl, reportCustomer, freshWeb})
 }
 
 func TestSpamSourceStartupReportsStaleQueuePolicy(t *testing.T) {
@@ -148,9 +204,8 @@ func TestSpamSourceStartupReportsStaleQueuePolicy(t *testing.T) {
 	}
 }
 
-func checkQueuedReports(t *testing.T, change func(*testing.T, *config.Config), sendSpam bool) {
+func checkQueuedReports(t *testing.T, change func(*testing.T, *config.Config), replay *logReplay, want []string) string {
 	t.Helper()
-	const sender = "192.0.2.80"
 	useSpamStore(t)
 	cfg := spamSourceConfig(t)
 	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
@@ -165,7 +220,10 @@ func checkQueuedReports(t *testing.T, change func(*testing.T, *config.Config), s
 	for _, r := range []reporting.Report{
 		{IP: gateIP, Class: reporting.ClassBruteforce, Count: 1},
 		{IP: "203.0.113.80", Class: reporting.ClassSpam, Count: 1},
-		{IP: sender, Class: reporting.ClassSpam, Count: 1},
+		{IP: reportCustomer, Class: reporting.ClassWebAttack, Count: 1},
+		{IP: newCustomer, Class: reporting.ClassWebAttack, Count: 1},
+		{IP: queuedWeb, Class: reporting.ClassWebAttack, Count: 1},
+		{IP: queuedSpam, Class: reporting.ClassSpam, Count: 1},
 		{IP: gateControl, Class: reporting.ClassBruteforce, Count: 1},
 	} {
 		body, marshalErr := json.Marshal(r)
@@ -191,31 +249,50 @@ func checkQueuedReports(t *testing.T, change func(*testing.T, *config.Config), s
 	prevEvery, prevHook := abuseReportDrainEvery, alert.ReportHook
 	abuseReportDrainEvery = 10 * time.Millisecond
 	t.Cleanup(func() { abuseReportDrainEvery = prevEvery; alert.SetReportHook(prevHook) })
-	cfg.Reputation.Report.Classes = []string{"bruteforce", "spam"}
+	// One login was saved after the report was queued. Another comes in
+	// while the firewall is looking up the address just before delivery.
+	previous := New(cfg, nil, nil, "")
+	previous.knownCustomers.NoteTrusted(reportCustomer, knownCustomerCpanel, "owner", time.Now(), serviceLog)
+	previous.knownCustomers.NoteTrusted(gateControl, knownCustomerCpanel, "owner", time.Now(), serviceLog)
+	previous.persistKnownCustomers()
+	cfg.Reputation.Report.Classes = []string{"bruteforce", "spam", "web_attack"}
 	change(t, cfg)
 	cfg.Reputation.Report.Targets[0].URL = srv.URL
 	d := New(cfg, nil, nil, "")
 	d.spamSourceDNS = &spamDNS{}
+	d.logReplay = replay
+	d.loadKnownCustomers()
+	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+	e := useFirewallEngine(t, d, firewall.FirewallConfig{Enabled: true})
+	e.SetSoftAllowChecker(func(ip string) bool {
+		if ip == newCustomer {
+			d.knownCustomers.NoteTrusted(ip, knownCustomerCpanel, "other", time.Now(), serviceLog)
+		}
+		return false
+	})
 	loop := d.startAbuseReporting()
 	if loop == nil {
 		t.Fatal("reporting did not start")
 	}
+	alert.ReportHook(gateFinding("waf_attack_blocked", checks.ProducerModSecAuditScan, freshWeb))
+	alert.ReportHook(gateFinding("pam_bruteforce", checks.ProducerPAMSocket, reportCustomer))
 	go loop()
 	defer d.stopAbuseReporting()
-	want := []string{gateControl}
-	if sendSpam {
-		want = []string{sender, gateControl}
-	}
 	for _, expected := range want {
 		select {
 		case ip := <-sent:
 			if ip != expected {
 				t.Fatalf("sent %s, want %s", ip, expected)
 			}
+			if replay != nil && ip == reportCustomer {
+				d.knownCustomers.NoteTrusted(queuedWeb, knownCustomerCpanel, "owner", time.Now(), serviceLog)
+				close(replay.live)
+			}
 		case <-time.After(10 * time.Second):
 			t.Fatalf("report for %s was not sent", expected)
 		}
 	}
+	return cfg.Reputation.Report.SpoolPath
 }
 
 // The lists refuse a new report when unreadable, and say so, which is what
@@ -225,15 +302,58 @@ func TestReportProtectionTellsProtectedFromUnknown(t *testing.T) {
 	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
 	d := New(cfg, nil, nil, "")
 	checks.GetThreatDB().AddWhitelist(gateIP)
-	if protected, known := d.reportProtection(gateIP); !protected || !known {
+	control := reporting.Report{IP: gateControl}
+	if protected, known := d.reportProtection(reporting.Report{IP: gateIP}); !protected || !known {
 		t.Errorf("whitelisted: protected=%v known=%v", protected, known)
 	}
-	if protected, known := d.reportProtection(gateControl); protected || !known {
+	if protected, known := d.reportProtection(control); protected || !known {
 		t.Errorf("unlisted: protected=%v known=%v", protected, known)
 	}
 	writeFirewallStateBytes(t, d, []byte("{"))
-	if protected, known := d.reportProtection(gateControl); protected || known {
+	if protected, known := d.reportProtection(control); protected || known {
 		t.Errorf("unreadable: protected=%v known=%v", protected, known)
+	}
+}
+
+// A login made during downtime can still be waiting in a log when the
+// collector becomes reachable. Keep reports on disk until replay catches up.
+func TestQueuedAbuseReportWaitsForStartupLogins(t *testing.T) {
+	cfg := &config.Config{StatePath: t.TempDir()}
+	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
+	_, restore := openTestBoltStore(t, cfg.StatePath)
+	t.Cleanup(restore)
+	d := New(cfg, nil, nil, "")
+	t.Cleanup(func() { checks.SetCustomerStanding(nil) })
+	d.loadKnownCustomers()
+	d.logReplay = newLogReplay()
+	web := reporting.Report{IP: gateIP, Class: reporting.ClassWebAttack}
+	if d.neverReported(web) {
+		t.Error("discarded a new report instead of keeping it for delivery after replay")
+	}
+	if got := d.queuedReportProtection(web); got != reporting.ProtectionPending {
+		t.Errorf("before replay: got %v, want the queued report held", got)
+	}
+	if got := d.queuedReportProtection(reporting.Report{IP: gateIP, Class: reporting.ClassBruteforce}); got != reporting.ProtectionClear {
+		t.Errorf("before replay: got %v, want brute force deliverable", got)
+	}
+	d.knownCustomers.NoteTrusted(gateIP, knownCustomerCpanel, "owner", time.Now().Add(-time.Minute), serviceLog)
+	if got := d.queuedReportProtection(web); got != reporting.ProtectionListed {
+		t.Errorf("during replay: got %v, want the known customer dropped immediately", got)
+	}
+	close(d.logReplay.live)
+	if got := d.queuedReportProtection(web); got != reporting.ProtectionListed {
+		t.Errorf("after replay: got %v, want the customer's report dropped", got)
+	}
+	web.IP = gateControl
+	if got := d.queuedReportProtection(web); got != reporting.ProtectionClear {
+		t.Errorf("after replay: got %v, want other web reports deliverable", got)
+	}
+	// A stop during replay releases the live readers too.
+	d.logReplay = newLogReplay()
+	close(d.stopCh)
+	close(d.logReplay.live)
+	if got := d.queuedReportProtection(web); got != reporting.ProtectionPending || d.neverReported(web) {
+		t.Errorf("interrupted replay: got %v, want the report kept on disk", got)
 	}
 }
 

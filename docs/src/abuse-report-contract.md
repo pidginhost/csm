@@ -15,6 +15,7 @@ CSM reports a finding only when all of these hold:
 - The address comes from a source local accounts cannot write. See [Sources CSM does not report from](#sources-csm-does-not-report-from).
 - That address passes CSM's protection checks. See [Addresses CSM does not report](#addresses-csm-does-not-report).
 - For `spam`, the address does not belong to a shared mail service.
+- For `web_attack`, the address comes from a complete, dated ModSecurity record and has no [customer standing](auto-response.md#customer-standing).
 
 ### Sources CSM does not report from
 
@@ -63,6 +64,10 @@ CSM reads the allow list, whitelists and trusted proxies when it queues each rep
 
 CSM queues no new reports if it cannot read the firewall allow list, could not load the threat whitelist at startup or has never read the host's addresses. A missing list on a new host counts as empty. Reports already queued stay queued until the lists can be read.
 
+CSM checks customer standing when it receives a web attack finding, before it queues the report and before each delivery attempt. It discards reports for addresses that have gained standing. After a restart, only web attack reports wait for CSM to read logins recorded during downtime.
+
+If customer history is unreadable at startup, CSM queues no new web attack reports and keeps pending ones until a restart reads the history. If the class is off, CSM discards its reports as it processes the queue. Other classes can continue.
+
 Before sending a queued spam report, CSM checks the shared mail service list again. It discards that report if the list is unavailable or out of date, the sender is listed or spam reporting is off. Other reports can continue.
 
 If the saved threat whitelist is damaged, CSM still uses readable addresses locally. A misplaced copy cannot change the expiry of a valid entry. Reporting resumes after a restart loads the full list.
@@ -98,7 +103,7 @@ These rules apply to every request:
 | Field | Value |
 |---|---|
 | `ip` | The source address in canonical text form. IPv6 is compressed and lowercase. An IPv4-mapped IPv6 address is sent as dotted IPv4. |
-| `class` | `bruteforce`, `php_relay`, `credential_stuffing`, `bad_asn_egress` or `spam`. CSM sends no `php_relay` reports at present; earlier releases did. |
+| `class` | `bruteforce`, `php_relay`, `credential_stuffing`, `bad_asn_egress`, `spam` or `web_attack`. CSM sends no `php_relay` reports at present; earlier releases did. |
 | `count` | Observations in this report. Version 1 always sends 1. |
 | `first_seen`, `last_seen` | RFC 3339 UTC time of the finding, or of its newest log line when that is older. It may carry fractional seconds. Version 1 sends the same value in both. |
 

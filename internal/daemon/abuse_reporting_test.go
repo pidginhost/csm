@@ -38,6 +38,13 @@ func TestClassSetKnowsSpam(t *testing.T) {
 	}
 }
 
+func TestClassSetKnowsWebAttack(t *testing.T) {
+	got := classSet([]string{"web_attack"})
+	if len(got) != 1 || !got[reporting.ClassWebAttack] {
+		t.Fatalf("classes = %v, want exactly map[web_attack:true]", got)
+	}
+}
+
 func TestAbuseReportQueueSizeTracksDefaultSpoolCapacity(t *testing.T) {
 	if got := abuseReportQueueSize(abuseReportSpoolDefault); got != abuseReportSpoolDefault {
 		t.Fatalf("queue size = %d, want %d", got, abuseReportSpoolDefault)

@@ -171,13 +171,17 @@ func TestReputationReportingSchemaFieldsResolveToConfig(t *testing.T) {
 	if !ok {
 		t.Fatal("reputation settings section missing")
 	}
+	classes := lookupSchemaField(section, "report.classes")
+	if classes == nil || !strings.Contains(classes.Help, "web_attack") {
+		t.Error("reported classes help does not list web_attack")
+	}
 	tests := []struct {
 		path string
 		typ  string
 		raw  json.RawMessage
 	}{
 		{"report.enabled", "bool", json.RawMessage(`true`)},
-		{"report.classes", "[]string", json.RawMessage(`["bruteforce","php_relay"]`)},
+		{"report.classes", "[]string", json.RawMessage(`["bruteforce","php_relay","web_attack"]`)},
 		{"report.spool_max", "int", json.RawMessage(`500`)},
 		{"central.enabled", "bool", json.RawMessage(`true`)},
 		{"central.set_url", "string", json.RawMessage(`"https://abuse.example/set"`)},
@@ -200,6 +204,9 @@ func TestReputationReportingSchemaFieldsResolveToConfig(t *testing.T) {
 		fullPath := strings.Split(section.YAMLPath+"."+tt.path, ".")
 		if err := applyToClone(&cfg, fullPath, tt.raw); err != nil {
 			t.Fatalf("reputation schema field %q does not resolve to config: %v", tt.path, err)
+		}
+		if tt.path == "report.classes" && !slices.Equal(cfg.Reputation.Report.Classes, []string{"bruteforce", "php_relay", "web_attack"}) {
+			t.Errorf("reported classes = %v, want all selected classes", cfg.Reputation.Report.Classes)
 		}
 	}
 }

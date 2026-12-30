@@ -658,7 +658,7 @@ reputation:
     timeout_sec: 5                      # upstream request timeout
   report:
     enabled: false                      # opt-in abuse report delivery; restart required
-    classes: []                         # bruteforce | credential_stuffing | bad_asn_egress | spam; php_relay is accepted but not reported at present
+    classes: []                         # bruteforce | credential_stuffing | bad_asn_egress | spam | web_attack; php_relay is accepted but not reported at present
     spool_path: ""                      # default: <state_path>/abuse_reports.db
     spool_max: 10000                    # max queued reports, shared by all targets
     targets:

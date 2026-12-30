@@ -20,6 +20,7 @@ const (
 	ClassCredentialStuffing Class = "credential_stuffing"
 	ClassBadASNEgress       Class = "bad_asn_egress"
 	ClassSpam               Class = "spam"
+	ClassWebAttack          Class = "web_attack"
 )
 
 // reportRule is the class a check reports as and the least severe finding of
@@ -49,6 +50,10 @@ var reportRules = map[string]reportRule{
 	"credential_stuffing":      {ClassCredentialStuffing, alert.High},
 	"bad_asn_outbound":         {ClassBadASNEgress, alert.High},
 	"mail_spam_source":         {ClassSpam, alert.High},
+
+	"modsec_block_escalation":     {ClassWebAttack, alert.Critical},
+	"modsec_csm_block_escalation": {ClassWebAttack, alert.Critical},
+	"waf_attack_blocked":          {ClassWebAttack, alert.High},
 }
 
 // Classify returns the abuse class for a check name, if it is reportable.

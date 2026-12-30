@@ -200,18 +200,29 @@ Each class covers these checks. The columns show the lowest severity each check 
 | `php_relay` | None at present | |
 | `bad_asn_egress` | `bad_asn_outbound` | |
 | `spam` | `mail_spam_source` | |
+| `web_attack` | `waf_attack_blocked` | `modsec_block_escalation`, `modsec_csm_block_escalation` |
 
 The High forms of `mail_account_compromised` and `stalwart_ban` describe an address that may be a customer's, so they are not reported.
 
 CSM considers each new finding once per batch, including attacks found at startup or read late from logs. Reporting continues when a [suppression rule](auto-response.md#suppression-rules-and-blocking) mutes the alert or the check never sends one. To keep an address out of reports, [allow or whitelist it](abuse-report-contract.md#addresses-csm-does-not-report).
 
-Other checks that block addresses are not reported: web floods, scanners and WAF blocks, API login failures, SMTP probes, and mail sent with a stolen login.
+Other checks that block addresses are not reported: web floods, scanners, API login failures, SMTP probes, and mail sent with a stolen login.
 
 CSM accepts `php_relay` in the list but reports nothing for it: the address in a PHP relay finding comes from a mail header a local account can forge. The daemon log says so at startup.
 
 Findings read from a syslog file that local accounts can write are not reported either. To report mail brute force on such a host, read the mail log [from the journal](detection-realtime.md#mail-log-source).
 
 On a server whose web server may replace client addresses, web findings are reported only for [addresses CSM verified](abuse-report-contract.md#web-addresses). The [Abuse Report Contract](abuse-report-contract.md#what-csm-reports) lists every rule.
+
+### The web attack class
+
+Add `web_attack` to `reputation.report.classes` only if every collector accepts it. CSM reports ModSecurity escalations and repeated denials found in the audit log. A single denial can trigger an escalation. CSM needs a complete, dated record to report the address.
+
+Site owners can trip the firewall on their own sites. CSM excludes addresses with [customer standing](auto-response.md#customer-standing) from web attack reports, including queued reports. Other report classes and local firewall responses are unchanged.
+
+If CSM cannot read customer history at startup, it skips new web attack reports and keeps pending ones on disk. Restart CSM once the state database is readable. Removing the class and restarting also stops delivery of pending web attack reports.
+
+The list CSM downloads at present names no web attacks. An address also reported for another class can still be on it, and its web attack reports count toward its score.
 
 ### The spam class
 
