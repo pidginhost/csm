@@ -744,7 +744,7 @@ When the evidence adds up, CSM suspends the mailbox and raises one Critical `ema
 | An external redirect | `email_filter_exfil` |
 | Outbound reputation deferrals | `email_outbound_reputation` |
 
-CSM compares the logged times of mailbox activity in new countries, including across UTC midnight. A direct SMTP submission close to activity in another new country can carry extra weight. A redirect created soon after a foreign login also carries more weight.
+CSM compares the logged times of mailbox activity in new countries, including across UTC midnight. A direct SMTP submission close to activity in another new country can carry extra weight. Logins from new countries are reported but do not suspend a mailbox on their own. A redirect created soon after a foreign login also carries more weight.
 
 How signs count:
 
@@ -787,7 +787,7 @@ CSM reports each new country in the ledger once as an `email_suspicious_geo` fin
 - A mailbox needs a few logins of history first.
 - A country in `suppressions.trusted_countries` is never new.
 - Webmail, IMAP and POP3 logins share the same history and use the login time in the log.
-- Logins and sends through satellite, in-flight and Outlook gateways count as mailbox activity. CSM uses the GeoIP ASN or ISP database to identify satellite and in-flight networks.
+- Logins and sends through satellite, in-flight and Outlook gateways count as mailbox activity. CSM uses the GeoIP ASN or ISP database to identify satellite and in-flight networks. Without one their country counts like any other.
 - A session opened by the panel or a reseller is not treated as the mailbox owner's location.
 - A login read from a mail log file is checked against that history but never added to it or counted as evidence. Its alerts keep a separate daily limit.
 

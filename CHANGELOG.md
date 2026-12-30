@@ -19,7 +19,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
-- Mailbox checks now distinguish ordinary travel, satellite and in-flight connections, and Outlook sync from suspicious activity.
+- Travelling, satellite or in-flight internet and Outlook's cloud sync no longer suspend a mailbox only because it was used from two new countries.
 - Mailbox alerts now follow the times in the mail logs and keep new incidents separate from released ones.
 
 ## [4.26.0] - 2026-12-30
