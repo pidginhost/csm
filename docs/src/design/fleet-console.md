@@ -9,59 +9,65 @@ The console will be an optional, self-hosted, read-only service. It will work wi
 - The console will share this repository and CSM's version number. It will ship in its own package. Installing the host package must never install the console.
 - The operator will run the console, back it up and manage its users.
 - The console may reuse signing code from the central abuse database. The two services must keep their data separate.
-- The console will run as one process with a SQLite database. It will need no database server. Running more than one instance would need PostgreSQL and a new decision.
+- The console will run as one process with SQLite. No database server is needed. Revisit PostgreSQL if multiple instances become necessary.
 
 ## Planned reports
 
-Hosts will send signed reports over outbound connections. The console will need no inbound host port or access to a host database. Hosts may also send these reports to phpanel. Its [existing webhook](../fleet-correlation-contract.md) will remain a separate channel for full findings.
+Hosts will send signed reports outbound to the console, phpanel or both. Neither needs an inbound host port or host database access. The [phpanel webhook](../fleet-correlation-contract.md) carries full findings separately.
 
 | Report | Content |
 | --- | --- |
-| Health | Version, capabilities, health status, finding counts and report time. |
-| Finding summary | Check name, severity, first and last observation times, count, status, source IP, hosting account and domain. |
+| Health | Version, capabilities, health status, finding counts, cumulative queue losses and report time. |
+| Finding summary | Check name, severity, first and last observation times, cumulative count, status, source IP, hosting account and domain. |
 
-Report a source IP only when known. Never substitute an outbound destination. Exclude file contents and paths, messages, process details, mailbox names, quarantined files, credentials and unrestricted audit data.
+Each host keeps one summary per check, source IP, hosting account and domain. Repeats update it in place, even in the queue. The console uses this key per enrollment.
 
-A host will keep one summary per check, source IP, hosting account and domain, and update it while the finding repeats. The file path must never be part of that key or of the report. One check on temporary files could otherwise produce most of a host's summaries. A missing account or domain stays empty and must not be guessed.
+Hosts supply known source IPs, hosting accounts and domains. Leave unknown values empty. Never substitute an outbound destination for a source IP. Never include file paths in the key or report. Exclude file contents, messages, process details, mailbox names, quarantined files, credentials and unrestricted audit data.
 
-A quiet host can be healthy. The console must track last contact separately from the last finding.
+Accept older agents that support this protocol. Show missing fields as unavailable.
 
-- Hosts will report health every minute. The console will show a host as disconnected after five minutes without contact. After a console start it must wait five minutes before showing any host as disconnected.
-- The console will keep the latest health report of each host and a log of changes, not every report.
-- During outages, hosts will queue summaries for up to seven days and at most 150,000 summaries, about 30 MB. The console must show how many summaries were lost.
-- The console will accept older agents that support the reporting protocol and mark missing fields as unavailable.
+## Contact and outages
+
+- Hosts report health every minute, even during catch-up. Only receipt of a fresh, verified health report updates last contact. Track the last finding separately.
+- Mark hosts disconnected after five minutes without contact. On every console start, mark prior health as stale and restart the five-minute wait for all hosts.
+- Keep the latest health report per host. Log only changes in health, connectivity, version and capabilities.
+- Each host queues up to 150,000 summaries (about 30 MB). Entries expire seven days after first entering the queue. Drop the oldest on overflow. Count expired and dropped summaries across restarts. Show the loss count and mark gaps on reconnect.
 
 ## Identity and enrollment
 
-- An administrator will issue a one-time enrollment code. The host will generate its own key and register the public half with that code.
-- Enrollment and delivery must use authenticated, encrypted connections. The host must sign each report, including its schema version and nonce. The console must verify the enrolled key's signature. Replays must never inflate counts or refresh last contact.
-- Renaming a host must preserve its identity. Reusing its hostname must not grant access to earlier history.
+- The host generates a key and registers the public half with a one-time code from an administrator.
+- Authenticate and encrypt enrollment and delivery. Hosts sign each report, including its schema version and nonce. Verify the signature with the enrolled key.
+- Retries reuse the original nonce. Updates get a new nonce. Apply each report at most once per enrollment and nonce, even after key rotation or restore. Replays never refresh last contact. Older updates cannot overwrite newer ones.
+- Acknowledge only committed reports. Keep any newer queued update.
+- Renaming a host preserves its identity. Reusing its hostname never grants access to its history.
 
 ## Retention
 
-- The console will retain finding summaries for 30 days. Retries and restores must not restart that period. Removing a host must delete its data and revoke its enrollment.
-- Daily backups must cover users, permissions, enrollment and summaries. A restore may lose up to one day of summaries. The console must show the gap and honor deletions and revocations.
-- Removed hosts, revoked keys and removed users must also go into a removal log outside the database. A restore must apply that log before the console accepts reports or logins.
-- The console will store hourly severity totals for the overview. Counting the summaries on each page load is too slow.
+- Expire summaries 30 days after the last observation. Delays, retries and restores never extend retention.
+- Store hourly severity totals per host for the overview. Count each summary once by current severity and hour last observed. Adjust totals in the same transaction as inserts, updates, expiry and deletion.
+- Removing a host revokes its enrollment and deletes all its data, including health history and totals.
+- Back up users, permissions, enrollment, health history and summaries daily. A restore may lose up to one day of summaries. Show that gap.
+- Keep a removal log outside the database. Record removed hosts and users, revoked keys and withdrawn permissions by stable ID. Copy each change off-host before confirming it.
+- After a restore, verify and apply the current removal log and purge expired data. Block reports, logins and reads until all steps succeed.
 
 ## Size
 
-The initial target is 500 hosts. A test with 42.75 million synthetic summaries, 500 hosts over 30 days, compared both databases on one disk:
+The test modeled the initial target of 500 hosts over 30 days with 42.75 million synthetic summaries. Both databases ran in turn on the same disk. One health report and one summary batch per host per minute yield about 17 reports per second overall.
 
-| | SQLite | PostgreSQL |
+| Test | SQLite | PostgreSQL |
 | --- | --- | --- |
 | Disk | 5.6 GB | 11 GB |
-| Reports saved per second, about 17 needed | 714 to 900 | 2,600 to 3,200 |
-| All hosts catching up after seven days offline | about 10 minutes | about 1 minute |
+| Reports saved durably per second | 714 to 900 | 2,600 to 3,200 |
+| Batched catch-up after seven days offline, all hosts | about 10 minutes | about 1 minute |
 | Newest 100 summaries of a 20-host group | 0.13 s | 0.001 s |
 | Daily backup | 5 GB in 13 s | 1.4 GB compressed in 91 s |
 
-Some smaller SQLite runs saved only about 200 reports per second. The test did not update the hourly totals, so the pilot must measure that cost. A fleet made mostly of large shared hosting servers would need a new test.
+Some smaller SQLite runs saved only about 200 reports per second. The write test excluded hourly totals. The pilot must measure their cost. Retest for a fleet made mostly of large shared hosting servers.
 
 ## Access
 
 - Users will have local accounts with two-factor login. Administrators will manage users, host groups and enrollment.
-- Viewers must see only their assigned host groups in pages, searches, counts and exports. Apply that scope before aggregating incidents.
+- Limit pages, searches, counts and exports to the viewer's assigned host groups. Sum totals once per visible host. Apply the same scope before grouping incidents.
 - The console will have no customer logins or customer tenants.
 
 ## Read-only scope
@@ -72,8 +78,8 @@ The console must hold no host administrator credentials and offer no command cha
 
 1. Size the storage and walk through outages with synthetic data. Done.
 2. Build signed delivery of health and finding summaries.
-3. Pilot the read-only view with a quiet host, a disconnected host and mixed versions.
+3. Pilot the read-only view with quiet and disconnected hosts and mixed versions. Test restarts, queue overflow, duplicate and delayed reports, and restores.
 
 Delivery can ship before console correlation, which must wait for the evidence harness. Only one system per deployment may own fleet incidents, either the console or phpanel.
 
-When the console owns incidents, it will group matching source IPs across distinct enrolled hosts within the [correlation window](../fleet-correlation-contract.md#correlation-rule-phpanel-side). Use observation times so delayed delivery cannot create a false match. Summaries without a source IP will stay in the per-host view.
+When the console owns incidents, match source IPs across distinct enrolled hosts within the [correlation window](../fleet-correlation-contract.md#correlation-rule-phpanel-side). Use only recorded observation times. Never infer activity between the first and last observations. Summaries without a source IP stay in the per-host view.
