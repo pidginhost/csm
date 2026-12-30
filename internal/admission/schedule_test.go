@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -101,6 +103,108 @@ func TestScheduleSeverityQuantaAndAge(t *testing.T) {
 	want := []string{"critical-0", "critical-0a", "critical-1", "critical-2", "high-0", "high-1", "warning-0"}
 	if got := picked(picks); !reflect.DeepEqual(got, want) {
 		t.Fatalf("severity order = %v, want %v", got, want)
+	}
+}
+
+// A flood from one source holds only every second turn of its severity: the
+// others go to the source with the fewest waiting candidates, oldest first.
+func TestScheduleFloodLeavesTurnsToOtherSources(t *testing.T) {
+	for _, sev := range []Severity{SeverityCritical, SeverityHigh} {
+		t.Run(sev.String(), func(t *testing.T) {
+			var items []ScheduleItem
+			add := func(id, source string, age time.Duration) {
+				it := schedItem(id, "s", ClassC2, sev, age)
+				it.Source = source
+				items = append(items, it)
+			}
+			for i := range 20 {
+				add(fmt.Sprintf("flood-%02d", i), "incident/smtp", time.Hour-time.Duration(i)*time.Minute)
+			}
+			add("web-0", "scan/web", 2*time.Minute)
+			add("web-1", "scan/web", time.Minute)
+			add("rep-0", "scan/rep", 0)
+			var got []string
+			st := ScheduleState{}
+			// One pick a call, as when the budget pays for one at a time.
+			for range 8 {
+				var picks []Pick
+				picks, st = mustSchedule(t, items, st, ScheduleLimits{General: 1, Members: 1})
+				got = append(got, picked(picks)...)
+				items = slices.DeleteFunc(items, func(it ScheduleItem) bool { return it.ID == picks[0].ID })
+			}
+			want := []string{"flood-00", "rep-0", "flood-01", "web-0", "flood-02", "web-1", "flood-03", "flood-04"}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("turns = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// Uncharged work, such as a preview on a live ledger, is often the smallest
+// source. It must not use up the turns that keep a second source's backlog
+// from waiting behind a flood, and it is still served by age.
+func TestScheduleUnchargedWorkLeavesSizeTurnsToBlocks(t *testing.T) {
+	var items []ScheduleItem
+	add := func(id, source string, bytes uint32, age time.Duration) {
+		it := schedItem(id, "s", ClassC2, SeverityCritical, age)
+		it.Source, it.Bytes = source, bytes
+		if bytes == 0 {
+			it.CeilingCost = 0
+		}
+		items = append(items, it)
+	}
+	for i := range 60 {
+		add(fmt.Sprintf("flood-%02d", i), "incident/smtp", 4000, 2*time.Hour)
+	}
+	for i := range 20 {
+		add(fmt.Sprintf("batch-%02d", i), "scan/rep", 4000, time.Hour)
+	}
+	st, counts := ScheduleState{}, map[string]int{}
+	for step := range 40 {
+		add(fmt.Sprintf("preview-%02d", step), "scan/smtp", 0, -time.Duration(step)*time.Second)
+		var picks []Pick
+		// The history credit pays for one block a call.
+		picks, st = mustSchedule(t, items, st, ScheduleLimits{General: 100, GeneralBytes: 4000, RecoveryBytes: 1 << 30, Members: 8})
+		for _, p := range picks {
+			counts[strings.SplitN(string(p.ID), "-", 2)[0]]++
+			items = slices.DeleteFunc(items, func(it ScheduleItem) bool { return it.ID == p.ID })
+		}
+	}
+	if counts["flood"] != 20 || counts["batch"] != 20 {
+		t.Fatalf("40 blocks were split %v, want 20 each", counts)
+	}
+	// With the blocks gone, uncharged work drains on every turn.
+	items = slices.DeleteFunc(items, func(it ScheduleItem) bool { return it.CeilingCost != 0 })
+	if picks, _ := mustSchedule(t, items, st, ScheduleLimits{General: 100, RecoveryBytes: 1 << 30, Members: 64}); len(picks) != len(items) {
+		t.Fatalf("served %d of %d uncharged candidates", len(picks), len(items))
+	}
+}
+
+// New work from small sources cannot starve a large one: its oldest
+// candidate still gets the other turns.
+func TestScheduleSmallSourcesCannotStarveAFlood(t *testing.T) {
+	for _, sev := range []Severity{SeverityCritical, SeverityHigh, SeverityWarning} {
+		var items []ScheduleItem
+		for i := range 10 {
+			it := schedItem(fmt.Sprintf("flood-%02d", i), "s", ClassC2, sev, time.Hour)
+			it.Source = "flood"
+			items = append(items, it)
+		}
+		st, floods := ScheduleState{}, 0
+		for i := range 10 {
+			it := schedItem(fmt.Sprintf("small-%02d", i), "s", ClassC2, sev, -time.Duration(i)*time.Second)
+			it.Source = "small"
+			items = append(items, it)
+			var picks []Pick
+			picks, st = mustSchedule(t, items, st, ScheduleLimits{General: 1, Members: 1})
+			if strings.HasPrefix(string(picks[0].ID), "flood") {
+				floods++
+			}
+			items = slices.DeleteFunc(items, func(it ScheduleItem) bool { return it.ID == picks[0].ID })
+		}
+		if floods < 5 {
+			t.Fatalf("%s: the older source got %d of 10 turns", sev, floods)
+		}
 	}
 }
 

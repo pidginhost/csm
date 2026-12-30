@@ -39,6 +39,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - An address that guessed or cracked mail passwords no longer gains customer standing from a later mail, webmail or cPanel login.
 - Webmail sessions opened on someone else's behalf or without a valid login time no longer excuse addresses from reputation checks.
 - PHP Shield blocks more web shells that let a request choose which PHP function runs.
+- A burst of blocks from one kind of attack no longer holds up blocks for other attacks.
 
 ### Added
 
@@ -53,6 +54,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Customer addresses keep the ordinary block length across retries and restarts, and incidents show when the block ends.
 - Automatic subnet blocks for distributed crawls respect the ordinary block length when they cover a customer address.
 - Test reports now show fresh package times for race detection and coverage separately.
+- Brute force abuse reports now include webmail attacks, mail server bans and mailbox logins that follow password guessing.
+- Suppression rules no longer stop abuse reports. To keep an address out of reports, add it to the allow list.
 
 ### Fixed
 
@@ -68,6 +71,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP Shield no longer blocks some plugins that keep form data and a fixed callback name in one list.
 - PHP Shield uses less memory when checking deeply nested lists of form fields.
 - Requests blocked by PHP Shield get the 403 page on every PHP version, also when the server disables some PHP functions.
+- SSH and FTP brute force and credential stuffing now reach the abuse database, as the documentation says.
+- Updates about known attackers keep going out after a server reaches the abuse database's daily limit for new addresses.
+- Abuse reports about attacks found in older log lines now give the time of the attack.
+- Abuse reports now include attacks found while CSM starts.
 
 ## [4.25.0] - 2026-12-28
 

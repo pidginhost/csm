@@ -58,7 +58,17 @@ var (
 // Retry-After asked for, or zero when the header is missing or invalid.
 type ThrottledError struct {
 	RetryAfter time.Duration
+	// Address is true when the wait covers only the reported address, so
+	// reports of other addresses need not wait with it.
+	Address bool
 }
+
+// A collector sets RetryScopeHeader to RetryScopeAddress on a 429 that
+// refuses the reported address alone, such as a daily cap on new addresses.
+const (
+	RetryScopeHeader  = "X-CSM-Retry-Scope"
+	RetryScopeAddress = "address"
+)
 
 func (e *ThrottledError) Error() string {
 	return fmt.Sprintf("status %d", http.StatusTooManyRequests)
@@ -176,7 +186,10 @@ func (s *Sender) Send(ctx context.Context, t Target, body []byte) error {
 	case resp.StatusCode == http.StatusUnprocessableEntity:
 		return fmt.Errorf("%w (%w): status %d", ErrRejected, ErrReportRefused, resp.StatusCode)
 	case resp.StatusCode == http.StatusTooManyRequests:
-		return fmt.Errorf("%w: %w", ErrRejected, &ThrottledError{RetryAfter: RetryAfter(resp.Header, s.now())})
+		return fmt.Errorf("%w: %w", ErrRejected, &ThrottledError{
+			RetryAfter: RetryAfter(resp.Header, s.now()),
+			Address:    resp.Header.Get(RetryScopeHeader) == RetryScopeAddress,
+		})
 	default:
 		return fmt.Errorf("%w: status %d", ErrRejected, resp.StatusCode)
 	}

@@ -1,12 +1,12 @@
 # Durable action lifecycle
 
-This design calls for recording intent before each host mutation. The firewall section describes the first implementation and its recovery rules. A host mutation is any change CSM makes to the server, such as a firewall rule, a file or a process.
+This design calls for recording intent before each host mutation, such as changing a firewall rule, a file or a process. The firewall journal and recovery code exist, but the running engine still uses [JSON state](firewall-state-migration.md).
 
 ## What exists: the action log
 
 `internal/actionlog` writes one JSONL record per action to `/var/log/csm/actions.jsonl`, keyed by the operation IDs from `internal/privops`. `csm actions` reads it. See [action log](../action-log.md).
 
-A record carries:
+Depending on the operation, a record can carry these fields.
 
 - The actor.
 - The `finding_id`. The SIEM audit log emits it too, so the two streams join.
@@ -21,15 +21,15 @@ The wiring pattern is settled: record at the operation chokepoint, not at the en
 
 A JSONL outcome is evidence, not durable intent. It cannot alone distinguish a refused request from a mutation applied just before a crash. Some effects, including process termination, cannot be undone.
 
-## Decision
+## Planned lifecycle
 
-The design requires a shared lifecycle at the boundary of each operation that changes the host. Execution stays in the responsible domain. The lifecycle owns identity, admission, persistence, recovery and audit linkage. Admission is the check that decides whether an action may go ahead.
+Every operation that changes the host must follow the same rules for identity, admission, persistence, recovery and audit linkage. Execution stays in the responsible domain. After [privilege separation](privilege-separation.md), the helper alone will decide whether a firewall action may go ahead.
 
-The lifecycle reuses `mode: observe`, `auto_response.dry_run`, the existing action-specific switches and the file-response budget and breaker settings. There is no second policy switch and no parallel set of response limits.
+The lifecycle must reuse `mode: observe`, `auto_response.dry_run`, the existing action-specific switches and the file-response budget and breaker settings. It must not add another policy switch or set of response limits.
 
 ### The first slice: firewall block and unblock
 
-The first slice is firewall block and unblock. Before the mutation, the lifecycle persists:
+For firewall blocks and unblocks, persist the following before changing the host.
 
 - A stable action ID.
 - The operation.
@@ -56,7 +56,7 @@ A bbolt transaction cannot atomically commit a filesystem or kernel change. Host
 
 JSONL and `csm actions` remain the operator-facing audit interfaces, linked by `action_id`. Durable state and audit delivery need a retry and reconciliation contract, so an applied action cannot silently lose its audit outcome.
 
-`csm action show <id>` and typed undo dispatch follow. A stored command string is never executed as the authority to reverse a change. Undo verifies the current target, records its own linked action, and refuses changed or irreversible targets.
+Today [`csm action show <id>`](../cli.md#action-show) reads an automatic response from the admission ledger. A general action view and typed undo are planned. Undo must verify the current target, record its own linked action and refuse changed or irreversible targets. A stored command string cannot authorize undo.
 
 Retention keeps unresolved intent and required recovery evidence. Backup restore must not resurrect pending actions, jobs or sessions as executable or authenticated live state. What is disarmed and what requires review is defined per record type.
 
@@ -92,8 +92,9 @@ In batch planning, unverified rows remain until their owner settles the outcome,
 ### Stored formats and import
 
 - Actions written before batches existed read as one-member batches and keep their stored format.
-- A record written by a newer build is refused as unsupported, never read or overwritten.
-- A firewall-only import moves the durable journal and its snapshot as one unit. It refuses while either database has an unresolved action or undelivered audit.
+- A record with a newer, unsupported format is refused and left intact.
+- Today a firewall-only import keeps the journal and snapshot together and leaves the admission ledger untouched. It refuses while either database has an unresolved firewall action or undelivered firewall audit.
+- After the [ledger moves](firewall-state-migration.md#maintenance-and-recovery), that unit must include the entire admission ledger. An import must never separate actions from their charges.
 - A refusal, including one for nested firewall buckets on either side, leaves the target database unchanged.
 
 ### Planning a batch

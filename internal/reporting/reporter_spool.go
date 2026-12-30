@@ -37,6 +37,7 @@ type targetRetry struct {
 }
 
 var (
+	errReportHeld        = errors.New("reporting: target refuses this address for now")
 	errRetryPending      = errors.New("reporting: target waiting to retry")
 	errProtectionUnknown = errors.New("reporting: protected address lists cannot be read, report kept")
 )
@@ -44,6 +45,10 @@ var (
 // maxRequestedWait bounds a collector's Retry-After. Retry state lives in
 // memory, so an unbounded value would park the target until a restart.
 const maxRequestedWait = time.Hour
+
+// maxAddressWait bounds the wait for one address. It covers a daily cap, since
+// trying every held address again each hour would repeat the whole queue.
+const maxAddressWait = 24 * time.Hour
 
 // A progressing collector may throttle normally. Preserve the failure for
 // spool accounting without repeating a warning for each delivered batch.
@@ -100,7 +105,16 @@ func (s *Spooler) DrainOnce(ctx context.Context) time.Duration {
 	defer s.drainMu.Unlock()
 	progress := make(map[string]bool)
 	pending := make(map[string]time.Time)
-	_, err := s.spool.Drain(func(target string, body []byte) error {
+	hold := func(target string, until time.Time) bool {
+		if _, ok := s.targets[target]; !ok {
+			return false
+		}
+		if ready := pending[target]; ready.IsZero() || until.Before(ready) {
+			pending[target] = until
+		}
+		return true
+	}
+	_, err := s.spool.drainContext(ctx, s.now, hold, func(target string, body []byte) error {
 		t, ok := s.targets[target]
 		if !ok {
 			// Target removed from config: drop the item by reporting success.
@@ -134,6 +148,17 @@ func (s *Spooler) DrainOnce(ctx context.Context) time.Duration {
 		now := s.now()
 		delay, quiet := s.interval, false
 		var throttled *ThrottledError
+		if errors.As(err, &throttled) && throttled.Address && throttled.RetryAfter > 0 {
+			// The collector judged this report, so the target itself is up.
+			delete(s.retries, target)
+			progress[target] = true
+			until := now.Add(min(throttled.RetryAfter, maxAddressWait))
+			if s.spool.holds.add(target, queued.IP, until) {
+				s.logf("reporting: target %s accepts no more new addresses for now; reports of them wait, others continue", target)
+			}
+			hold(target, until)
+			return errReportHeld
+		}
 		if errors.As(err, &throttled) && throttled.RetryAfter > 0 {
 			// No progress across passes is an outage, even if the collector
 			// keeps asking for a short retry. Bound scans and warning volume.

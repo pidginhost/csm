@@ -191,7 +191,7 @@ Queued block candidates are checked against the current check policy and the log
 
 ### Suppression rules and blocking
 
-A suppression rule mutes matching alerts. IP blocking, challenges, attack scoring and incident handling continue.
+A suppression rule mutes matching alerts. IP blocking, challenges, attack scoring, incident handling and [abuse reports](threat-intel.md#reported-findings) continue.
 
 - The findings in the table above still block. To exempt an address, add it to the allowlist.
 - Incident blocking, credential-spray containment and central threat responses stay active. They receive suppressed findings and findings from checks that send no notification. Duplicate observations in one batch count once.

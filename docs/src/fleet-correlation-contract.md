@@ -1,16 +1,14 @@
 # Fleet Correlation Contract (v1)
 
-CSM is a per-host sensor. It does not correlate findings across hosts. Cross-host ("fleet") correlation belongs to phpanel, which already receives every deduplicated finding through the per-finding webhook.
+The CSM agent correlates findings only on its own host. This contract describes how phpanel can group findings from several hosts using the existing optional webhook. It requires no new inbound port on a host.
 
-This document defines the contract phpanel implements to turn that stream into one fleet incident per attacker instead of N identical per-host incidents.
-
-This is the phpanel-side correlation design: CSM stays a sensor with no new inbound network surface on hosts. A peer-to-peer ingest endpoint inside CSM was considered and rejected for v1, because it would add an inbound auth plane and key distribution to every host.
+The planned standalone [fleet console](design/fleet-console.md) will work without phpanel. It will use signed health reports and finding summaries, separate from the webhook below. Once cross-host correlation is available, a deployment using both must choose one owner for fleet incidents.
 
 ## What CSM already provides
 
-With `alerts.webhook.type: phpanel`, CSM POSTs one HMAC-signed message per deduplicated finding that reaches `alert.Dispatch`. The per-finding webhook is in `internal/alert/webhook.go`.
+With the webhook enabled and `alerts.webhook.type: phpanel`, CSM queues deduplicated findings for delivery as individual HMAC-signed POSTs.
 
-This sink runs before operator alert suppression and the operator alert rate limit. phpanel therefore receives the correlation stream even when local notifications are muted:
+Operator notification filters and rate limits do not remove findings from this stream. Each request carries a full finding.
 
 ```
 POST <alerts.webhook.url>
@@ -34,11 +32,9 @@ X-CSM-Hostname: <hostname>
 }
 ```
 
-No extra CSM API or peer transport is required. Fleet correlation is a matter of phpanel aggregating the stream it already receives.
-
 ### Delivery and answers
 
-CSM keeps each finding in a durable queue and delivers them in order.
+CSM delivers queued findings in order. The [durable queue](api.md#phpanelspool) can drop the oldest records when full.
 
 | Answer | What CSM does |
 |---|---|
@@ -49,22 +45,22 @@ CSM keeps each finding in a durable queue and delivers them in order.
 
 Use 400, 413 or 422 only for a problem with that one record.
 
-After a long run of refusals with nothing accepted, CSM stops archiving and retries instead. A panel that refuses every request therefore does not lose the queue. The hold survives config reloads and daemon restarts, and it ends after an accepted delivery.
+After a long run of refusals with nothing accepted, CSM stops archiving refusals and retries instead. The hold survives config reloads and daemon restarts. It ends after an accepted delivery.
 
 ### Fields to correlate on
 
-Every field phpanel needs to correlate across hosts is present:
+These fields belong to the phpanel webhook. The planned console will identify hosts by enrollment and will receive no `cidrs` field.
 
 - `hostname` identifies the reporting sensor.
-- `finding.source_ip` identifies the attacker when the detector has a remote source.
+- Use `finding.source_ip` when it identifies a remote source. Some outbound checks put a destination there.
 - For `mail_subnet_spray` and `smtp_subnet_spray`, use `source_ip` when present (older findings). Otherwise use the single subnet in `finding.cidrs`.
 - Other checks' `cidrs`, including `http_asn_crawl`, are response targets and must not become an attacker key.
 - Severity is the CSM numeric enum (`0` warning, `1` high, `2` critical).
 
 ## Correlation rule (phpanel side)
 
-1. Verify `X-CSM-Signature` (HMAC-SHA256 over the raw body) with the shared secret before trusting any field. Reject unsigned or mismatched messages.
-2. Group incoming findings by the attacker address described above within a sliding window. Matching CSM's 15-minute incident merge window is recommended.
+1. Verify `X-CSM-Signature` (HMAC-SHA256 over the raw body) with the shared secret before trusting any field. Use the signed hostname. Reject unsigned or mismatched messages.
+2. Group findings by attacker address within a sliding window of observation times. Matching CSM's 15-minute incident merge window is recommended.
 3. When the same attacker address appears in findings from two or more distinct `hostname` values inside the window, open one fleet incident keyed on that address rather than per-host incidents.
 4. Attach each contributing `(hostname, finding)` to the fleet incident's timeline, so an operator sees the spread across the fleet.
 
@@ -79,5 +75,5 @@ Use only the attacker address as the cross-host key. Account, mailbox and domain
 ## Out of scope (v1)
 
 - Peer-to-peer ingest between CSM hosts.
-- A CSM-side fleet incident store. CSM remains stateless with respect to other hosts; the fleet view lives in phpanel.
-- Cross-host auto-block orchestration. phpanel may drive per-host blocks through each host's existing control surface. CSM does not coordinate blocks across the fleet.
+- Storing fleet incidents on host agents.
+- Coordinating blocks across hosts. The webhook grants no control over a host. Any phpanel action needs separate authorization on that host. The planned console will be read-only.

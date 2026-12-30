@@ -21,9 +21,11 @@ Some work already runs outside the root daemon:
 - The mail forward guard executes a fixed helper subcommand of the same binary.
 - Root helpers save configuration, apply hardening fixes and manage their undo records. The standard systemd unit gives the daemon read-only access to `/etc/csm`.
 
-## Decision
+The daemon's `internal/admissionowner` imports `internal/checks` for policy, evidence, inventory and metrics. The ledger lives in `csm.db` and is implemented in `internal/store`.
 
-A minimal privileged helper owns the operations that require root:
+## Planned split
+
+The privileged helper will be a separate executable in the host package. It will take over these operations in stages.
 
 - nftables and firewall changes
 - process termination
@@ -31,9 +33,9 @@ A minimal privileged helper owns the operations that require root:
 - fanotify and BPF initialization, with the resulting descriptors passed back over the socket
 - privileged filesystem and configuration writes
 
-Everything else runs with reduced privileges. Reduced, not none: reading every account's files still needs `CAP_DAC_READ_SEARCH`. The unprivileged side keeps a small capability set and loses the ability to write, signal and reconfigure.
+The agent will retain the privileges needed to read account files, including `CAP_DAC_READ_SEARCH`. It will lose the authority to change those files, signal other users' processes or reconfigure the host directly.
 
-The helper exposes a narrow Unix-socket RPC authenticated by peer credentials. Its verbs are fixed. Its arguments are validated against the same path, user, process and firewall scopes the actions enforce today.
+The helper will expose fixed operations over a Unix socket. It must authenticate peers and check the same path, user, process and firewall scopes the actions enforce today.
 
 ## The inventory is complete
 
@@ -46,47 +48,69 @@ The inventory stage is complete. `internal/privops` lists every operation that n
 
 `csm privileges` prints the inventory, and the [capability matrix](../capability-matrix.md) ships it. Two gates in `internal/ci` compare it against the packaged systemd unit in both directions, so a writable-path grant that no operation claims fails the build.
 
-That table is the action set the helper has to cover.
+The table describes today's privileges. It identifies which operations will need the helper.
 
-## Observe mode in the meantime
+## Observe mode today
 
-`mode: observe` is the interim posture for operators who will not grant a root daemon the ability to act. Detection and alerting run. Automatic remediation and integration deployment do not.
-
-Observe mode reduces what the root process does, not what it could do. It is a stopgap, not a substitute.
+[`mode: observe`](../observe-mode.md) keeps detection and alerting running but disables automatic remediation and integration deployment. The daemon still runs as root.
 
 ## Staging
 
-Each stage ships on its own, in this order:
+Each planned stage can ship on its own.
 
 1. The helper for firewall.
 2. The helper for signals and quarantine.
 3. The helper for privileged configuration and filesystem writes.
 4. Descriptor passing for fanotify and BPF.
-5. Dropping capabilities in the main process.
+5. Dropping the remaining unnecessary capabilities in the main process.
+
+Before stage 1, separate the helper's admission code from `internal/checks` and complete the [firewall and ledger migration](firewall-state-migration.md).
 
 Each family first needs its safety classification and [durable action contract](durable-action-lifecycle.md). It does not need every other family's migration to be complete.
 
 ## What the helper must enforce
 
-Peer credentials authenticate the caller, not the requested operation. The helper enforces target and account scope, identity, permitted verbs and safety policy even if the main process is compromised.
+Peer credentials identify the caller. The helper must enforce target and account scope, identity, permitted verbs and safety policy even if the main process is compromised. A caller cannot claim operator privileges by labeling a request manual.
 
-The helper also keeps these limits:
+The first stage must meet these requirements.
 
-- It exposes no arbitrary shell, command execution or unrestricted file-write RPC.
-- Request sizes and execution time are bounded.
-- Unknown verbs, malformed requests, stale identities and unauthorized peers are tested.
+- Deny the agent access to the helper's database and its directory, even while the agent runs as root. Remove its direct firewall access.
+- Bound request sizes and execution time. Expose no arbitrary shell, command execution or unrestricted file writes.
+- Test socket ownership, build and protocol mismatches, unknown verbs, malformed requests, stale identities and unauthorized peers.
 
 ### Persisted intent and safety admission
 
-How the helper verifies persisted intent and safety admission is decided before the first helper verbs ship. Safety admission is the check that decides whether an automatic action may go ahead.
+Safety admission decides whether an automatic action may go ahead. The agent will send evidence and read results back. Nothing it can write, including a record returned over RPC, counts as approval.
 
-A record in a store writable by the main process is caller-controlled too. Reading it back through RPC does not make it trusted approval. These rules apply:
+The helper will be the sole live owner of one root-only database. It will hold three kinds of state.
 
-- One process owns the store.
-- Helper-enforced policy, budgets and replay protection survive a compromised caller and a helper restart.
-- If the main process remains the owner, its records are evidence only. It must not be able to reset or forge the helper's safety admission.
-- Forged intent, replay and attempted budget reset are tested alongside valid requests.
-- Socket ownership, protocol compatibility and unavailable-helper behavior are part of the first slice.
-- Findings are retained when a mutation cannot safely proceed.
+- The firewall state.
+- The firewall action journal.
+- The entire admission ledger, including budgets, fair shares, priorities and pending blocks.
+
+The helper must commit the admission decision, charge and intent in one transaction.
+
+- Read the mode, limits and protected addresses from root-owned configuration. Honor `auto_response.dry_run` for automatic blocks. Saving settings must not let the agent weaken policy or reset budgets.
+- Compile per-check policy into the helper without importing detectors. Test forged intent, replay and attempted budget resets alongside valid requests.
+- In observe mode the helper must still own the ledger and only preview automatic work. Leave installed rules alone, including on restart. Refuse observe startup during a pending settings or ruleset rollback.
+
+### Outages and restarts
+
+If the helper is unavailable or incompatible, the agent must retain findings, report degraded health and refuse new mutations. It must never take back the helper's privileges. Installed rules remain subject to normal expiry.
+
+A lost reply leaves the outcome unknown to the caller. Query the original action ID. Never apply or charge it twice.
+
+On restart the helper must recover policy, budgets, replay protection and active rollback deadlines. It must reconcile pending actions with the kernel before accepting new mutations. Admitted actions with uncertain outcomes stay visible and charged.
+
+### What the helper cannot prove
+
+A compromised main process could still send false evidence. The helper can bound the verbs, targets, budgets and durations. It cannot prove that an attack happened.
+
+### Keeping the helper reviewable
+
+The whole ledger makes the helper larger. That was accepted for stronger limits and a single transaction. Keep its dependencies and inputs narrow.
+
+- The build must reject unreviewed additions to the helper's dependencies.
+- The helper may parse only its own RPC, configuration, database and kernel replies. It must never parse site files, mail, logs or downloaded data.
 
 The open work is listed on the [roadmap](https://github.com/pidginhost/csm/blob/main/ROADMAP.md).

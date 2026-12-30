@@ -15,8 +15,8 @@ These safeguards are in place:
 - Process signaling goes through pidfd.
 - Quarantine and virtual patching open every directory on the path without following symlinks, and write only in the directory they opened.
 - The incident correlator has safety caps and a dry-run mode.
-- Firewall changes record a rollback point.
-- `mode: observe` refuses to run any of it.
+- Tentative firewall changes have [rollback timers](../firewall.md#applying-changes-with-a-rollback-timer).
+- `mode: observe` disables automatic remediation. Admission can still preview responses.
 
 See [auto-response](../auto-response.md) and [observe mode](../observe-mode.md).
 
@@ -70,7 +70,7 @@ Each tier gets:
 
 For tiers 3 and 4 it is mandatory to check the target's identity again immediately before the action: inode and device for files, pidfd for processes, rule handle for firewall entries.
 
-The [durable action lifecycle](durable-action-lifecycle.md) carries the reversal metadata. There is no parallel policy switch or second set of limits.
+The [durable action lifecycle](durable-action-lifecycle.md) must carry the reversal metadata and reuse the existing controls and limits.
 
 ## Adversarial workloads
 
@@ -140,7 +140,7 @@ For firewall blocks, correctness feedback supplements resource limits.
 
 ## One admission authority
 
-The same admission authority covers automatic entry points, retries and recovery. Under [privilege separation](privilege-separation.md) the executor verifies policy and admission independently of caller-supplied findings or state, while a single owner holds the live database.
+Today the daemon runs the [ledger owner](../api.md#owner-the-state-of-the-ledger-owner). Under the planned [privilege separation](privilege-separation.md), the helper will own the entire admission ledger. It must check policy and admission itself for every automatic entry point, retry and recovery. Caller-supplied findings and state cannot authorize a change.
 
 ## Calibration
 

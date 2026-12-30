@@ -1,12 +1,14 @@
 # Architecture direction
 
-This note explains why the host agent stays autonomous, keeps one database owner and grows by slices instead of a rewrite.
+This note explains why the host agent stays autonomous, gives each database one owner and grows by slices instead of a rewrite.
 
-## One process owns the database
+## Each database has one owner
 
-The host agent stays autonomous and self-contained. One process owns bbolt, the embedded database that holds CSM's state.
+Today the daemon owns the main bbolt database, `csm.db`, while it runs. The admission ledger lives there. The firewall engine still reads and writes `firewall/state.json`.
 
-Privilege separation must preserve that ownership. The helper and online CLI clients use scoped requests for reads and writes. They must not open the live database on their own, even read-only, because bbolt's writable owner holds an exclusive file lock. Offline maintenance needs exclusive ownership: the daemon and the helper are quiesced before the handoff.
+After the [firewall state migration](firewall-state-migration.md) and handoff, the daemon will keep `csm.db`. The [privileged helper](privilege-separation.md) will own a separate root-only database for firewall state, the firewall action journal and the entire admission ledger.
+
+Each live bbolt file must have one owner. The writer's lock blocks other bbolt clients even in read-only mode. Online clients must use scoped requests to the owner. [Offline maintenance](firewall-state-migration.md#maintenance-and-recovery) requires exclusive access.
 
 ## When a database replacement is justified
 
@@ -24,12 +26,26 @@ Operator configuration stays in YAML. The remaining authoritative operational st
 
 The architectural priorities are privilege isolation, durable host actions and browser credential isolation. They complement the harm-based ordering of the [roadmap](https://github.com/pidginhost/csm/blob/main/ROADMAP.md). They never defer a protection failure or a precision and response defect.
 
-Browser sessions and their HTTP/domain boundary are implemented. The rest is delivered in this order:
+Browser sessions and their HTTP/domain boundary are implemented. The remaining work is planned in this order.
 
-1. A firewall block/unblock slice of the [durable action lifecycle](durable-action-lifecycle.md), including storage measurements and an explicit state-owner contract. Complete the [firewall state migration](firewall-state-migration.md) with recovery proof, then use that action contract for the first privileged-helper verbs.
+1. Measure storage and prove recovery for firewall blocks and unblocks under the [durable action lifecycle](durable-action-lifecycle.md). Move firewall state, the journal and then the ledger into one database before handing it to the helper.
 2. Expand [helper coverage](privilege-separation.md) and action recovery by response family. Extend the existing job model as each long operation moves behind a service. Drop main-process privileges only when the required reads, descriptors and mutations have verified replacements.
-3. Improve correlation through the shared replay harness, then add outbound fleet ingest. Panel availability must never gate local protection.
+3. Improve correlation through the shared replay harness, then add cross-host correlation outside the agent. Signed outbound delivery of host health and finding summaries can start earlier. Console or panel availability must never gate local protection.
+
+## Planned processes and executables
+
+Today the daemon serves the Web UI and API when enabled. The planned split will keep one host package, one version, one operator configuration and the existing `csm` command.
+
+| Role | Executable | Runs as |
+| --- | --- | --- |
+| CLI and agent | `csm` | Operator for the CLI, reduced privileges for the agent once the helper covers its root operations |
+| Privileged helper | Its own executable | Root |
+| Web UI and API | A separate executable after the helper, once dependencies allow | Unprivileged user |
+
+All host roles must come from the same build. On a mismatch they must refuse the connection and report it. The Web UI service will run only when enabled. Protection and the CLI must work without it.
+
+The optional [fleet console](fleet-console.md) will ship separately. The local build check will not apply to reports from other hosts.
 
 ## What stays out of the agent
 
-No mandatory local broker, database server or orchestration platform is added. The fleet service owns its database choice separately. The agent does not select or build a central database stack.
+The host will require no local broker, database server or orchestration platform. The console's database choice is independent of the agent.
