@@ -470,7 +470,7 @@ A working reader stays attached until it stops or loses its file.
 
 The default units are `postfix`, `postfix@-` (the Postfix instance on Debian and Ubuntu) and `dovecot`. Unit names match exactly, so list any further Postfix instance, such as `postfix@postfix-out`, in `mail_logs.units`. Keep `mail_logs.units` limited to mail services.
 
-Each journal record reaches the mail detectors with its program name, process id and time, as a mail log file records them. Every mail detection works the same with either source.
+Each journal record reaches the mail detectors with its program name, process id and time, as a mail log file records them.
 
 #### File lines alert but never block
 
@@ -479,6 +479,7 @@ Any local user can write a line into a mail log file under any program name. Fil
 - A line read from a file alerts but never blocks an address.
 - CSM never sends its address in an [abuse report](abuse-report-contract.md#what-csm-reports), and it never confirms an address on the [central list](threat-intel.md#acting-on-the-central-list).
 - A login read from a file earns no customer standing or mail trust.
+- A file login cannot raise a [mail network notice](#satellite-in-flight-and-outlook-networks) or change when the next one is due.
 - File alerts use separate counters, authentication pairing, outage state and notification identities.
 - File lines cannot trigger or suppress a trusted authentication verdict or suspend a mailbox.
 - File lines keep their own password-spray tracking. A file login after file failures still raises a compromise alert, which never blocks.
@@ -795,11 +796,13 @@ An authenticated send can be the first sighting of a new country. Webmail submis
 
 ### Satellite, in-flight and Outlook networks
 
-These networks do not show which country a mailbox is used from. CSM reports the first login or direct send through one as an `email_unlocated_network` Warning. It goes to the daily summary, is not a sign, and never suspends a mailbox or opens an incident.
+These networks hide the mailbox user's country. CSM reports the first use of each kind as an `email_unlocated_network` Warning. The daily summary counts these notices. The Email page lists them under Findings and leaves them out of Auth failures.
 
-- Satellite and in-flight networks count as one kind and Outlook servers as another. Each kind is reported once per mailbox, and again only after a month without use.
+The notice never adds compromise evidence, suspends a mailbox, blocks an address or opens an incident. Other checks still apply to the same login or message.
+
+- CSM checks Dovecot logins from the journal, cPanel webmail logins and direct authenticated sends through Exim.
+- Satellite and in-flight networks count as one kind and Outlook servers as another. A repeat requires more than 30 days since the mailbox's last login or direct send through that kind.
 - A mailbox needs a few logins of history first.
-- A login read from a mail log file is not reported.
 
 If the owner does not use such a connection or an Outlook app, change the mailbox password.
 

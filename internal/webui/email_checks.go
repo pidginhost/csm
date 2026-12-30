@@ -40,7 +40,6 @@ var emailChecks = []emailCheck{
 
 	{"email_auth_failure_realtime", "auth_failure"},
 	{"email_suspicious_geo", "auth_failure"},
-	{"email_unlocated_network", "auth_failure"},
 	{"mail_bruteforce", "auth_failure"},
 	{"mail_bruteforce_suspected", "auth_failure"},
 	{"mail_subnet_spray", "auth_failure"},
@@ -73,6 +72,7 @@ var emailChecks = []emailCheck{
 
 	{"email_dkim_failure", ""},
 	{"email_spf_rejection", ""},
+	{"email_unlocated_network", ""},
 	{"email_filter_blackhole", ""},
 	{"email_filter_exfil", ""},
 	{"email_filter_forwarder", ""},

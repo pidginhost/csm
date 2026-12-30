@@ -12,7 +12,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Added
 
 - CSM checks WordPress plugins, Composer packages and npm packages against daily advisories by default and emails critical alerts for active plugins. Set a public key for custom mirrors.
-- The daily summary now counts mailboxes first used through satellite, in-flight or Outlook networks, which hide the user's country. The notice never suspends a mailbox.
+- The daily summary counts each mailbox's first use of satellite, in-flight or Outlook networks without suspending mail or blocking addresses.
 
 ### Changed
 
@@ -20,6 +20,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- Mail network notices no longer repeat early after a send or appear as failed logins.
 - Travelling, satellite or in-flight internet and Outlook's cloud sync no longer suspend a mailbox only because it was used from two new countries.
 - Mailbox alerts now follow the times in the mail logs and keep new incidents separate from released ones.
 

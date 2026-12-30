@@ -188,8 +188,15 @@ func observeEximSend(line string, cfg *config.Config, now time.Time) []alert.Fin
 		detection.respond(cfg, now)
 		findings = detection.findings
 	}
-	findings = append(findings, observeSendCountry(cfg, user, ip, country, login, at)...)
-	findings = append(findings, observeSendNetwork(user, ip, network, at)...)
+	if network != "" {
+		networkAt := at
+		if networkAt.After(now) {
+			networkAt = now
+		}
+		findings = append(findings, observeSendNetwork(user, ip, network, networkAt)...)
+	} else {
+		findings = append(findings, observeSendCountry(cfg, user, ip, country, login, at)...)
+	}
 	findings = append(findings, observeBulkRecipients(cfg, user, recipients, at)...)
 	id, sender, _ := eximlog.Arrival(line)
 	authSends.note(id, store.MailboxEvidenceKey(user))

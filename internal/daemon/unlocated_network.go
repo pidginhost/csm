@@ -61,13 +61,19 @@ func mailboxLocation(ip string) (info geoip.Info, network string) {
 	return info, ""
 }
 
-// noteNetwork records a use of the mailbox through network and reports
-// whether it is the first in as long as a country is remembered.
+// The two kinds have independent clocks. Expiring one when the other
+// arrives would lose the comparison point for a delayed login or send.
 func noteNetwork(h *store.GeoHistory, network string, at time.Time) bool {
-	h.Networks = pruneOldCountries(h.Networks, at.Unix(), geoHistoryMaxAge)
+	if h.Networks == nil {
+		h.Networks = make(map[string]int64)
+	}
+	stamp := at.Unix()
 	seen, known := h.Networks[network]
-	h.Networks[network] = max(seen, at.Unix())
-	return !known && h.LoginCount >= geoMinLoginCount
+	if known && stamp <= seen {
+		return false
+	}
+	h.Networks[network] = stamp
+	return h.LoginCount >= geoMinLoginCount && (!known || seen < stamp-geoHistoryMaxAge)
 }
 
 // observeSendNetwork reports the first direct send through a network that
@@ -77,9 +83,10 @@ func observeSendNetwork(user, ip, network string, at time.Time) []alert.Finding 
 	if db == nil || network == "" {
 		return nil
 	}
-	// One write a day keeps the memory fresh without one for every message.
+	// Skip a write only when this second is already covered. A login
+	// can advance the clock before the write, so noteNetwork rechecks.
 	h, _ := db.GetGeoHistory(user)
-	if at.Unix()-h.Networks[network] < int64((24 * time.Hour).Seconds()) {
+	if seen, ok := h.Networks[network]; ok && at.Unix() <= seen {
 		return nil
 	}
 	var first bool
@@ -109,7 +116,7 @@ func unlocatedNetworkFinding(user, ip, network, use string) []alert.Finding {
 		Check:    "email_unlocated_network",
 		Message:  fmt.Sprintf("Mailbox %s: first recent %s through %s (%s)", user, use, name, ip),
 		Details: fmt.Sprintf("This network does not show which country the mailbox is used from, so CSM cannot check it for a new country.\n"+
-			"Nothing was suspended or blocked. If the owner has not %s, change the mailbox password.", advice),
+			"This notice cannot suspend a mailbox or block an address. If the owner has not %s, change the mailbox password.", advice),
 		SourceIP:  ip,
 		Mailbox:   mailbox,
 		Domain:    domain,
