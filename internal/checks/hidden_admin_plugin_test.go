@@ -1,10 +1,12 @@
 package checks
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 )
@@ -372,5 +374,78 @@ func TestHiddenAdminRejectsUnrelatedDates(t *testing.T) {
 		if source == storedAdminPluginSource || hidesCreatedAdmin(source) {
 			t.Errorf("%s: accepted as a false date or fixture unchanged", name)
 		}
+	}
+}
+
+// The date can be ready before the account exists. Finished blocks between
+// the two do not matter unless they write the date.
+func TestHiddenAdminDateFromBeforeCreation(t *testing.T) {
+	const query = `$oldest = $wpdb->get_var("SELECT MIN(user_registered) FROM {$wpdb->users} WHERE user_registered > '1980-01-01'");`
+	const stamp = "$base = strtotime($oldest) - random_int(86400, 2592000);"
+	const loop = "foreach (self::$names as $name) {"
+	move := func(before string, moved ...string) string {
+		source := storedAdminPluginSource
+		for _, line := range moved {
+			if !strings.Contains(source, line) {
+				t.Fatalf("fixture lacks %q", line)
+			}
+			source = strings.Replace(source, line, "", 1)
+		}
+		return strings.Replace(source, loop, before+"\n"+loop, 1)
+	}
+	for name, source := range map[string]string{
+		"query":                query,
+		"query and timestamp":  query + stamp,
+		"finished block after": query + stamp + " if ($debug) { error_log('x'); }",
+	} {
+		moved := []string{query}
+		if strings.Contains(source, stamp) {
+			moved = append(moved, stamp)
+		}
+		if !hidesCreatedAdmin(move(source, moved...)) {
+			t.Errorf("%s before creation: missed", name)
+		}
+	}
+	for name, source := range map[string]string{
+		"replaced in a finished block": query + stamp + " if ($import) { $base = $record; }",
+		"set in a finished block":      query + " if ($estimate) { " + stamp + " }",
+	} {
+		if hidesCreatedAdmin(move(source, query, stamp)) {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// The same names in another function are other variables.
+	other := strings.Replace(move("", query, stamp), "public static function create() {",
+		"public static function report() { global $wpdb; "+query+stamp+" }\n    public static function create() {", 1)
+	if hidesCreatedAdmin(other) {
+		t.Error("borrowed the date of another function")
+	}
+}
+
+// A crafted file must not hold up the scanner: many accounts may not each
+// cost another pass over the file.
+func TestHiddenAdminCraftedCost(t *testing.T) {
+	padding := strings.Repeat("$base;", 1<<17)
+	measure := func(accounts int) time.Duration {
+		var b strings.Builder
+		b.WriteString("<?php\n/* Plugin Name: Example */\n// pre_user_query all_plugins query_where\nfunction f() {\n" + padding)
+		for i := range accounts {
+			fmt.Fprintf(&b, "$u%d_ = wp_insert_user(['user_login' => $n, 'role' => 'administrator']);\n", i)
+		}
+		for i := range adminCallLimit * adminCallLimit {
+			fmt.Fprintf(&b, "$wpdb->update($wpdb->users, ['user_registered' => gmdate('Y-m-d H:i:s', $base)], ['ID' => $u%d_]);\n", i%adminCallLimit)
+		}
+		b.WriteString(padding + "}\n")
+		source := b.String()
+		start := time.Now()
+		if !hiddenAdminCandidate(source) || hidesCreatedAdmin(source) {
+			t.Fatal("the crafted file must reach the proof and fail it")
+		}
+		return time.Since(start)
+	}
+	one, many := measure(1), measure(adminCallLimit)
+	t.Logf("one account %s, %d accounts %s", one, adminCallLimit, many)
+	if many > 8*one {
+		t.Fatalf("%d accounts took %s, one took %s", adminCallLimit, many, one)
 	}
 }

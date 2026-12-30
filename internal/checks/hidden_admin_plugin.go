@@ -64,6 +64,10 @@ var (
 // bounded work per candidate even on malformed or deeply nested input.
 const adminCallLimit = 64
 
+// adminTailLimit is how far after an account's creation the rest of the proof
+// may lie. A function is far shorter, and every creation reads its own tail.
+const adminTailLimit = 64 << 10
+
 // phpCallArguments allocates a slice entry per argument. A corrupt file
 // can fill the entire scan window with commas.
 func adminArgs(code string, start, end int) []string {
@@ -74,6 +78,7 @@ func adminArgs(code string, start, end int) []string {
 }
 
 func hiddenAdminInCode(code, structure string) bool {
+	updates := adminCallLimit // for the whole file, each reads back to its function
 	for _, at := range adminCreate.FindAllStringSubmatchIndex(structure, adminCallLimit) {
 		if !yaraFunctionCall(structure, at[4]) {
 			continue
@@ -87,7 +92,7 @@ func hiddenAdminInCode(code, structure string) bool {
 			continue
 		}
 		uid := code[at[2]:at[3]]
-		tail := structure[end+1:]
+		tail := structure[end+1 : min(len(structure), end+1+adminTailLimit)]
 		tail = adminBeforeAssignment(tail[:phpScopeEnd(tail)], uid)
 		after := code[end+1 : end+1+len(tail)]
 		login := args[0]
@@ -108,7 +113,7 @@ func hiddenAdminInCode(code, structure string) bool {
 		if !adminHasLogin(login) || role != "administrator" && !adminSetsRole(after, tail, uid) {
 			continue
 		}
-		if adminConcealsCreation(after, tail, uid) {
+		if adminConcealsCreation(code, structure, end+1, end+1+len(tail), uid, &updates) {
 			return adminHooksHide(code, structure)
 		}
 	}
@@ -192,7 +197,8 @@ func adminSetsRole(code, mask, uid string) bool {
 
 // Importers preserve dates and security plugins refresh the administrator
 // list. Neither is evidence of forging a date or clearing the list.
-func adminConcealsCreation(code, mask, uid string) bool {
+func adminConcealsCreation(file, structure string, start, stop int, uid string, updates *int) bool {
+	code, mask := file[start:stop], structure[start:stop]
 	for _, at := range adminClearList.FindAllStringIndex(code, adminCallLimit) {
 		if mask[at[0]] != ' ' && yaraFunctionCall(mask, at[0]) {
 			return true
@@ -204,8 +210,12 @@ func adminConcealsCreation(code, mask, uid string) bool {
 		if end == len(mask) {
 			continue
 		}
+		if *updates--; *updates < 0 {
+			return false
+		}
 		args := adminArgs(code, at[1], end)
-		if len(args) >= 2 && adminField(args[1], "ID") == uid && adminBackdates(adminField(args[0], "user_registered"), code[:at[0]], mask[:at[0]]) {
+		if len(args) >= 2 && adminField(args[1], "ID") == uid &&
+			adminBackdates(adminField(args[0], "user_registered"), file[:start+at[0]], structure[:start+at[0]]) {
 			return true
 		}
 	}
@@ -231,38 +241,53 @@ func adminBackdates(date, code, mask string) bool {
 	return adminOldest.MatchString(oldest)
 }
 
-// Only the last write can supply a value. Stay in the current block or
-// its parents, since a write in a finished branch may never have run.
+// Only the last write in the function can supply a value. A write in a
+// finished branch may never have run, so it leaves the value unknown.
 func adminDateValue(expr, code, mask string) (string, int) {
 	expr = strings.TrimSpace(expr)
 	if _, variable := singlePHPVariableExpr(expr); !variable {
 		return expr, len(code)
 	}
-	start := strings.LastIndexByte(mask, '}') + 1
-	for pos := len(mask); pos > start; {
-		// Keep the dollar sign so a longer name cannot supply a suffix.
-		i := strings.LastIndex(mask[start:pos], expr)
-		if i < 0 {
-			break
+	finished := 0
+	for pos := len(mask) - 1; pos >= 0; pos-- {
+		switch mask[pos] {
+		case '}':
+			finished++
+		case '{':
+			if finished > 0 {
+				finished--
+			} else if phpClosureRe.MatchString(adminStatementStart(mask, pos)) {
+				return "", 0
+			}
+		case '$':
+			// The dollar sign keeps a longer name from supplying a suffix.
+			if !strings.HasPrefix(mask[pos:], expr) {
+				continue
+			}
+			at := skipPHPWhitespace(mask, pos+len(expr))
+			_, direct, _, assigned := phpAssignmentOperator(mask, at)
+			if !assigned {
+				continue
+			}
+			prefix := strings.TrimSpace(adminStatementStart(mask, pos))
+			// The fallback for a negative timestamp leaves valid dates alone.
+			if guard := adminNegative.FindStringSubmatch(prefix); guard != nil && guard[1] == expr {
+				continue
+			}
+			end := strings.IndexByte(mask[at:], ';')
+			if finished > 0 || !direct || prefix != "" || end < 0 {
+				return "", 0
+			}
+			return strings.TrimSpace(code[at+1 : at+end]), pos
 		}
-		pos = start + i
-		at := skipPHPWhitespace(mask, pos+len(expr))
-		_, direct, _, assigned := phpAssignmentOperator(mask, at)
-		if !assigned {
-			continue
-		}
-		prefix := strings.TrimSpace(mask[strings.LastIndexAny(mask[:pos], ";{}")+1 : pos])
-		// The fallback for a negative timestamp leaves valid dates alone.
-		if guard := adminNegative.FindStringSubmatch(prefix); guard != nil && guard[1] == expr {
-			continue
-		}
-		end := strings.IndexByte(mask[at:], ';')
-		if !direct || prefix != "" || end < 0 {
-			break
-		}
-		return strings.TrimSpace(code[at+1 : at+end]), pos
 	}
 	return "", 0
+}
+
+// adminStatementStart returns the text between the previous statement or
+// block and pos.
+func adminStatementStart(mask string, pos int) string {
+	return mask[strings.LastIndexAny(mask[:pos], ";{}")+1 : pos]
 }
 
 func adminHooksHide(code, mask string) bool {
