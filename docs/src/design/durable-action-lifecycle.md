@@ -43,6 +43,16 @@ States distinguish planned, executing, applied and verified from refused, failed
 
 After a crash, incomplete records are reconciled against actual host state before any retry. An uncertain outcome stays visible until it can be proved. A stable ID supports deduplication. It is not a promise of exactly-once host effects.
 
+### Firewall journal recovery
+
+The separate firewall journal is not yet attached to the running engine. Its recovery decision compares the saved rows with the recorded states before and after the change. Cleanup can remove expired rows but cannot add rows. Blocks expire on the lease clock and allows on the wall clock.
+
+If both states could explain the saved rows after expiry, the outcome is `superseded`. Identical before and after states count as a successful no-op. A flush keeps a summary that records whether expiry alone could empty the list.
+
+A pending undo reserves its original across restarts and retention sweeps. The original shows an undo only when the undo succeeds. Backup copies close open actions and clear pending audits before publication.
+
+Only confirmed damage warrants setting a journal aside. Lock, permission and storage errors leave it in place.
+
 ### When persistence fails
 
 | Case | What happens |

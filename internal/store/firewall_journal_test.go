@@ -4,14 +4,19 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/safepath"
 	bolt "go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 func openTestJournal(t *testing.T, dir string) *FirewallJournal {
@@ -121,6 +126,69 @@ func TestFirewallJournalFinishClosedRecordRefused(t *testing.T) {
 	}
 }
 
+func TestFirewallJournalUnknownAuditVersion(t *testing.T) {
+	j, at := openTestJournal(t, t.TempDir()), time.Now()
+	if err := j.BeginFirewallAction(journalRecord("a", at)); err != nil {
+		t.Fatal(err)
+	}
+	unknown := finishJournal(t, j, "a", firewall.JournalUnknown, at)
+	if _, err := j.FinishFirewallAction("a", firewall.JournalUnknown, "again", at); err == nil {
+		t.Error("repeated unknown created another audit")
+	}
+	applied := finishJournal(t, j, "a", firewall.JournalApplied, at)
+	if err := j.AckFirewallAudit("a", unknown.Version); err != nil {
+		t.Fatal(err)
+	}
+	due, err := j.UndeliveredFirewallActions()
+	if err != nil || len(due) != 1 || due[0].Phase != firewall.JournalApplied || due[0].Version != 3 || applied.Version != 3 {
+		t.Fatalf("audit after a late acknowledgement: %+v, %v", due, err)
+	}
+}
+
+func TestFirewallJournalReadErrorReturnsNoWork(t *testing.T) {
+	j, at := openTestJournal(t, t.TempDir()), time.Now()
+	for _, id := range []string{"a", "b"} {
+		if err := j.BeginFirewallAction(journalRecord(id, at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := j.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(journalActions)
+		return b.Put([]byte("b"), bytes.Replace(b.Get([]byte("b")), []byte(`"version":1`), []byte(`"version":"bad"`), 1))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if open, err := j.OpenFirewallActions(); err == nil || len(open) != 0 {
+		t.Fatalf("returned %d records from a damaged journal: %v", len(open), err)
+	}
+	if rec, err := j.FirewallActionRecord("b"); err == nil || !reflect.DeepEqual(rec, firewall.JournalRecord{}) {
+		t.Fatalf("read returned a partial record, phase %q: %v", rec.Phase, err)
+	}
+}
+
+func TestFirewallJournalInvalidOrderKey(t *testing.T) {
+	for _, action := range []string{"list", "sweep"} {
+		t.Run(action, func(t *testing.T) {
+			j, at := openTestJournal(t, t.TempDir()), time.Now()
+			if err := j.BeginFirewallAction(journalRecord("a", at)); err != nil {
+				t.Fatal(err)
+			}
+			if err := j.db.Update(func(tx *bolt.Tx) error {
+				return tx.Bucket(journalOrder).Put([]byte("bad"), nil)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if action == "list" {
+				if open, err := j.OpenFirewallActions(); err == nil || len(open) != 0 {
+					t.Fatalf("list accepted damaged order: %+v, %v", open, err)
+				}
+			} else if n, err := j.Sweep(at); n != 0 || err == nil {
+				t.Fatalf("sweep accepted damaged order: %d, %v", n, err)
+			}
+		})
+	}
+}
+
 func TestFirewallJournalUndoReservedOnce(t *testing.T) {
 	j, at := openTestJournal(t, t.TempDir()), time.Now()
 	undo := func(id string) error {
@@ -157,23 +225,205 @@ func TestFirewallJournalUndoReservedOnce(t *testing.T) {
 	}
 }
 
+func TestFirewallJournalUndoSurvivesRestart(t *testing.T) {
+	dir, at := t.TempDir(), time.Now()
+	j := openTestJournal(t, dir)
+	if err := j.BeginFirewallAction(journalRecord("a", at)); err != nil {
+		t.Fatal(err)
+	}
+	original := finishJournal(t, j, "a", firewall.JournalApplied, at)
+	if err := j.AckFirewallAudit("a", original.Version); err != nil {
+		t.Fatal(err)
+	}
+	undo := journalRecord("undo", at)
+	undo.Request.UndoOf = "a"
+	retry := undo
+	retry.Request.ID = "retry"
+	check := func(db *FirewallJournal, want string) {
+		t.Helper()
+		if got, err := db.FirewallActionRecord("a"); err != nil || got.UndoneBy != want {
+			t.Fatalf("undone by %q, want %q, err %v", got.UndoneBy, want, err)
+		}
+	}
+	if err := j.BeginFirewallAction(undo); err != nil {
+		t.Fatal(err)
+	}
+	for _, phase := range []string{firewall.JournalPlanned, firewall.JournalUnknown} {
+		if phase == firewall.JournalUnknown {
+			finishJournal(t, j, "undo", phase, at)
+		}
+		if err := j.Close(); err != nil {
+			t.Fatal(err)
+		}
+		j = openTestJournal(t, dir)
+		check(j, "")
+		if err := j.BeginFirewallAction(retry); !errors.Is(err, firewall.ErrActionUndone) {
+			t.Fatalf("second undo while %s: %v", phase, err)
+		}
+		if n, err := j.Sweep(at.Add(time.Hour)); err != nil || n != 0 {
+			t.Fatalf("sweep while %s: removed %d, err %v", phase, n, err)
+		}
+	}
+	// Force bbolt to reject the commit after all of its writes were queued.
+	j.db.MaxSize = 1
+	_, err := j.FinishFirewallAction("undo", firewall.JournalApplied, strings.Repeat("x", 1<<20), at)
+	j.db.MaxSize = 0
+	if !errors.Is(err, bolterrors.ErrMaxSizeReached) {
+		t.Fatalf("commit without disk space: %v", err)
+	}
+	if err = j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = openTestJournal(t, dir)
+	check(j, "")
+	if rec, err := j.FirewallActionRecord("undo"); err != nil || rec.Phase != firewall.JournalUnknown {
+		t.Fatalf("failed transaction changed undo: %+v, %v", rec, err)
+	}
+	if err := j.BeginFirewallAction(retry); !errors.Is(err, firewall.ErrActionUndone) {
+		t.Fatalf("failed transaction lost the reservation: %v", err)
+	}
+	backupDir := t.TempDir()
+	if err := j.SnapshotTo(filepath.Join(backupDir, FirewallJournalName)); err != nil {
+		t.Fatal(err)
+	}
+	backup := openTestJournal(t, backupDir)
+	check(backup, "")
+	if err := backup.BeginFirewallAction(retry); err != nil {
+		t.Fatalf("snapshot kept the reservation: %v", err)
+	}
+	finishJournal(t, j, "undo", firewall.JournalApplied, at)
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = openTestJournal(t, dir)
+	check(j, "undo")
+	if n, err := j.Sweep(at.Add(time.Hour)); err != nil || n != 1 {
+		t.Fatalf("settled undo still pinned the original: removed %d, err %v", n, err)
+	}
+}
+
+func TestFirewallJournalConcurrentUndo(t *testing.T) {
+	j, at := openTestJournal(t, t.TempDir()), time.Now()
+	if err := j.BeginFirewallAction(journalRecord("original", at)); err != nil {
+		t.Fatal(err)
+	}
+	finishJournal(t, j, "original", firewall.JournalApplied, at)
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, id := range []string{"a", "b"} {
+		go func() {
+			rec := journalRecord(id, at)
+			rec.Request.UndoOf = "original"
+			<-start
+			results <- j.BeginFirewallAction(rec)
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first != nil {
+		first, second = second, first
+	}
+	if first != nil || !errors.Is(second, firewall.ErrActionUndone) {
+		t.Fatalf("undo results: %v, %v", first, second)
+	}
+	open, err := j.OpenFirewallActions()
+	if err != nil || len(open) != 1 || open[0].Request.UndoOf != "original" {
+		t.Fatalf("open = %+v, %v", open, err)
+	}
+	if rec, err := j.FirewallActionRecord("original"); err != nil || rec.UndoneBy != "" {
+		t.Fatalf("pending undo marked original: %+v, %v", rec, err)
+	}
+	finishJournal(t, j, open[0].Request.ID, firewall.JournalFailed, at)
+	if rec, err := j.FirewallActionRecord("original"); err != nil || rec.UndoneBy != "" {
+		t.Fatalf("failed undo marked original: %+v, %v", rec, err)
+	}
+}
+
+func TestFirewallJournalFailedUndoTransaction(t *testing.T) {
+	j, at := openTestJournal(t, t.TempDir()), time.Now()
+	if err := j.BeginFirewallAction(journalRecord("a", at)); err != nil {
+		t.Fatal(err)
+	}
+	base := finishJournal(t, j, "a", firewall.JournalApplied, at)
+	if err := j.AckFirewallAudit("a", base.Version); err != nil {
+		t.Fatal(err)
+	}
+	undo := journalRecord("undo", at)
+	undo.Request.UndoOf = "a"
+	bad := undo
+	bad.CreatedAt = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := j.BeginFirewallAction(bad); err == nil {
+		t.Fatal("invalid intent committed")
+	}
+	if err := j.BeginFirewallAction(undo); err != nil {
+		t.Fatalf("failed begin kept the reservation: %v", err)
+	}
+	if got, err := j.FinishFirewallAction("undo", firewall.JournalApplied, "", bad.CreatedAt); err == nil || got.Phase == firewall.JournalApplied {
+		t.Errorf("reported uncommitted outcome %q, err %v", got.Phase, err)
+	}
+	if n, err := j.Sweep(at.Add(time.Hour)); err != nil || n != 0 {
+		t.Errorf("sweep dropped the original: removed %d, err %v", n, err)
+	}
+	finishJournal(t, j, "undo", firewall.JournalSuperseded, at)
+	if rec, err := j.FirewallActionRecord("a"); err != nil || rec.UndoneBy != "" {
+		t.Fatalf("superseded undo marked original: %+v, %v", rec, err)
+	}
+}
+
+func TestFirewallJournalRefusesUndoOfSummary(t *testing.T) {
+	j, at := openTestJournal(t, t.TempDir()), time.Now()
+	flush := journalRecord("flush", at)
+	flush.Request.Operation, flush.Request.Target = "flush", "*"
+	flush.After = firewall.JournalRows{}
+	flush.Summary = &firewall.JournalSummary{Count: 1, Digest: "digest"}
+	if err := j.BeginFirewallAction(flush); err != nil {
+		t.Fatal(err)
+	}
+	finishJournal(t, j, "flush", firewall.JournalApplied, at)
+	undo := journalRecord("undo", at)
+	undo.Request.UndoOf = "flush"
+	if err := j.BeginFirewallAction(undo); err == nil {
+		t.Fatal("accepted undo without rows to restore")
+	}
+}
+
+func TestFirewallJournalRejectsInvalidIntent(t *testing.T) {
+	j, at := openTestJournal(t, t.TempDir()), time.Now()
+	for _, tc := range []struct {
+		name string
+		edit func(*firewall.JournalRecord)
+	}{
+		{"already undone", func(r *firewall.JournalRecord) { r.UndoneBy = "unapplied" }},
+		{"pending audit", func(r *firewall.JournalRecord) { r.AuditPending = true }},
+		{"invalid ID", func(r *firewall.JournalRecord) { r.Request.ID = "\xff" }},
+		{"wrong version", func(r *firewall.JournalRecord) { r.Version = 2 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := journalRecord(tc.name, at)
+			tc.edit(&rec)
+			if err := j.BeginFirewallAction(rec); err == nil {
+				t.Fatal("invalid intent accepted")
+			}
+		})
+	}
+	if open, err := j.OpenFirewallActions(); err != nil || len(open) != 0 {
+		t.Fatalf("open = %+v, %v", open, err)
+	}
+}
+
 func TestFirewallJournalSetsUnreadableFileAside(t *testing.T) {
 	garbage := bytes.Repeat([]byte("not a database\n"), 4096)
 	badRecord := func(t *testing.T, path string) {
-		db, err := bolt.Open(path, 0o600, nil)
-		if err != nil {
+		j := openTestJournal(t, filepath.Dir(path))
+		if err := j.BeginFirewallAction(journalRecord("a", time.Now())); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Update(func(tx *bolt.Tx) error {
-			b, err := tx.CreateBucket([]byte("actions"))
-			if err != nil {
-				return err
-			}
-			return b.Put([]byte("a"), []byte("{"))
+		if err := j.db.Update(func(tx *bolt.Tx) error {
+			return tx.Bucket(journalActions).Put([]byte("a"), []byte("{"))
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Close(); err != nil {
+		if err := j.Close(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -194,21 +444,7 @@ func TestFirewallJournalSetsUnreadableFileAside(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, FirewallJournalName)
 			damage(t, path)
-			was, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			j, aside, err := OpenFirewallJournal(dir)
-			if err != nil || aside == "" {
-				t.Fatalf("aside %q, err %v", aside, err)
-			}
-			defer func() { _ = j.Close() }()
-			if kept, err := os.ReadFile(aside); err != nil || !bytes.Equal(kept, was) {
-				t.Fatalf("the unreadable file was not kept: %v", err)
-			}
-			if err := j.BeginFirewallAction(journalRecord("a", time.Now())); err != nil {
-				t.Fatal(err)
-			}
+			checkJournalSetAside(t, dir)
 		})
 	}
 }
@@ -217,7 +453,7 @@ func TestFirewallJournalLockedFileStays(t *testing.T) {
 	dir := t.TempDir()
 	openTestJournal(t, dir)
 	j, aside, err := OpenFirewallJournal(dir)
-	if err == nil || j != nil || aside != "" {
+	if !errors.Is(err, bolterrors.ErrTimeout) || j != nil || aside != "" {
 		t.Fatalf("second open: %v, %q, %v", j, aside, err)
 	}
 	if files, _ := os.ReadDir(dir); len(files) != 1 {
@@ -225,8 +461,202 @@ func TestFirewallJournalLockedFileStays(t *testing.T) {
 	}
 }
 
+func TestDamagedJournalNeedsProof(t *testing.T) {
+	for _, cause := range []error{
+		nil, os.ErrPermission, syscall.EACCES, syscall.EIO, syscall.ENOSPC, syscall.EDQUOT,
+		bolterrors.ErrTimeout, bolterrors.ErrMaxSizeReached, bolterrors.ErrInvalidMapping,
+		io.ErrShortWrite, io.ErrUnexpectedEOF, io.ErrClosedPipe, errors.New("file resize failed"),
+	} {
+		if damagedJournal(cause) || damagedJournal(fmt.Errorf("opening: %w", cause)) {
+			t.Errorf("would move the journal for %v", cause)
+		}
+	}
+}
+
+type failedJournalRead struct{ err error }
+
+func (r failedJournalRead) ReadAt([]byte, int64) (int, error) { return 0, r.err }
+
+func TestFirewallJournalMetadataIOError(t *testing.T) {
+	for _, cause := range []error{syscall.EIO, io.ErrUnexpectedEOF} {
+		err := checkJournalPages(failedJournalRead{cause}, 16384)
+		if !errors.Is(err, cause) || damagedJournal(err) {
+			t.Fatalf("metadata read failure %v became %v", cause, err)
+		}
+	}
+}
+
+func TestFirewallJournalDamagedPages(t *testing.T) {
+	inChild(t, "TestFirewallJournalDamagedPages", func() {
+		for name, damage := range map[string]func(*testing.T, string){
+			"freelist": corruptLastPage, "truncated": truncatePages,
+		} {
+			t.Run(name, func(t *testing.T) {
+				dir := t.TempDir()
+				if err := openTestJournal(t, dir).Close(); err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(dir, FirewallJournalName)
+				damage(t, path)
+				checkJournalSetAside(t, dir)
+			})
+		}
+	})
+}
+
+func TestFirewallJournalDamagedRecordsAndIndexes(t *testing.T) {
+	for name, damage := range map[string]func(*bolt.Tx) error{
+		"null": func(tx *bolt.Tx) error {
+			return tx.Bucket(journalActions).Put([]byte("a"), []byte("null"))
+		},
+		"wrong ID": func(tx *bolt.Tx) error {
+			b := tx.Bucket(journalActions)
+			return b.Put([]byte("a"), b.Get([]byte("b")))
+		},
+		"unknown phase": func(tx *bolt.Tx) error {
+			b := tx.Bucket(journalActions)
+			return b.Put([]byte("a"), bytes.Replace(b.Get([]byte("a")), []byte("planned"), []byte("invalid"), 1))
+		},
+		"version would wrap on finish": func(tx *bolt.Tx) error {
+			rec, err := readJournalRecord(tx, "a")
+			if err != nil {
+				return err
+			}
+			rec.Phase, rec.Version = firewall.JournalUnknown, ^uint64(0)
+			return putJournalRecord(tx, rec)
+		},
+		"short order key": func(tx *bolt.Tx) error {
+			return tx.Bucket(journalOrder).Put([]byte("bad"), nil)
+		},
+		"missing order": func(tx *bolt.Tx) error {
+			return tx.DeleteBucket(journalOrder)
+		},
+		"missing open": func(tx *bolt.Tx) error {
+			return tx.Bucket(journalOpen).Delete([]byte("a"))
+		},
+		"stray audit": func(tx *bolt.Tx) error {
+			return tx.Bucket(journalUndelivered).Put([]byte("other"), []byte{1})
+		},
+		"lost reservation": func(tx *bolt.Tx) error {
+			return tx.Bucket(journalUndoing).Delete([]byte("b"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, at := t.TempDir(), time.Now()
+			j := openTestJournal(t, dir)
+			if err := j.BeginFirewallAction(journalRecord("b", at)); err != nil {
+				t.Fatal(err)
+			}
+			finishJournal(t, j, "b", firewall.JournalApplied, at)
+			undo := journalRecord("a", at)
+			undo.Request.UndoOf = "b"
+			if err := j.BeginFirewallAction(undo); err != nil {
+				t.Fatal(err)
+			}
+			if err := j.db.Update(damage); err != nil {
+				t.Fatal(err)
+			}
+			if err := j.Close(); err != nil {
+				t.Fatal(err)
+			}
+			checkJournalSetAside(t, dir)
+		})
+	}
+}
+
+func checkJournalSetAside(t *testing.T, dir string) {
+	t.Helper()
+	was, err := os.ReadFile(filepath.Join(dir, FirewallJournalName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, aside, err := OpenFirewallJournal(dir)
+	if j != nil {
+		defer func() { _ = j.Close() }()
+	}
+	if err != nil || aside == "" || j == nil {
+		t.Fatalf("aside %q, err %v", aside, err)
+	}
+	if kept, err := os.ReadFile(aside); err != nil || !bytes.Equal(kept, was) {
+		t.Fatalf("the damaged journal was not preserved: %v", err)
+	}
+	if err := j.BeginFirewallAction(journalRecord("a", time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if open, err := openTestJournal(t, dir).OpenFirewallActions(); err != nil || len(open) != 1 || open[0].Request.ID != "a" {
+		t.Fatalf("replacement journal lost its intent: %v, %v", open, err)
+	}
+}
+
+func TestFirewallJournalPrivateFile(t *testing.T) {
+	for _, link := range []struct {
+		name string
+		make func(string, string) error
+	}{{"symlink", os.Symlink}, {"hardlink", os.Link}} {
+		t.Run(link.name, func(t *testing.T) {
+			dir := t.TempDir()
+			other := filepath.Join(t.TempDir(), "other")
+			if err := os.WriteFile(other, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := link.make(other, filepath.Join(dir, FirewallJournalName)); err != nil {
+				t.Fatal(err)
+			}
+			j, aside, err := OpenFirewallJournal(dir)
+			if j != nil {
+				_ = j.Close()
+			}
+			if j != nil || err == nil || aside != "" {
+				t.Fatalf("opened or moved link: %q, %v", aside, err)
+			}
+			if info, err := os.Stat(other); err != nil || info.Size() != 0 {
+				t.Fatalf("link target changed: %v, %v", info, err)
+			}
+		})
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, FirewallJournalName)
+	if err := openTestJournal(t, dir).Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	openTestJournal(t, dir)
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("journal reopened with unsafe permissions: %v, %v", info, err)
+	}
+}
+
+// A waiter can lock the old inode after the first opener repaired the file.
+func TestFirewallJournalReplacedWhileWaiting(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, FirewallJournalName)
+	root, err := safepath.OpenDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	waiting, err := root.OpenFile(FirewallJournalName, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = waiting.Close() }()
+	if err := os.Rename(path, path+".unreadable"); err != nil {
+		t.Fatal(err)
+	}
+	openTestJournal(t, dir)
+	if err := checkJournalFile(root, waiting); err == nil || damagedJournal(err) {
+		t.Fatalf("waiter can replace the new journal: %v", err)
+	}
+}
+
 func TestFirewallJournalSweepKeepsOpenAndUndelivered(t *testing.T) {
-	j, at := openTestJournal(t, t.TempDir()), time.Now().Add(-48*time.Hour)
+	dir, at := t.TempDir(), time.Now().Add(-48*time.Hour)
+	j := openTestJournal(t, dir)
 	j.db.NoSync = true
 	add := func(id string, at time.Time, phase string, ack bool) {
 		if err := j.BeginFirewallAction(journalRecord(id, at)); err != nil {
@@ -250,6 +680,10 @@ func TestFirewallJournalSweepKeepsOpenAndUndelivered(t *testing.T) {
 	if n, err := j.Sweep(time.Time{}); err != nil || n != 5 {
 		t.Fatalf("sweep removed %d, %v", n, err)
 	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = openTestJournal(t, dir)
 	if _, err := j.FirewallActionRecord("c0004"); !errors.Is(err, firewall.ErrActionMissing) {
 		t.Fatalf("an old record stayed: %v", err)
 	}
@@ -261,6 +695,35 @@ func TestFirewallJournalSweepKeepsOpenAndUndelivered(t *testing.T) {
 		if _, err := j.FirewallActionRecord(id); (err == nil) != kept {
 			t.Fatalf("%s kept = %v, want %v", id, err == nil, kept)
 		}
+	}
+}
+
+func TestFirewallJournalSweepCommitFailure(t *testing.T) {
+	j, at := openTestJournal(t, t.TempDir()), time.Now()
+	// A single transaction leaves few free pages for the first sweep.
+	if err := j.db.Update(func(tx *bolt.Tx) error {
+		for i := range 256 {
+			rec := journalRecord(fmt.Sprint(i), at.Add(time.Duration(i)*time.Second))
+			rec.Phase, rec.Version = firewall.JournalApplied, 2
+			if err := tx.Bucket(journalOrder).Put(journalOrderKey(rec), nil); err != nil {
+				return err
+			}
+			if err := putJournalRecord(tx, rec); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	j.db.MaxSize = 1
+	n, err := j.Sweep(at.Add(128 * time.Second))
+	j.db.MaxSize = 0
+	if !errors.Is(err, bolterrors.ErrMaxSizeReached) || n != 0 {
+		t.Fatalf("failed sweep reported %d removals, err %v", n, err)
+	}
+	if _, err := j.FirewallActionRecord("0"); err != nil {
+		t.Fatalf("failed sweep removed a record: %v", err)
 	}
 }
 
@@ -295,5 +758,29 @@ func TestFirewallJournalSnapshotDisarmsOpen(t *testing.T) {
 		if rec, err := restored.FirewallActionRecord(id); err != nil || rec.Phase != phase {
 			t.Fatalf("%s = %q, %v", id, rec.Phase, err)
 		}
+	}
+}
+
+func TestFirewallJournalSnapshotFailure(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, FirewallJournalName)
+	j := openTestJournal(t, t.TempDir())
+	if err := os.WriteFile(path, []byte("prior"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.SnapshotTo(path); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("snapshot over an existing file: %v", err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.SnapshotTo(path + ".new"); !errors.Is(err, bolterrors.ErrDatabaseNotOpen) {
+		t.Fatalf("snapshot of a closed journal: %v", err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 || files[0].Name() != FirewallJournalName {
+		t.Fatalf("failed snapshot left files: %v, %v", files, err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "prior" {
+		t.Fatalf("prior file changed: %q, %v", data, err)
 	}
 }

@@ -1,6 +1,7 @@
 package firewall
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -51,6 +52,8 @@ type JournalRows struct {
 type JournalSummary struct {
 	Count  int    `json:"count"`
 	Digest string `json:"digest"`
+	// AllExpiredAt is zero if expiry alone cannot empty the list.
+	AllExpiredAt time.Time `json:"all_expired_at,omitzero"`
 }
 
 // JournalRecord is one action: its intent, then its outcome.
@@ -67,7 +70,7 @@ type JournalRecord struct {
 	UpdatedAt    time.Time       `json:"updated_at"`
 	Version      uint64          `json:"version"`
 	AuditPending bool            `json:"audit_pending,omitempty"`
-	// UndoneBy names the action that undid this one, or is doing so now.
+	// UndoneBy names the applied action that undid this one.
 	UndoneBy string `json:"undone_by,omitempty"`
 }
 
@@ -89,13 +92,34 @@ func summarized(operation string) bool {
 }
 
 func summarizeBlocks(rows []BlockedEntry) *JournalSummary {
-	lines := make([]string, len(rows))
+	summary := &JournalSummary{Count: len(rows)}
+	// Sort fixed-size digests so long reasons do not need a second copy
+	// of the entire block list during a flush.
+	digests := make([][sha256.Size]byte, len(rows))
+	var line []byte
+	var permanent bool
 	for i, row := range rows {
-		lines[i] = fmt.Sprintf("%s %d %d", journalAddress(row.IP), row.BlockedAt.UnixNano(), row.ExpiresAt.UnixNano())
+		// Match SameBlockedEntry, including ownership and held timestamps.
+		line = fmt.Appendf(line[:0], "%q %q %q %q %t %t %t %s %s %s %s",
+			journalAddress(row.IP), row.Reason, row.Source, row.ActionID, row.Unverified, row.Automatic, row.LoginSpray,
+			row.BlockedAt.UTC(), row.ExpiresAt.UTC(), row.Held.At.UTC(), row.Held.Until.UTC())
+		digests[i] = sha256.Sum256(line)
+		if row.ExpiresAt.IsZero() {
+			permanent = true
+		} else if row.ExpiresAt.After(summary.AllExpiredAt) {
+			summary.AllExpiredAt = row.ExpiresAt.UTC()
+		}
 	}
-	slices.Sort(lines)
-	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
-	return &JournalSummary{Count: len(rows), Digest: hex.EncodeToString(sum[:])}
+	if permanent {
+		summary.AllExpiredAt = time.Time{}
+	}
+	slices.SortFunc(digests, func(a, b [sha256.Size]byte) int { return bytes.Compare(a[:], b[:]) })
+	sum := sha256.New()
+	for i := range digests {
+		_, _ = sum.Write(digests[i][:])
+	}
+	summary.Digest = hex.EncodeToString(sum.Sum(nil))
+	return summary
 }
 
 // journalAddress gives every spelling of one address the same text.
@@ -106,10 +130,21 @@ func journalAddress(ip string) string {
 	return ip
 }
 
+func journalSubnet(cidr string) string {
+	if _, network, err := net.ParseCIDR(cidr); err == nil {
+		return network.String()
+	}
+	return cidr
+}
+
 // journalPortTarget does the same for an "address:port/protocol" target.
 func journalPortTarget(target string) string {
 	if i := strings.LastIndexByte(target, ':'); i >= 0 {
-		return journalAddress(target[:i]) + target[i:]
+		ip := target[:i]
+		if strings.HasPrefix(ip, "[") && strings.HasSuffix(ip, "]") {
+			ip = ip[1 : len(ip)-1]
+		}
+		return journalAddress(ip) + target[i:]
 	}
 	return target
 }
@@ -128,8 +163,10 @@ func journalRows(state FirewallState, req ActionRequest, evicted string) Journal
 		}
 		return out
 	case "block_subnet", "unblock_subnet":
+		target := journalSubnet(req.Target)
 		for _, row := range state.BlockedNet {
-			if row.CIDR == req.Target {
+			row.CIDR = journalSubnet(row.CIDR)
+			if row.CIDR == target {
 				out.BlockedNet = append(out.BlockedNet, row)
 			}
 		}
@@ -142,7 +179,7 @@ func journalRows(state FirewallState, req ActionRequest, evicted string) Journal
 		}
 		for _, row := range state.Blocked {
 			row.IP = journalAddress(row.IP)
-			if row.IP == target || row.IP == evicted {
+			if row.IP == target || evicted != "" && row.IP == evicted {
 				out.Blocked = append(out.Blocked, row)
 			}
 		}
@@ -171,12 +208,17 @@ func (r JournalRows) unexpired(blocks, allows time.Time) JournalRows {
 
 // same compares the rows in any order.
 func (r JournalRows) same(o JournalRows) bool {
-	return sameRowSet(r.Blocked, o.Blocked, SameBlockedEntry) &&
-		sameRowSet(r.BlockedNet, o.BlockedNet, sameSubnetEntry) &&
-		sameRowSet(r.Allowed, o.Allowed, func(a, b AllowedEntry) bool {
+	return len(r.Blocked) == len(o.Blocked) && len(r.BlockedNet) == len(o.BlockedNet) &&
+		len(r.Allowed) == len(o.Allowed) && len(r.PortAllowed) == len(o.PortAllowed) && r.contains(o)
+}
+
+func (r JournalRows) contains(o JournalRows) bool {
+	return containsRows(r.Blocked, o.Blocked, SameBlockedEntry) &&
+		containsRows(r.BlockedNet, o.BlockedNet, sameSubnetEntry) &&
+		containsRows(r.Allowed, o.Allowed, func(a, b AllowedEntry) bool {
 			return a.IP == b.IP && a.Reason == b.Reason && a.Source == b.Source && a.Port == b.Port && a.ExpiresAt.Equal(b.ExpiresAt)
 		}) &&
-		sameRowSet(r.PortAllowed, o.PortAllowed, func(a, b PortAllowEntry) bool { return a == b })
+		containsRows(r.PortAllowed, o.PortAllowed, func(a, b PortAllowEntry) bool { return a == b })
 }
 
 func sameSubnetEntry(a, b SubnetEntry) bool {
@@ -185,12 +227,12 @@ func sameSubnetEntry(a, b SubnetEntry) bool {
 		a.ExpiresAt.Equal(b.ExpiresAt) && a.Held.At.Equal(b.Held.At) && a.Held.Until.Equal(b.Held.Until)
 }
 
-func sameRowSet[T any](a, b []T, same func(T, T) bool) bool {
-	if len(a) != len(b) {
+func containsRows[T any](all, want []T, same func(T, T) bool) bool {
+	if len(want) > len(all) {
 		return false
 	}
-	left := slices.Clone(b)
-	for _, row := range a {
+	left := slices.Clone(all)
+	for _, row := range want {
 		i := slices.IndexFunc(left, func(other T) bool { return same(row, other) })
 		if i < 0 {
 			return false
@@ -205,10 +247,14 @@ func sameRowSet[T any](a, b []T, same func(T, T) bool) bool {
 // later and stand as they are.
 func (r JournalRecord) verdict(state FirewallState, blocks, allows time.Time) (phase, detail string) {
 	const changed = "the saved rows changed after this action"
+	const ambiguous = "expiry alone could explain the saved rows"
 	switch {
 	case r.Request.Operation == "flush" && r.Summary != nil:
 		switch {
 		case len(state.Blocked) == 0:
+			if until := r.Summary.AllExpiredAt; !until.IsZero() && !until.After(blocks) {
+				return JournalSuperseded, ambiguous
+			}
 			return JournalApplied, "the saved block list is empty"
 		case *summarizeBlocks(state.Blocked) == *r.Summary:
 			return JournalFailed, "interrupted before the saved rows changed"
@@ -218,20 +264,22 @@ func (r JournalRecord) verdict(state FirewallState, blocks, allows time.Time) (p
 		return JournalSuperseded, "a later apply replaced the ruleset"
 	}
 	saved := journalRows(state, r.Request, r.Evicted)
-	if r.Before.same(r.After) && saved.same(r.After) {
-		return JournalApplied, "no change was needed"
-	}
-	if saved.same(r.After) {
-		return JournalApplied, "the saved rows hold the change"
-	}
-	live := saved.unexpired(blocks, allows)
-	ended := live.same(r.After.unexpired(blocks, allows))
-	before := saved.same(r.Before) || live.same(r.Before.unexpired(blocks, allows))
+	// Cleanup can remove any expired row, but cannot add one. Even an
+	// exact match for After can also be Before with a timed row removed.
+	liveAfter := r.After.unexpired(blocks, allows)
+	after := r.After.contains(saved) && saved.contains(liveAfter)
+	before := r.Before.contains(saved) && saved.contains(r.Before.unexpired(blocks, allows))
 	switch {
-	case ended && before:
-		return JournalSuperseded, "the rows expired before the outcome was read"
-	case ended:
-		return JournalApplied, "the change was saved and has expired since"
+	case after && before:
+		if r.Before.same(r.After) {
+			return JournalApplied, "no change was needed"
+		}
+		return JournalSuperseded, ambiguous
+	case after:
+		if !liveAfter.same(r.After) {
+			return JournalApplied, "the change was saved and some rows have since expired"
+		}
+		return JournalApplied, "the saved rows hold the change"
 	case before:
 		return JournalFailed, "interrupted before the saved rows changed"
 	}
