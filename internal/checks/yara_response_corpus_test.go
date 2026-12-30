@@ -259,14 +259,22 @@ func TestYARAEvidenceOnRuleSamples(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		fragments := map[ast.Node]bool{}
 		ast.Inspect(tree, func(n ast.Node) bool {
-			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+			// One half of a joined sample can stop inside a PHP string.
+			if joined, ok := n.(*ast.BinaryExpr); ok {
+				fragments[joined.X], fragments[joined.Y] = true, true
+			}
+			if lit, ok := n.(*ast.BasicLit); ok && !fragments[lit] && lit.Kind == token.STRING {
 				if text, err := strconv.Unquote(lit.Value); err == nil && strings.Contains(text, "<?") {
 					samples[text] = true
 				}
 			}
 			return true
 		})
+	}
+	for _, payload := range []string{"eval(base64_decode('%s'));", "eval(gzinflate(base64_decode('%s')));", "EVAL(BASE64_DECODE(\"%s\"));"} {
+		samples["<?php /* Plugin Name: Cache Helper */ "+strings.Replace(payload, "%s", strings.Repeat("QUJD", 80), 1)] = true
 	}
 	matched, before, now := 0, 0, 0
 	for sample := range samples {
@@ -276,7 +284,9 @@ func TestYARAEvidenceOnRuleSamples(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The evidence CSM asked for before it followed request values.
-		direct := !PHPTerminatesImmediately(data) && yaraPlainPHP(string(data)) && yaraDirectEvidence(yaraExecutableCode(string(data)))
+		code, structure := yaraExecutableCode(string(data))
+		direct := !PHPTerminatesImmediately(data) && yaraPlainPHP(string(data)) && (yaraSinkInCode(structure, yaraRequestSink) ||
+			yaraSinkInCode(structure, yaraPackedSink) || yaraDirectEvidence(code, structure))
 		evidence := NewYARAEvidence(scanner)
 		for _, m := range matches {
 			if !yaraRuleMayAct(m) {
