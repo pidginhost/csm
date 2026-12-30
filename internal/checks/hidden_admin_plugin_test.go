@@ -378,7 +378,7 @@ func TestHiddenAdminRejectsUnrelatedDates(t *testing.T) {
 }
 
 // The date can be ready before the account exists. Finished blocks between
-// the two do not matter unless they write the date.
+// the two do not matter when they leave the date alone.
 func TestHiddenAdminDateFromBeforeCreation(t *testing.T) {
 	const query = `$oldest = $wpdb->get_var("SELECT MIN(user_registered) FROM {$wpdb->users} WHERE user_registered > '1980-01-01'");`
 	const stamp = "$base = strtotime($oldest) - random_int(86400, 2592000);"
@@ -397,6 +397,7 @@ func TestHiddenAdminDateFromBeforeCreation(t *testing.T) {
 		"query":                query,
 		"query and timestamp":  query + stamp,
 		"finished block after": query + stamp + " if ($debug) { error_log('x'); }",
+		"longer variable name": query + stamp + " $baseDate = $record;",
 	} {
 		moved := []string{query}
 		if strings.Contains(source, stamp) {
@@ -409,10 +410,34 @@ func TestHiddenAdminDateFromBeforeCreation(t *testing.T) {
 	for name, source := range map[string]string{
 		"replaced in a finished block": query + stamp + " if ($import) { $base = $record; }",
 		"set in a finished block":      query + " if ($estimate) { " + stamp + " }",
+		"imported tuple":               query + stamp + " [$name, $base] = $record;",
+		"replaced through a reference": query + stamp + " $date =& $base; $date = $record;",
 	} {
 		if hidesCreatedAdmin(move(source, query, stamp)) {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+	// Each row supplies the date, regardless of the estimate before the loop.
+	for variable, source := range map[string]string{
+		"$oldest": move(query, query),
+		"$base":   move(query+stamp, query, stamp),
+	} {
+		source = strings.Replace(source, loop, "foreach ($dates as $name => "+variable+") {", 1)
+		if hidesCreatedAdmin(source) {
+			t.Errorf("borrowed %s from before the import loop", variable)
+		}
+	}
+	// Array values are evaluated in order, even within a single update.
+	const date = "'user_registered' => gmdate('Y-m-d H:i:s', $base)"
+	const imported = "'display_name' => format_date($base = $record['time'])"
+	source := move(query+stamp, query, stamp)
+	for _, fields := range []string{imported + ", " + date, date + ", " + imported + ", " + date} {
+		if hidesCreatedAdmin(strings.Replace(source, date, fields, 1)) {
+			t.Errorf("ignored a replacement in an earlier field in %s", fields)
+		}
+	}
+	if !hidesCreatedAdmin(strings.Replace(source, date, date+", "+imported, 1)) {
+		t.Error("a later field changed the saved timestamp")
 	}
 	// The same names in another function are other variables.
 	other := strings.Replace(move("", query, stamp), "public static function create() {",
@@ -422,10 +447,28 @@ func TestHiddenAdminDateFromBeforeCreation(t *testing.T) {
 	}
 }
 
+func TestHiddenAdminOverlappingUpdates(t *testing.T) {
+	// The same updates are visible from every creation. Only the matching
+	// account needs a search for the timestamp.
+	var accounts strings.Builder
+	for i := range adminCallLimit - 1 {
+		fmt.Fprintf(&accounts, "$other%d = wp_insert_user(['user_login' => $names[%d], 'role' => 'administrator']);\n", i, i)
+	}
+	source := strings.Replace(storedAdminPluginSource, "$uid = wp_insert_user(", accounts.String()+"$uid = wp_insert_user(", 1)
+	source = strings.Replace(source, "$wpdb->update(", "$wpdb->update($wpdb->users, ['display_name' => $name], ['ID' => $other0]);\n$wpdb->update(", 1)
+	if strings.Count(source, "wp_insert_user(") != adminCallLimit || strings.Count(source, "$wpdb->update(") != 2 {
+		t.Fatal("fixture must share both updates across all creations")
+	}
+	if !hidesCreatedAdmin(source) {
+		t.Fatal("unrelated updates exhausted the date search budget")
+	}
+}
+
 // A crafted file must not hold up the scanner: many accounts may not each
 // cost another pass over the file.
 func TestHiddenAdminCraftedCost(t *testing.T) {
-	padding := strings.Repeat("$base;", 1<<17)
+	// Each search must pass earlier updates and reach the start of the function.
+	padding := strings.Repeat("$base0;", 1<<17)
 	measure := func(accounts int) time.Duration {
 		var b strings.Builder
 		b.WriteString("<?php\n/* Plugin Name: Example */\n// pre_user_query all_plugins query_where\nfunction f() {\n" + padding)
@@ -433,7 +476,7 @@ func TestHiddenAdminCraftedCost(t *testing.T) {
 			fmt.Fprintf(&b, "$u%d_ = wp_insert_user(['user_login' => $n, 'role' => 'administrator']);\n", i)
 		}
 		for i := range adminCallLimit * adminCallLimit {
-			fmt.Fprintf(&b, "$wpdb->update($wpdb->users, ['user_registered' => gmdate('Y-m-d H:i:s', $base)], ['ID' => $u%d_]);\n", i%adminCallLimit)
+			fmt.Fprintf(&b, "$wpdb->update($wpdb->users, ['user_registered' => gmdate('Y-m-d H:i:s', $base%d)], ['ID' => $u%d_]);\n", i+1, i%adminCallLimit)
 		}
 		b.WriteString(padding + "}\n")
 		source := b.String()

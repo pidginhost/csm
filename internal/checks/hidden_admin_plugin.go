@@ -53,8 +53,9 @@ var (
 	adminDefine     = regexp.MustCompile(`(?i)\bdefine\s*\(\s*['"](\w+)['"]\s*,\s*\\?plugin_basename\s*\(\s*__FILE__\s*\)\s*\)`)
 	adminReturn     = regexp.MustCompile(`(?i)\breturn\s+(\$\w+)\s*;`)
 
-	adminNegative = regexp.MustCompile(`^(?i:if)\s*\(\s*(\$\w+)\s*<\s*0\s*\)$`)
-	adminBefore   = regexp.MustCompile(`(?s)^\\?(?i:strtotime)\s*\((.+)\)\s*-\s*(?:[1-9]\d*|(?:MINUTE|HOUR|DAY|WEEK|MONTH|YEAR)_IN_SECONDS|` +
+	adminCondition = regexp.MustCompile(`^(?i:if)\s*\($`)
+	adminNegative  = regexp.MustCompile(`^(?i:if)\s*\(\s*(\$\w+)\s*<\s*0\s*\)$`)
+	adminBefore    = regexp.MustCompile(`(?s)^\\?(?i:strtotime)\s*\((.+)\)\s*-\s*(?:[1-9]\d*|(?:MINUTE|HOUR|DAY|WEEK|MONTH|YEAR)_IN_SECONDS|` +
 		`\\?(?i:random_int|mt_rand|rand|wp_rand)\s*\(\s*[1-9]\d*\s*,\s*[1-9]\d*\s*\))$`)
 	adminOldest = regexp.MustCompile(`^\$wpdb\s*->\s*(?i:get_var)\s*\(\s*"\s*(?i:SELECT\s+MIN\s*\(\s*` + "`?user_registered`?" +
 		`\s*\)\s+FROM)\s+(?:\{\$wpdb->users\}|\$wpdb->users)(?:\s+(?i:WHERE\s+user_registered)\s*>\s*'\d{4}-\d\d-\d\d')?\s*"\s*\)$`)
@@ -171,14 +172,23 @@ func adminArray(expr string) []string {
 }
 
 func adminField(expr, key string) string {
-	var result string
+	value, _ := adminFieldAt(expr, key)
+	return value
+}
+
+// Keep the offset of the winning field. The same expression can occur in
+// several fields, with a different value each time.
+func adminFieldAt(expr, key string) (value string, offset int) {
+	pos := 0
 	for _, item := range adminArray(expr) {
+		pos += strings.Index(expr[pos:], item) + len(item)
 		left, right, ok := strings.Cut(item, "=>")
 		if name, _, literal := phpStringLiteralExpression(left); ok && literal && name == key {
-			result = strings.TrimSpace(right)
+			value = strings.TrimSpace(right)
+			offset = pos - len(value)
 		}
 	}
-	return result
+	return value, offset
 }
 
 func adminSetsRole(code, mask, uid string) bool {
@@ -210,12 +220,13 @@ func adminConcealsCreation(file, structure string, start, stop int, uid string, 
 		if end == len(mask) {
 			continue
 		}
-		if *updates--; *updates < 0 {
-			return false
-		}
 		args := adminArgs(code, at[1], end)
-		if len(args) >= 2 && adminField(args[1], "ID") == uid &&
-			adminBackdates(adminField(args[0], "user_registered"), file[:start+at[0]], structure[:start+at[0]]) {
+		if len(args) < 2 || adminField(args[1], "ID") != uid {
+			continue
+		}
+		date, offset := adminFieldAt(args[0], "user_registered")
+		use := start + at[1] + strings.Index(code[at[1]:end], args[0]) + offset
+		if adminBackdates(date, file[:use], structure[:use], updates) {
 			return true
 		}
 	}
@@ -224,14 +235,15 @@ func adminConcealsCreation(file, structure string, start, stop int, uid string, 
 
 // Resolve each input at the point it was read. A later query cannot
 // supply the date used to compute an earlier timestamp.
-func adminBackdates(date, code, mask string) bool {
+func adminBackdates(date, code, mask string, updates *int) bool {
 	if adminEpoch.MatchString(date) {
 		return true
 	}
 	m := adminDate.FindStringSubmatch(date)
-	if m == nil {
+	if m == nil || *updates == 0 {
 		return false
 	}
+	*updates--
 	stamp, at := adminDateValue(m[1], code, mask)
 	before := adminBefore.FindStringSubmatch(stamp)
 	if before == nil {
@@ -241,8 +253,8 @@ func adminBackdates(date, code, mask string) bool {
 	return adminOldest.MatchString(oldest)
 }
 
-// Only the last write in the function can supply a value. A write in a
-// finished branch may never have run, so it leaves the value unknown.
+// Follow a direct assignment through the date guards only. Other uses
+// can replace the value without an assignment operator, as in foreach.
 func adminDateValue(expr, code, mask string) (string, int) {
 	expr = strings.TrimSpace(expr)
 	if _, variable := singlePHPVariableExpr(expr); !variable {
@@ -260,22 +272,30 @@ func adminDateValue(expr, code, mask string) (string, int) {
 				return "", 0
 			}
 		case '$':
-			// The dollar sign keeps a longer name from supplying a suffix.
 			if !strings.HasPrefix(mask[pos:], expr) {
 				continue
 			}
-			at := skipPHPWhitespace(mask, pos+len(expr))
-			_, direct, _, assigned := phpAssignmentOperator(mask, at)
-			if !assigned {
+			next := pos + len(expr)
+			if next < len(mask) && isPHPNameByte(mask[next]) {
 				continue
 			}
-			prefix := strings.TrimSpace(adminStatementStart(mask, pos))
+			at := skipPHPWhitespace(mask, next)
+			statement := adminStatementStart(mask, pos)
+			prefix := strings.TrimSpace(statement)
+			if at < len(mask) && mask[at] == ')' && adminCondition.MatchString(prefix) {
+				continue
+			}
+			_, direct, _, _ := phpAssignmentOperator(mask, at)
+			if finished > 0 || !direct {
+				return "", 0
+			}
 			// The fallback for a negative timestamp leaves valid dates alone.
 			if guard := adminNegative.FindStringSubmatch(prefix); guard != nil && guard[1] == expr {
+				pos -= len(statement)
 				continue
 			}
 			end := strings.IndexByte(mask[at:], ';')
-			if finished > 0 || !direct || prefix != "" || end < 0 {
+			if prefix != "" || end < 0 {
 				return "", 0
 			}
 			return strings.TrimSpace(code[at+1 : at+end]), pos
