@@ -107,6 +107,28 @@ type journalOp struct {
 
 func (op *journalOp) done() bool { return op != nil && op.record != nil }
 
+// JournalSettlement is what the saved rows said about each open action
+// before a start or restart changed them.
+type JournalSettlement struct {
+	verdicts map[string]journalVerdict // by action ID
+}
+
+type journalVerdict struct{ phase, detail string }
+
+// targets names what one action touches, for finding an open action on it.
+func (r ActionRequest) targets(evicted string) []string {
+	switch r.Operation {
+	case "configure_port_allow", "remove_port_allow":
+		return []string{"port " + journalPortTarget(r.Target)}
+	case "block_subnet", "unblock_subnet":
+		return []string{"range " + journalSubnet(r.Target)}
+	}
+	if evicted != "" {
+		return []string{journalAddress(r.Target), journalAddress(evicted)}
+	}
+	return []string{journalAddress(r.Target)}
+}
+
 // Open reports whether the outcome is still to be settled.
 func (r JournalRecord) Open() bool { return r.Phase == JournalPlanned || r.Phase == JournalUnknown }
 

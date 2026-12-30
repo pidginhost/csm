@@ -350,6 +350,11 @@ func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops
 	d.fwActions, _ = any(engine).(firewallActionBoundary)
 	recoverFirewallActions(d.fwActions)
 	seedFirewallLease(engine, ops)
+	// Keep the first verdict: a retried start sees rows this one moved.
+	d.fwJournal.attach(engine, d.cfg.StatePath)
+	if !d.fwCompared {
+		d.fwSettlement, d.fwCompared = compareFirewallActions(engine)
+	}
 	settleHeldFirewallRows(engine)
 	gateFirewallRows(engine, ops)
 
@@ -368,6 +373,7 @@ func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops
 	if err != nil {
 		return nil, fmt.Errorf("applying firewall: %w", err)
 	}
+	finishFirewallActions(engine, d.fwSettlement)
 
 	return engine, nil
 }

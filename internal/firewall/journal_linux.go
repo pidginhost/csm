@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/pidginhost/csm/internal/actionlog"
@@ -87,6 +88,17 @@ func (e *Engine) beginActionLocked(req ActionRequest, evicted string, prior, nex
 	}
 	op := req.op
 	req = normalizeActionRequest(req)
+	if e.openActions && !summarized(req.Operation) {
+		// The new change would hide what became of the earlier one. A
+		// journal fault is left to the write below.
+		targets := req.targets(evicted)
+		if silent, _ := e.settleOpenLocked(func(rec JournalRecord) bool {
+			return !summarized(rec.Request.Operation) &&
+				slices.ContainsFunc(rec.Request.targets(rec.Evicted), func(t string) bool { return slices.Contains(targets, t) })
+		}); silent != nil {
+			return nil, silent
+		}
+	}
 	req.op = nil
 	if req.ID == "" {
 		req.ID = rand.Text()
@@ -192,6 +204,9 @@ func (a *journalAction) finish(err error) error {
 	// Release hooks need the live outcome even if recording it fails.
 	a.rec.Phase = phase
 	rec, saveErr := a.e.journal.FinishFirewallAction(a.rec.Request.ID, phase, detail, time.Now(), a.rec.AppliedTTL)
+	if saveErr != nil || phase == JournalUnknown {
+		a.e.openActions = true
+	}
 	if saveErr == nil {
 		saveErr = a.e.deliverJournalAuditLocked(rec)
 	}

@@ -125,6 +125,9 @@ type Daemon struct {
 	// fwActions retains the durable-action boundary even after failed startup,
 	// so pending actions remain recoverable while the firewall is unmanaged.
 	fwActions      firewallActionBoundary
+	fwJournal      firewallJournal
+	fwSettlement   *firewall.JournalSettlement // used only by the start
+	fwCompared     bool
 	fwStartupError string // finalized before status servers start
 	fwStateAsideMu sync.RWMutex
 	fwStateAside   string
@@ -1605,6 +1608,7 @@ func (d *Daemon) Run() error {
 		adb.Stop()
 	}
 	flushModSecHits()
+	d.fwJournal.close()
 	if err := d.store.Close(); err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] error closing state store: %v\n", ts(), err)
 	}
@@ -2827,6 +2831,7 @@ func (d *Daemon) heartbeat() {
 			// Failed startup can leave only the recovery boundary available.
 			// Settle pending outcomes before attempting cleanup mutations.
 			recoverFirewallActions(d.fwActions)
+			d.maintainFirewallJournal()
 			// Clean expired temporary allows
 			if d.fwEngine != nil {
 				d.fwEngine.CleanExpiredAllows()

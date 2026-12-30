@@ -132,6 +132,9 @@ func (e *Engine) IsBlocked(_ string) bool                            { return fa
 func (e *Engine) StateSetAside() string                              { return "" }
 func (e *Engine) AttachJournal(_ Journal)                            {}
 func (e *Engine) JournalError() error                                { return nil }
+func (e *Engine) CompareOpenActions() (*JournalSettlement, error)    { return nil, nil }
+func (e *Engine) FinishOpenActions(_ *JournalSettlement) error       { return nil }
+func (e *Engine) SettleOpenActions() error                           { return nil }
 func (e *Engine) SetBlockActionsUnproven(_ error)                    {}
 func (e *Engine) BlockActionsUnproven() error                        { return nil }
 func (e *Engine) HoldBlockBatches(_ bool)                            {}

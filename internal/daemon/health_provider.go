@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"slices"
@@ -306,6 +307,11 @@ func (d *Daemon) AutomationStatus() health.AutomationStatus {
 		out.FirewallManaged = true
 		if err := engine.BlockActionsUnproven(); err != nil {
 			out.FirewallLedgerError = err.Error()
+		}
+		aside, openErr := d.fwJournal.status()
+		out.FirewallJournalSetAside = aside
+		if err := cmp.Or(openErr, engine.JournalError()); err != nil {
+			out.FirewallJournalError = err.Error()
 		}
 		rc := engine.RuleCounts()
 		out.FirewallBlockedIPs = rc.Blocked

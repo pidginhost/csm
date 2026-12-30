@@ -142,18 +142,22 @@ type AutomationStatus struct {
 	// not read; the firewall then runs without the entries that file held.
 	// FirewallLedgerError says why startup could not read the ledger: rows
 	// its attempts wrote were restored without proof of their outcome.
+	// FirewallJournalError says why firewall changes are not being recorded;
+	// FirewallJournalSetAside names where a damaged journal was kept.
 	// FirewallRulesLeft means the firewall is off but rules an earlier run
 	// installed are still in the kernel and enforcing. FirewallRulesLeftError
 	// says why CSM could not tell.
-	FirewallEnabled        bool   `json:"firewall_enabled"`
-	FirewallManaged        bool   `json:"firewall_managed"`
-	FirewallRulesLeft      bool   `json:"firewall_rules_left,omitempty"`
-	FirewallRulesLeftError string `json:"firewall_rules_left_error,omitempty"`
-	FirewallStartupError   string `json:"firewall_startup_error,omitempty"`
-	FirewallStateSetAside  string `json:"firewall_state_set_aside,omitempty"`
-	FirewallLedgerError    string `json:"firewall_ledger_error,omitempty"`
-	FirewallBlockedIPs     int    `json:"firewall_blocked_ips"`
-	FirewallBlockedSubnets int    `json:"firewall_blocked_subnets"`
+	FirewallEnabled         bool   `json:"firewall_enabled"`
+	FirewallManaged         bool   `json:"firewall_managed"`
+	FirewallRulesLeft       bool   `json:"firewall_rules_left,omitempty"`
+	FirewallRulesLeftError  string `json:"firewall_rules_left_error,omitempty"`
+	FirewallStartupError    string `json:"firewall_startup_error,omitempty"`
+	FirewallStateSetAside   string `json:"firewall_state_set_aside,omitempty"`
+	FirewallLedgerError     string `json:"firewall_ledger_error,omitempty"`
+	FirewallJournalError    string `json:"firewall_journal_error,omitempty"`
+	FirewallJournalSetAside string `json:"firewall_journal_set_aside,omitempty"`
+	FirewallBlockedIPs      int    `json:"firewall_blocked_ips"`
+	FirewallBlockedSubnets  int    `json:"firewall_blocked_subnets"`
 	// FirewallLocalPortLocks are the ports the live engine lets only listed
 	// users open new local connections to; empty without a live engine.
 	FirewallLocalPortLocks []int `json:"firewall_local_port_locks,omitempty"`

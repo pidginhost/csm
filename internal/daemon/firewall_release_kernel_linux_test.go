@@ -42,6 +42,7 @@ func isolatedNetns(t *testing.T) {
 // releases: unblocking a sprayer there drops its re-block marker.
 func TestKernelFirewallReleaseClearsSprayMarker(t *testing.T) {
 	isolatedNetns(t)
+	useJournalSink(t)
 	const ip = "192.0.2.7"
 	cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: t.TempDir()}
 	d := New(cfg, nil, nil, "")

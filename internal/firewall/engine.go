@@ -35,6 +35,7 @@ type Engine struct {
 	journal                Journal
 	journalOn              bool // AttachJournal was called, even with nil
 	journalErr             error
+	openActions            bool           // some action may have no outcome yet
 	applying               *journalAction // the ruleset change in progress
 	unverifiedBlockActions map[string]bool
 	failedBlockActions     map[string]bool
