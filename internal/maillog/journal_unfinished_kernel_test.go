@@ -17,44 +17,28 @@ import (
 	"github.com/coreos/go-systemd/v22/sdjournal"
 )
 
-// unfinishedAppend replays one journald append in two steps, a step per wait:
-// the file counts the entry first and links it to its fields second.
-type unfinishedAppend struct {
-	*sdjournal.Journal
-	steps  []func()
-	cancel context.CancelFunc
-}
+// Offsets are from systemd's documented journal file format.
+const (
+	headerCompact  = 1 << 4
+	headerSequence = 72
+	headerEntries  = 152
+)
 
-func (j *unfinishedAppend) Wait(time.Duration) int {
-	if len(j.steps) == 0 {
-		j.cancel()
-		return sdjournal.SD_JOURNAL_NOP
-	}
-	j.steps[0]()
-	j.steps = j.steps[1:]
-	return sdjournal.SD_JOURNAL_APPEND
-}
-
-// A search that meets a half-written entry finds it once it is complete,
-// without waiting for another program to log something.
-func TestKernelJournalUnfinishedAppend(t *testing.T) {
+// loggedJournal logs both messages as ident. It returns a copy of the journal
+// file they went to, and where that file counts the entries of ident.
+func loggedJournal(t *testing.T, ident, first, second string) (content []byte, linked int) {
+	t.Helper()
 	run := func(args ...string) {
 		t.Helper()
 		if output, err := exec.CommandContext(t.Context(), args[0], args[1:]...).CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v: %s", args[0], err, output)
 		}
 	}
-	ident := fmt.Sprint("csm-unfinished-", time.Now().UnixNano())
-	for _, message := range []string{"old", "new"} {
+	for _, message := range []string{first, second} {
 		run("logger", "--socket-errors=on", "-t", ident, message)
 	}
 	run("journalctl", "--sync")
-
-	// Offsets are from systemd's documented journal file format.
-	const headerEntries, compact = 152, 1 << 4
 	field := []byte("SYSLOG_IDENTIFIER=" + ident)
-	var content []byte
-	linked := 0
 	for _, dir := range journalDirs {
 		files, _ := filepath.Glob(filepath.Join(dir, "*", "*.journal"))
 		for _, file := range files {
@@ -67,7 +51,7 @@ func TestKernelJournalUnfinishedAppend(t *testing.T) {
 				continue
 			}
 			content, linked = data, at-8
-			if binary.LittleEndian.Uint32(data[12:])&compact != 0 {
+			if binary.LittleEndian.Uint32(data[12:])&headerCompact != 0 {
 				linked -= 8
 			}
 		}
@@ -75,6 +59,32 @@ func TestKernelJournalUnfinishedAppend(t *testing.T) {
 	if content == nil || binary.LittleEndian.Uint64(content[linked:]) != 2 {
 		t.Fatal("no journal file links both entries to their program")
 	}
+	return content, linked
+}
+
+// steppedJournal runs one step per wait and ends the reader after the last.
+type steppedJournal struct {
+	*sdjournal.Journal
+	steps  []func()
+	cancel context.CancelFunc
+}
+
+func (j *steppedJournal) Wait(time.Duration) int {
+	if len(j.steps) == 0 {
+		j.cancel()
+		return sdjournal.SD_JOURNAL_NOP
+	}
+	j.steps[0]()
+	j.steps = j.steps[1:]
+	return sdjournal.SD_JOURNAL_APPEND
+}
+
+// A search that meets a half-written entry finds it once it is complete,
+// without waiting for another program to log something. The file counts the
+// entry first and links it to its fields second.
+func TestKernelJournalUnfinishedAppend(t *testing.T) {
+	ident := fmt.Sprint("csm-unfinished-", time.Now().UnixNano())
+	content, linked := loggedJournal(t, ident, "old", "new")
 	path := filepath.Join(t.TempDir(), "system.journal")
 	put := func(offset int, value uint64) func() {
 		return func() {
@@ -101,29 +111,21 @@ func TestKernelJournalUnfinishedAppend(t *testing.T) {
 	}
 	// Not before the open, which checks the count against the entry list.
 	put(headerEntries, entries-1)()
-	boot, err := j.GetBootID()
+	queue := NewQueue()
+	reader := NewJournalReaderFor(nil, []string{ident}, queue)
+	follow, err := reader.place(j)
 	if err != nil {
-		t.Fatal(err)
-	}
-	refilter := func() error {
-		j.FlushMatches()
-		return addJournalMatches(j, followMatches(nil, []string{ident}, boot))
-	}
-	if err := refilter(); err != nil {
-		t.Fatal(err)
-	}
-	if err := seekJournalTail(j); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	queue := NewQueue()
-	out := queue.channel()
-	NewJournalReaderFor(nil, []string{ident}, queue).loop(ctx, &followJournal{journalEntries: &unfinishedAppend{
+	follow.journalEntries = &steppedJournal{
 		Journal: j,
 		steps:   []func(){put(headerEntries, entries), put(linked, 2), func() {}, func() {}},
 		cancel:  cancel,
-	}, refilter: refilter}, out)
+	}
+	out := queue.channel()
+	go reader.loop(ctx, follow, out)
 	var got []string
 	for line := range out {
 		_, message, _ := strings.Cut(line.Message, ": ")
