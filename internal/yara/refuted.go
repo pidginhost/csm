@@ -25,10 +25,33 @@ func MatchRefuted(rule string, content []byte) bool {
 		return workersCleared(content)
 	case "backdoor_systemd_service", "backdoor_systemd_service_malicious":
 		return !suspiciousUnit(content)
+	case "backdoor_ssh_key_injection":
+		return keyRecipeOnly(content)
 	case "spam_htaccess_redirect":
 		return !crawlerRedirect(content)
 	}
 	return false
+}
+
+var (
+	// One variable that the shell reads, added by a plain function call. The call
+	// itself is kept, so its name can still be judged.
+	keyRecipe = regexp.MustCompile(`([\s;{][A-Za-z_]\w*\()'echo "\$[A-Za-z_]\w*" >> [\w./~-]*authorized_keys'`)
+	// Any other append or write, a local command, code that can define the called
+	// function, and a key that this file brings along.
+	keyAction = regexp.MustCompile(`(?i)>>|://|fwrite|file_put_contents|@openssh\.com|\bssh-(?:rsa|dss|ed25519)\s|\becdsa-sha2-` +
+		`|\b(?:system|exec|shell_exec|passthru|popen|proc_open|pcntl_exec|ssh2_exec|eval|assert|(?:include|require)(?:_once)?|base64_decode|hex2bin)\b` +
+		`|\bfunction\s+&?\w+\s*\(|\$_(?:GET|POST|REQUEST|COOKIE|SERVER|FILES|ENV)\b`)
+)
+
+// keyRecipeOnly reports whether a PHP file only hands the command that adds a key
+// to a function from elsewhere, as a deploy recipe does for a new server. Such a
+// file runs nothing here and holds no key.
+func keyRecipeOnly(content []byte) bool {
+	if !bytes.HasPrefix(content, []byte("<?php")) || !keyRecipe.Match(content) {
+		return false
+	}
+	return !keyAction.Match(keyRecipe.ReplaceAll(content, []byte("${1}")))
 }
 
 const (

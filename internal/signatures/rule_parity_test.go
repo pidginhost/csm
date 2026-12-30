@@ -88,7 +88,7 @@ var realtimeOnlyRules = map[string]string{
 	"wp_login_bruteforce":             "Tier 2: 20 port-induced live hits on clean plugin .js bundles",
 	"wp_plugin_backdoor_contact_form": "Tier 2: port-induced hits on .pot translation catalogues",
 	"wp_user_enum":                    "Tier 2: silent on both samples, yet fires on a headless front end pulling the public author list. Redesign before porting",
-	"wp_woocommerce_card_skimmer":     "Tier 2: unbounded gap between a card-field name and a network call; port-induced hits on .map files, and already a live realtime false positive at scale",
+	"wp_woocommerce_card_skimmer":     "Tier 2: redesigned to require a card value that is read, posted or taken from a variable before the request on the same line. exploit_wp_woocommerce_skimmer covers card data inside the request. Not yet measured on the clean corpus or the live sample; measure before porting",
 }
 
 // renamedYARARules records the scheduled-scan rule that covers a differently
