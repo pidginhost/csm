@@ -49,6 +49,9 @@ type MailboxSuspension struct {
 	SuspendedAt time.Time  `json:"suspended_at"`
 	ReleasedAt  *time.Time `json:"released_at,omitempty"`
 	ReleasedBy  string     `json:"released_by,omitempty"`
+	// A suppression interrupted cPanel after it stopped logins. Applied
+	// alone cannot distinguish this from an outgoing hold owned by someone else.
+	OutgoingPending bool `json:"outgoing_pending,omitempty"`
 	// Preserve the boundary when evidence expires or a restriction has to
 	// be reapplied before its previous release can be confirmed.
 	IncidentStart time.Time `json:"incident_start,omitzero"`
@@ -178,6 +181,7 @@ func (db *DB) MarkMailboxSuspensionReleased(id string, at time.Time, by string, 
 			}
 		}
 		s.ReleasedAt, s.ReleasedBy = &at, by
+		s.OutgoingPending = false
 		payload, err := json.Marshal(s)
 		if err != nil {
 			return err

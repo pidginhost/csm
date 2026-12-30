@@ -128,10 +128,11 @@ function loadSuppressions() {
         for (var i = 0; i < data.length; i++) {
             var s = data[i];
             var created = CSM.fmtDate(s.created_at);
+            var warning = !s.path_pattern && CSM.suppressionMailWarning(s.check);
             html += '<tr>';
             html += '<td><code>' + CSM.esc(s.check) + '</code></td>';
             html += '<td class="font-monospace small">' + CSM.esc(s.path_pattern || '(all)') +
-                (!s.path_pattern && CSM.suppressionMailWarning(s.check) ? '<div class="text-warning">Mail suspension is off for this check</div>' : '') + '</td>';
+                (warning ? '<div class="text-warning">' + CSM.esc(warning) + '</div>' : '') + '</td>';
             html += '<td class="text-muted">' + CSM.esc(s.reason || '') + '</td>';
             html += '<td class="text-nowrap small">' + CSM.esc(created) + '</td>';
             html += '<td><button class="btn btn-ghost-danger btn-sm delete-suppression-btn" data-id="' + CSM.esc(s.id) + '" aria-label="Delete the ' + CSM.attr(s.check) + ' suppression rule" title="Delete rule"><i class="ti ti-trash" aria-hidden="true"></i></button></td>';
@@ -155,6 +156,19 @@ function loadSuppressions() {
     }).catch(function(err) {
         CSM.loadError(document.getElementById('suppressions-content'), loadSuppressions, { title: 'Failed to load suppression rules', error: err });
     });
+}
+
+function confirmMailImport(data) {
+    var warnings = new Set();
+    if (data && Array.isArray(data.suppressions)) {
+        data.suppressions.forEach(function(rule) {
+            if (!rule || rule.path_pattern) return;
+            var warning = CSM.suppressionMailWarning(rule.check);
+            if (warning) warnings.add(rule.check + '\n' + warning);
+        });
+    }
+    if (!warnings.size) return Promise.resolve();
+    return CSM.confirm(Array.from(warnings).join('\n\n') + '\n\nImport this state with these whole-check rules?');
 }
 
 var importFile = document.getElementById('import-file');
@@ -193,14 +207,16 @@ if (importFile) {
         reader.onload = function(e) {
             try {
                 var data = JSON.parse(e.target.result);
-                CSM.post('/api/v1/import', data).then(function(result) {
+                confirmMailImport(data).then(function() {
+                    return CSM.post('/api/v1/import', data);
+                }).then(function(result) {
                     var msg = 'Import complete: ' + (result.imported || 0) + ' imported';
                     if (result.skipped) msg += ', ' + result.skipped + ' skipped';
                     CSM.toast(msg, result.skipped ? 'warning' : 'success');
                     if (result.warning) CSM.toast(result.warning, 'warning');
                     loadSuppressions();
                 }).catch(function(err) {
-                    CSM.toast('Import failed: ' + CSM.errorText(err), 'error');
+                    if (!CSM.isCancel(err)) CSM.toast('Import failed: ' + CSM.errorText(err), 'error');
                 }).finally(restore);
             } catch(ex) {
                 CSM.toast('Invalid JSON file', 'error');

@@ -194,6 +194,10 @@ test('the summary warns when a check-wide mail rule turns suspension off', () =>
     assert.match(summary('email_compromised_account', 'all', ''), /every mailbox/);
     assert.doesNotMatch(summary('email_compromised_account', 'path', 'alice@example.com'), /every mailbox/);
     assert.doesNotMatch(summary('webshell', 'all', ''), /every mailbox/);
+    assert.match(summary('email_spam_outbreak', 'all', ''), /enter (its|the) domain/i);
+    assert.doesNotMatch(summary('email_spam_outbreak', 'all', ''), /enter its mailbox/i);
+    assert.match(summary('email_filter_exfil', 'all', ''), /evidence.*every mailbox/i);
+    assert.doesNotMatch(summary('email_filter_exfil', 'path', '/home/a/etc/filter'), /every mailbox/);
 });
 
 test('Rules form asks before a check-wide mail rule', async () => {

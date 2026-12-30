@@ -1302,12 +1302,10 @@ func parseEximLogLine(line string, cfg *config.Config) []alert.Finding {
 	// must lock out.
 	// On cPanel the startup scan covers a replayed line.
 	if !logReplaying() || !platform.Detect().IsCPanel() {
-		for _, f := range parseCloudRelayFinding(line, cfg) {
-			if !replayTooOldToAct(f.Timestamp) {
-				handleCloudRelayCredentialAbuse(cfg, extractAuthUser(line), f.Timestamp)
-			}
-			findings = append(findings, f)
-		}
+		now := logNow()
+		detection := parseCloudRelayFinding(line, cfg, now)
+		detection.respond(cfg, now)
+		findings = append(findings, detection.findings...)
 	}
 
 	// 11. Authenticated sender profile: country diversity, source address

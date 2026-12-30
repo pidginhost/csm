@@ -136,6 +136,36 @@ func TestEnrichedFindingsVersionTracksContent(t *testing.T) {
 	}
 }
 
+// A refreshed observation can name another mailbox without changing the
+// finding key. A domain can match even when a path glob cannot name a mailbox.
+func TestEnrichedFindingsVersionTracksMailScope(t *testing.T) {
+	s := newTestServer(t, "")
+	f := alert.Finding{Check: "email_filter_exfil", Severity: alert.Critical, Message: "Mail redirect", Timestamp: time.Now()}
+	var before string
+	for _, tc := range []struct{ address, target, domain, file string }{
+		{"alice@example.com", "alice@example.com", "example.com", ""},
+		{"bob@example.com", "bob@example.com", "example.com", ""},
+		{"bob@example.com", "bob@example.com", "example.com", "/home/bob/etc/filter"},
+		{"bob@example.com", "bob@example.com", "example.com", "/home/bob/etc/filter|team"},
+		{"team|bob@example.com", "team|bob@example.com", "example.com", "/home/bob/etc/filter"},
+		{"a/b@example.com", "", "example.com", ""},
+		{"a/b@example.org", "", "example.org", ""},
+	} {
+		f.Mailbox = tc.address
+		f.FilePath = tc.file
+		s.store.SetLatestFindings([]alert.Finding{f})
+		full := getEnriched(t, s, "")
+		poll := getEnriched(t, s, "fields=version")
+		if len(full.Findings) != 1 || full.Findings[0].MailTarget != tc.target || full.Findings[0].MailDomain != tc.domain {
+			t.Errorf("mailbox %q: want target %q and domain %q, got %+v", tc.address, tc.target, tc.domain, full.Findings)
+		}
+		if poll.Total != 1 || poll.Version != full.Version || poll.Version == before {
+			t.Errorf("mailbox %q: total %d, versions %q, %q, previous %q", tc.address, poll.Total, full.Version, poll.Version, before)
+		}
+		before = poll.Version
+	}
+}
+
 func TestEnrichedFindingsVersionStableAcrossReorderedObservations(t *testing.T) {
 	s := newTestServer(t, "tok")
 	now := time.Now()

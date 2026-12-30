@@ -277,7 +277,11 @@ GET  /api/v1/findings/enriched   Enriched findings with GeoIP, accounts, fix inf
                                  block_ip is set only for checks that report an attacker address,
                                  the same evidence auto-block acts on.
                                  program is set only for findings about a process and is what a
-                                 suppression path pattern matches; empty when no pattern can match
+                                 suppression path pattern matches. It is empty when no pattern can match.
+                                 mail_target is the proposed mailbox or domain for a suppression.
+                                 Escape glob characters to match it literally. mail_domain names
+                                 the domain a rule can cover even when the form cannot offer an
+                                 exact mailbox. Changes to either field update the list version.
 GET  /api/v1/finding-detail      Finding detail with action history (?check=&message=). related holds the
                                  newest 50 history entries of the check; related_truncated marks older ones
 GET  /api/v1/history             Paginated history (?limit=&offset=&from=&to=&severity=&search=&checks=&scope=).
@@ -1851,6 +1855,9 @@ GET  /api/v1/email/held          Forward copies held by the forward guard, each 
 POST /api/v1/email/held/{id}/release   Re-inject a held forward copy to its external recipient (admin scope, CSRF)
 DELETE /api/v1/email/held/{id}   Discard a held forward copy (admin scope, CSRF)
 GET  /api/v1/email/suspensions   Mailboxes and accounts CSM suspended, with live status (admin scope)
+                                 outgoing_pending means a suppression stopped CSM after cPanel
+                                 blocked logins. New sending abuse can stop outgoing mail once
+                                 you remove the rule. Releasing the suspension cancels this step.
 POST /api/v1/email/suspensions/{id}/release  Release a suspension; optional {"false_alarm": true} keeps the sending history; 404 when unknown, 409 when already released, 503 when unavailable (admin scope, CSRF)
 GET  /api/v1/email/checks        Email checks the Email page shows, each with its group kind ("" = never grouped) (read scope)
 GET  /api/v1/email/groups        Server-grouped action rows (kind=compromised_account|spam_outbreak|auth_failure|queue_alert|malware) with from/to/limit (read scope)

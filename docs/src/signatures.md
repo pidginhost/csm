@@ -98,7 +98,7 @@ A valid ruleset whose rules are all disabled loads as an empty set, including on
 A suppression rule silences a known false positive. You can create one in four ways:
 
 - On the Findings page, click the suppress button on any finding. The path pattern is a glob. The dialog pre-fills the finding's own file with `[`, `]`, `*`, `?` and `\` escaped, so the rule matches that file only. For a finding about a process it pre-fills the running program instead, or nothing when the program is not known. For a mail finding without a file it pre-fills the mailbox or domain.
-- On the Findings page with several findings selected, bulk Suppress creates one rule per selected file, program, mailbox or domain. Both forms skip program names with line breaks or trailing whitespace because the form can change the name.
+- On the Findings page with several findings selected, bulk Suppress creates one rule per selected file, program, mailbox or domain. It warns and stops if a rule would also hide an unselected finding, including a mailbox in a selected domain. Both forms skip program names with line breaks or trailing whitespace because the form can change the name.
 - On the Rules page, manage suppression rules directly.
 - Through the API, call `POST /api/v1/suppressions`.
 
@@ -126,13 +126,17 @@ For a check whose name starts with `email_` or `mail_`, the path pattern can als
 
 - `user@example.com` matches findings about that mailbox. `*@example.com` matches every mailbox of the domain.
 - `example.com` matches the domain and its mailboxes, but not its subdomains. Use it for `email_spam_outbreak`, which names only a domain.
-- Letter case does not matter. A finding that names neither a mailbox nor a domain needs a rule for the whole check.
+- Case does not matter for ASCII letters. Other characters must match exactly.
+- For a guessed cPanel login, use `user@example.com` even if the login used `user+example.com` or `user%example.com`. A bare account name does not identify a mailbox.
+- A lone `*` does not match mailboxes or domains. Use the whole-check option to mute every finding of that check.
 
-A rule for one of these checks also stops its mail response: `email_compromised_account`, `email_cloud_relay_abuse`, `email_spam_outbreak`, `email_mailbox_compromise` and `mail_account_compromised`. Name the mailbox or domain of the false positive, so the others stay protected. The web interface warns before you mute one of these checks as a whole.
+A rule for one of these checks also stops its mail response: `email_compromised_account`, `email_cloud_relay_abuse`, `email_spam_outbreak`, `email_mailbox_compromise` and `mail_account_compromised`. Name the mailbox or domain of the false positive, so the others stay protected. The web interface warns before you mute a whole check, including when you import rules.
 
 - A mailbox can be suspended for more than one of these findings. A rule for one check does not cover the others.
+- Muting a mail filter finding keeps that redirect out of the evidence for a mailbox compromise. The web interface warns before you mute all such findings.
 - A rule does not lift a suspension already in place. Release it on the Email page.
-- After you delete the rule, CSM suspends the mailbox the next time it sends abuse.
+- CSM records a muted compromise once. After you delete the rule, new sending abuse can trigger suspension even while repeat alerts are quiet. A login or a filter scan alone does not replay the muted send.
+- If you mute the finding after cPanel stops logins, CSM keeps the login restriction available for release. After you unmute it, new abuse can stop outgoing mail too.
 - If CSM cannot read the rules, the live mail monitor still suspends abused mailboxes.
 
 ### Path patterns for process findings

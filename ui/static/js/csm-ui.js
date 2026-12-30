@@ -930,8 +930,14 @@ CSM.suppressionRequest = function(check, scope, pattern, reason, defaultReason) 
 // Muting one of these checks as a whole also turns its mail response off.
 var MAIL_RESPONSE_CHECKS = ['email_compromised_account', 'email_cloud_relay_abuse', 'email_spam_outbreak', 'email_mailbox_compromise', 'mail_account_compromised'];
 CSM.suppressionMailWarning = function(check) {
+    if (check === 'email_filter_exfil') {
+        return 'This stops CSM from using mail redirects as compromise evidence for every mailbox on the server. To mute one false positive, enter its file, mailbox or domain instead.';
+    }
     if (MAIL_RESPONSE_CHECKS.indexOf(check) < 0) return '';
-    return 'CSM will no longer suspend or hold mail for this finding on every mailbox of this server. To mute one false positive, enter its mailbox or domain instead.';
+    if (check === 'email_spam_outbreak') {
+        return 'This turns off outgoing mail holds for this check for every mailbox on the server. To mute one false positive, enter its domain instead.';
+    }
+    return 'This turns off the mail response to this check for every mailbox on the server. To mute one false positive, enter its mailbox or domain instead.';
 };
 
 CSM.suppressionSummary = function(check, scope, pattern) {

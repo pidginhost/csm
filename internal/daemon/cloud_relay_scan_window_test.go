@@ -130,7 +130,7 @@ func TestScanRetroHourMatchesRealtime(t *testing.T) {
 		ip := fmt.Sprintf("192.0.2.%d", 10+i)
 		at := base.Add(age)
 		lines = append(lines, eximLine(at, user, retroTestPTR, ip, "x"))
-		if got := cloudRelayObserve(cfg, user, ip, retroTestPTR, at); len(got) != 0 {
+		if got := cloudRelayObserve(cfg, user, ip, retroTestPTR, at).findings; len(got) != 0 {
 			t.Fatalf("realtime counted a send already one hour old: %+v", got)
 		}
 	}

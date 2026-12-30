@@ -460,7 +460,7 @@ func TestRevokeBareAccount(t *testing.T) {
 			stubGeo(t, map[string]string{"203.0.113.5": "LK", "198.51.100.7": "IN", "192.0.2.9": "NG"})
 			var got []alert.Finding
 			for i, ip := range []string{"203.0.113.5", "198.51.100.7", "192.0.2.9"} {
-				got = senderProfileObserve(cloudRelayTestConfig(), "alice", ip, []string{"rcpt@example.net"}, senderTestNow.Add(time.Duration(i)*time.Minute))
+				got = senderProfileObserve(cloudRelayTestConfig(), "alice", ip, []string{"rcpt@example.net"}, senderTestNow.Add(time.Duration(i)*time.Minute)).findings
 			}
 			return compromiseFindings(got)
 		},
@@ -505,7 +505,7 @@ func TestRevokeCloudRelayAbuse(t *testing.T) {
 			d.knownCustomers.NoteTrusted("203.0.113.20", knownCustomerSMTP, "bob@example.com", now, serviceLog)
 			var found []alert.Finding
 			for _, ip := range []string{"198.51.100.5", "198.51.100.6", "198.51.100.5"} {
-				found = cloudRelayObserve(cloudRelayTestConfig(), user, ip, "ec2-198-51-100-5.compute.amazonaws.com", senderTestNow)
+				found = cloudRelayObserve(cloudRelayTestConfig(), user, ip, "ec2-198-51-100-5.compute.amazonaws.com", senderTestNow).findings
 			}
 			if len(found) != 1 || found[0].Check != "email_cloud_relay_abuse" {
 				t.Fatalf("cloud relay gave %+v; want one finding", found)

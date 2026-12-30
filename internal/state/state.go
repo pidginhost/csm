@@ -22,6 +22,7 @@ import (
 	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/metrics"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -2093,38 +2094,62 @@ func (s *Store) IsSuppressed(f alert.Finding, rules []SuppressionRule) bool {
 	return false
 }
 
-func mailCheck(check string) bool {
-	return strings.HasPrefix(check, "email_") || strings.HasPrefix(check, "mail_")
+// Keep the spelling used for login tracking in the finding. Only a
+// suppression needs to name the same mailbox as the suspension.
+func mailRuleNames(f alert.Finding) (mailbox, domain string) {
+	if !strings.HasPrefix(f.Check, "email_") && !strings.HasPrefix(f.Check, "mail_") {
+		return "", ""
+	}
+	mailbox = f.Mailbox
+	if f.Check == "mail_account_compromised" && strings.ContainsAny(mailbox, platform.CPanelLoginSeparators) && platform.Detect().IsCPanel() {
+		mailbox = platform.CPanelLoginMailbox(mailbox)
+	}
+	_, domain = alert.SplitEmail(mailbox)
+	if domain == "" {
+		mailbox = ""
+	}
+	return mailbox, cmp.Or(f.Domain, domain)
 }
 
-// MailRuleTarget is the mailbox, or else the domain, that a rule for this
-// mail finding can name. It is empty for every other finding.
-func MailRuleTarget(f alert.Finding) string {
-	if !mailCheck(f.Check) {
-		return ""
+// MailRuleTargets gives the form its narrowest exact target. Bulk selection
+// also needs the domain a rule could cover, even when the form cannot
+// preserve the mailbox. Never widen such a mailbox to a domain by default.
+func MailRuleTargets(f alert.Finding) (target, domain string) {
+	mailbox, domain := mailRuleNames(f)
+	if !strings.Contains(domain, ".") || strings.Contains(domain, "@") || !mailFormName(domain) {
+		domain = ""
 	}
-	return cmp.Or(f.Mailbox, f.Domain)
+	if !mailFormName(mailbox) {
+		return "", domain
+	}
+	return cmp.Or(mailbox, domain), domain
+}
+
+// A slash marks a path. HTML changes NUL and line breaks, and JavaScript
+// trims U+FEFF in addition to the API's whitespace checks.
+func mailFormName(name string) bool {
+	return !strings.ContainsAny(name, "/\r\n\x00") && strings.TrimSpace(name) == name && strings.Trim(name, "\ufeff") == name
 }
 
 // mailRuleMatches lets a rule for a mail check name a mailbox or a domain
 // where other rules name a path. A pattern without "@" or "." names neither:
 // a lone "*" saved for a mail check must not start covering every mailbox.
 func mailRuleMatches(pattern string, f alert.Finding) bool {
-	if !mailCheck(f.Check) || strings.Contains(pattern, "/") {
+	if strings.Contains(pattern, "/") {
 		return false
 	}
-	name := f.Mailbox
+	name, domain := mailRuleNames(f)
 	if !strings.Contains(pattern, "@") {
 		if !strings.Contains(pattern, ".") {
 			return false
 		}
-		name = f.Domain
-		if _, domain, ok := strings.Cut(f.Mailbox, "@"); name == "" && ok {
-			name = domain
-		}
+		name = domain
 	}
-	matched, _ := filepath.Match(strings.ToLower(pattern), strings.ToLower(name))
-	return name != "" && matched
+	if name == "" {
+		return false
+	}
+	matched, _ := filepath.Match(store.FoldMailName(pattern), store.FoldMailName(name))
+	return matched
 }
 
 // processTextChecks names the checks that report a process with a command line

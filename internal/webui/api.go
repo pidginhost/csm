@@ -269,6 +269,7 @@ type enrichedFinding struct {
 	// MailTarget is the mailbox or domain a suppression rule for a mail
 	// finding can name.
 	MailTarget string `json:"mail_target,omitempty"`
+	MailDomain string `json:"mail_domain,omitempty"`
 	// BlockIP is the attacker address an operator may block from this
 	// finding; empty for checks that do not report one.
 	BlockIP string `json:"block_ip,omitempty"`
@@ -347,10 +348,12 @@ func (s *Server) apiFindingsEnriched(w http.ResponseWriter, r *http.Request) {
 		if state.ProgramOnly(f.Check) {
 			program = &f.Program
 		}
+		mailTarget, mailDomain := state.MailRuleTargets(f)
 		items = append(items, enrichedFinding{
 			Key:           f.Key(),
 			Program:       program,
-			MailTarget:    state.MailRuleTarget(f),
+			MailTarget:    mailTarget,
+			MailDomain:    mailDomain,
 			Severity:      severityLabel(f.Severity),
 			Check:         f.Check,
 			Message:       f.Message,
@@ -435,8 +438,8 @@ func sortEnrichedBySeverity(items []enrichedFinding) {
 	})
 }
 
-// enrichedFindingsVersion changes when the listed findings, their severities
-// or their file content do. A client that polls only to learn whether the
+// enrichedFindingsVersion changes when the listed findings, their severities,
+// suppression targets or file content do. A client that polls to learn whether the
 // list changed asks for ?fields=version and compares. ip_reputation rows are identified by
 // their message, which carries the merged sources.
 func enrichedFindingsVersion(items []enrichedFinding) string {
@@ -449,6 +452,11 @@ func enrichedFindingsVersion(items []enrichedFinding) string {
 		id += "|" + f.Severity + "|" + f.ContentSHA256
 		if f.Program != nil {
 			id += "|" + *f.Program
+		}
+		if f.MailTarget != "" || f.MailDomain != "" {
+			// A filter file takes precedence over the mailbox in the dialog.
+			// Both names can contain the field separator.
+			id += fmt.Sprintf("|%q|%q|%q", f.FilePath, f.MailTarget, f.MailDomain)
 		}
 		ids = append(ids, id)
 	}

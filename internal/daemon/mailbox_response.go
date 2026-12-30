@@ -95,13 +95,11 @@ func uapiResultError(out []byte) error {
 
 // maybeSuspendMailbox stops one abused credential seen sending: it suspends
 // the mailbox's logins, which also ends its SMTP authentication, and its
-// outgoing mail. at is when the abuse was logged. It returns true when
-// sending from the mailbox was stopped.
-func maybeSuspendMailbox(cfg *config.Config, mailbox, check, reason string, at time.Time) bool {
-	stopped := respondToCompromise(cfg, mailboxCompromise{
+// outgoing mail. at is when the abuse was logged.
+func maybeSuspendMailbox(cfg *config.Config, mailbox, check, reason string, at time.Time) mailResponseResult {
+	return compromiseResponse(cfg, mailboxCompromise{
 		Subject: mailbox, Check: check, Reason: reason, Evidence: evidenceSending, At: at,
 	})
-	return stopped
 }
 
 // cpanelMailBackend suspends through cPanel's uapi and whmapi1.
@@ -337,6 +335,7 @@ func suspendCPanelMailbox(c mailboxCompromise) (store.MailboxSuspension, error) 
 	}
 	var applied []string
 	var errs []error
+	var interrupted bool
 	flags, statusErr := cpanelMailboxFlags(user)
 	before := flags[store.MailboxEvidenceKey(c.Subject)]
 	if statusErr != nil {
@@ -346,16 +345,15 @@ func suspendCPanelMailbox(c mailboxCompromise) (store.MailboxSuspension, error) 
 		fmt.Fprintf(os.Stderr, "[%s] auto-suspend: mailbox state for %s unreadable (%v); suspending anyway\n", stamp, c.Subject, statusErr)
 	}
 	for _, fn := range []string{store.AppliedSuspendLogin, store.AppliedSuspendOutgoing} {
-		owned := c.Previous.Account == user && slices.Contains(c.Previous.Applied, fn)
+		// The caller retains restrictions CSM already owns. A restriction
+		// still in place is never a new change or a new suspension.
 		if statusErr == nil && before.stillApplied([]string{fn}) {
-			if owned {
-				applied = append(applied, fn)
-			}
 			continue
 		}
 		if err := c.check(); err != nil {
 			// Keep any restriction already applied so Release can undo it.
 			if len(applied) > 0 {
+				interrupted = true
 				break
 			}
 			return store.MailboxSuspension{}, err
@@ -369,7 +367,11 @@ func suspendCPanelMailbox(c mailboxCompromise) (store.MailboxSuspension, error) 
 	}
 	if len(applied) > 0 {
 		fmt.Fprintf(os.Stderr, "[%s] AUTO-SUSPEND: mailbox %s suspended (cPanel user %s)\n", stamp, c.Subject, user)
-		return store.MailboxSuspension{Kind: store.SuspensionKindMailbox, Account: user, Applied: applied}, nil
+		return store.MailboxSuspension{Kind: store.SuspensionKindMailbox, Account: user, Applied: applied, OutgoingPending: interrupted}, nil
+	}
+	if before.login && !before.outgoing && c.Previous.OutgoingPending && c.Previous.Account == user {
+		// Our own login restriction does not mean the outgoing call worked.
+		return c.Previous, errors.Join(errs...)
 	}
 	if before.login || before.outgoing {
 		return store.MailboxSuspension{}, errMailAlreadyRestricted

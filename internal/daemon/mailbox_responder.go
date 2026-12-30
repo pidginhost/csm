@@ -54,6 +54,10 @@ type mailResponseSource struct {
 
 var errMailSuppressed = errors.New("mail response suppressed")
 
+// Muting the incident itself still leaves a report in the ledger. Pausing
+// the source finding instead leaves the response open for another attempt.
+var errMailMuted = fmt.Errorf("incident muted: %w", errMailSuppressed)
+
 func (s *mailResponseSource) check() error {
 	if s == nil || s.cfg == nil {
 		return nil
@@ -93,7 +97,7 @@ func (c mailboxCompromise) check() error {
 		return err
 	}
 	if c.muted() {
-		return errMailSuppressed
+		return errMailMuted
 	}
 	return nil
 }
@@ -158,6 +162,12 @@ func compromiseResponse(cfg *config.Config, c mailboxCompromise) mailResponseRes
 	// response mode does on the mail server: whoever cracked it may have
 	// earned standing on it.
 	mailboxResponseStanding.Load().Revoke(c.Subject)
+	return restrictCompromisedMail(cfg, c)
+}
+
+// A response that was muted can resume during the alert cooldown. Only the
+// detection itself changes login standing and rate correlation.
+func restrictCompromisedMail(cfg *config.Config, c mailboxCompromise) mailResponseResult {
 	now := time.Now()
 	stamp := now.Format("2006-01-02 15:04:05")
 	if cfg == nil || !cfg.AutoResponse.Enabled {
@@ -166,7 +176,7 @@ func compromiseResponse(cfg *config.Config, c mailboxCompromise) mailResponseRes
 	}
 	if c.muted() {
 		fmt.Fprintf(os.Stderr, "[%s] auto-suspend: %s left active, a suppression rule covers %s\n", stamp, c.Subject, c.Check)
-		return mailResponseResult{err: errMailSuppressed}
+		return mailResponseResult{err: errMailMuted}
 	}
 	if cfg.AutoResponseDryRunEnabled() {
 		fmt.Fprintf(os.Stderr, "[%s] auto-suspend: would suspend %s (dry-run)\n", stamp, c.Subject)
@@ -252,7 +262,7 @@ func applyMailResponse(db *store.DB, id string, c mailboxCompromise) mailRespons
 	stamp := time.Now().Format("2006-01-02 15:04:05")
 	backend := activeMailBackend
 	var incidentStart time.Time
-	var uncertain store.MailboxSuspension
+	var retained store.MailboxSuspension
 	var previous store.MailboxSuspension
 	if db != nil {
 		prev, ok, err := db.GetMailboxSuspension(id)
@@ -268,14 +278,15 @@ func applyMailResponse(db *store.DB, id string, c mailboxCompromise) mailRespons
 			// not stop a new response. Suspending again is idempotent.
 			live, statusErr := backend.active([]store.MailboxSuspension{prev})
 			still, known := live[prev.ID]
-			if known && still {
+			// Only a fresh abusive send can finish an interrupted suspension.
+			if known && still && (!prev.OutgoingPending || c.Evidence != evidenceSending) {
 				return mailResponseResult{stopped: true, record: prev}
 			}
 			if statusErr != nil {
 				fmt.Fprintf(os.Stderr, "[%s] auto-suspend: %v; suspending %s again\n", stamp, statusErr, c.Subject)
 			}
-			if !known {
-				uncertain = prev
+			if !known || still {
+				retained = prev
 			} else if _, err := completeMailboxRelease(db, prev, releasedOutsideCSM, false, nil); err == nil {
 				break
 			} else {
@@ -306,7 +317,7 @@ func applyMailResponse(db *store.DB, id string, c mailboxCompromise) mailRespons
 			}
 		}
 	}
-	c.Previous = uncertain
+	c.Previous = retained
 	applied, err := backend.suspend(c)
 	if errors.Is(err, errMailSuppressed) {
 		return mailResponseResult{err: err}
@@ -315,12 +326,15 @@ func applyMailResponse(db *store.DB, id string, c mailboxCompromise) mailRespons
 		return mailResponseResult{stopped: true}
 	}
 	if err != nil {
+		if applied.OutgoingPending {
+			return mailResponseResult{stopped: true, record: applied, err: err}
+		}
 		fmt.Fprintf(os.Stderr, "[%s] auto-suspend: could not stop %s: %v\n", stamp, c.Subject, err)
 		return mailResponseResult{record: store.MailboxSuspension{Backend: backend.name()}, err: err}
 	}
 	mailboxApplied := applied.Kind == store.SuspensionKindMailbox
-	if uncertain.Account == applied.Account {
-		parts := slices.Clone(uncertain.Applied)
+	if retained.Account == applied.Account {
+		parts := slices.Clone(retained.Applied)
 		for _, part := range applied.Applied {
 			if !slices.Contains(parts, part) {
 				parts = append(parts, part)
@@ -332,17 +346,18 @@ func applyMailResponse(db *store.DB, id string, c mailboxCompromise) mailRespons
 		applied.Kind = store.SuspensionKindAccount
 	}
 	rec := store.MailboxSuspension{
-		ID:            id,
-		Backend:       backend.name(),
-		Subject:       c.Subject,
-		Kind:          applied.Kind,
-		Account:       applied.Account,
-		Ref:           applied.Ref,
-		Applied:       applied.Applied,
-		Check:         c.Check,
-		Reason:        c.Reason,
-		SuspendedAt:   time.Now(),
-		IncidentStart: incidentStart,
+		ID:              id,
+		Backend:         backend.name(),
+		Subject:         c.Subject,
+		Kind:            applied.Kind,
+		Account:         applied.Account,
+		Ref:             applied.Ref,
+		Applied:         applied.Applied,
+		Check:           c.Check,
+		Reason:          c.Reason,
+		SuspendedAt:     time.Now(),
+		IncidentStart:   incidentStart,
+		OutgoingPending: applied.OutgoingPending,
 	}
 	rec.RecentMailboxSuspensions = updatedMailboxSuspensionHistory(previous, rec, mailboxApplied)
 	result := mailResponseResult{stopped: true, changed: true, record: rec}
@@ -466,17 +481,12 @@ func dryRunMailOp(subject string) string {
 	return "respond.hold_outgoing_mail"
 }
 
-const cpanelLoginSeparators = "+%"
-
 // loginMailbox turns cPanel's alternative login forms, user+domain and
 // user%domain, into the mailbox address they name. Those spellings are
 // literal account names on Stalwart.
 func loginMailbox(name string) string {
-	if strings.Contains(name, "@") || activeMailBackend.name() != "cpanel" {
-		return name
-	}
-	if i := strings.LastIndexAny(name, cpanelLoginSeparators); i > 0 && strings.Contains(name[i+1:], ".") {
-		return name[:i] + "@" + name[i+1:]
+	if activeMailBackend.name() == "cpanel" {
+		return platform.CPanelLoginMailbox(name)
 	}
 	return name
 }
@@ -490,7 +500,7 @@ func mailboxLoginNames(account string) []string {
 	if !ok || activeMailBackend.name() != "cpanel" {
 		return names
 	}
-	for _, sep := range cpanelLoginSeparators {
+	for _, sep := range platform.CPanelLoginSeparators {
 		alias := local + string(sep) + domain
 		// Only the address form loses a domain's final dot at login.
 		for _, name := range []string{alias, alias + "."} {
@@ -575,6 +585,7 @@ func listMailboxSuspensions() ([]mailboxSuspensionStatus, error) {
 					break
 				}
 				st.ReleasedAt, st.ReleasedBy = &at, releasedOutsideCSM
+				st.OutgoingPending = false
 			}
 		}
 		unlock()

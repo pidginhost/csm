@@ -147,6 +147,7 @@ type cloudRelayWindow struct {
 	mu        sync.Mutex
 	events    []cloudRelayEvent
 	firedAt   time.Time // last Critical emission; dedup guard
+	response  *sendResponse
 	lastEvent time.Time // last append — used to garbage-collect idle entries
 }
 
@@ -207,42 +208,39 @@ const (
 	cloudRelayMaxEvents        = 256 // per-user cap; prevents unbounded growth
 )
 
-// parseCloudRelayFinding evaluates an exim acceptance line for the
-// cloud-relay compromise pattern. Called from parseEximLogLine. Returns
-// zero or one finding. Never auto-suspends on its own — emits a finding
-// whose Message embeds the source IP; the existing autoblock + suspend
-// pipeline picks it up by check name.
-func parseCloudRelayFinding(line string, cfg *config.Config) (findings []alert.Finding) {
+// parseCloudRelayFinding evaluates an Exim acceptance line without acting
+// while the detector holds the mailbox lock.
+func parseCloudRelayFinding(line string, cfg *config.Config, now time.Time) (detection sendDetection) {
 	// Only care about authenticated outbound acceptance lines.
 	if !strings.Contains(line, " <= ") || !strings.Contains(line, "A=dovecot_") {
-		return nil
+		return detection
 	}
-	return cloudRelayObserve(cfg, extractAuthUser(line), eximlog.ClientIP(line), extractEximHostname(line), logNow())
+	return cloudRelayObserve(cfg, extractAuthUser(line), eximlog.ClientIP(line), extractEximHostname(line), now)
 }
 
 // cloudRelayObserve evaluates one authenticated send by user from ip, whose
 // reverse DNS name is ptr, for the cloud-relay compromise pattern.
-func cloudRelayObserve(cfg *config.Config, user, ip, ptr string, now time.Time) (findings []alert.Finding) {
+func cloudRelayObserve(cfg *config.Config, user, ip, ptr string, now time.Time) (detection sendDetection) {
 	if user == "" {
-		return nil
+		return detection
 	}
 	if isHighVolumeSender(user, cfg.EmailProtection.HighVolumeSenders) {
-		return nil
+		return detection
 	}
 	if isCloudRelayAllowed(user, cfg.EmailProtection.CloudRelay.AllowUsers, cfg.EmailProtection.CloudRelay.AllowDomains) {
-		return nil
+		return detection
 	}
 	if !isCloudProviderPTR(ptr) {
-		return nil
+		return detection
 	}
 	if ip == "" {
 		// Without an IP we can't dedup distinct sources; bail silently
 		// so we don't count half-parsed records toward the threshold.
-		return nil
+		return detection
 	}
 
 	// Registered before the unlock defer so owner I/O runs after it.
-	defer func() { stampMailAccountOwner(findings, user) }()
+	defer func() { stampMailAccountOwner(detection.findings, user) }()
 	unlock := lockMailResponse(evidenceAddressLock(activeMailBackend.name(), user))
 	defer unlock()
 	w := lockCloudRelayWindowForUpdate(user, now)
@@ -266,9 +264,10 @@ func cloudRelayObserve(cfg *config.Config, user, ip, ptr string, now time.Time) 
 	w.events = append(w.events, cloudRelayEvent{at: now, ip: ip, ptr: ptr})
 	w.lastEvent = now
 
-	// Already fired recently for this user? Dedup.
-	if !w.firedAt.IsZero() && now.Sub(w.firedAt) < cloudRelayDedupCooldown {
-		return nil
+	// A muted send still has to meet the thresholds on retry.
+	recent := !w.firedAt.IsZero() && now.Sub(w.firedAt) < cloudRelayDedupCooldown
+	if recent && (w.response == nil || !w.response.muted.Load()) {
+		return detection
 	}
 
 	// Evaluate thresholds.
@@ -279,10 +278,16 @@ func cloudRelayObserve(cfg *config.Config, user, ip, ptr string, now time.Time) 
 	multiIPBurst := len(w.events) >= cloudRelayMinEvents && len(distinctIPs) >= cloudRelayMinDistinctIP
 	volumeBurst := len(w.events) >= cloudRelayHighVolumeEvents
 	if !multiIPBurst && !volumeBurst {
-		return nil
+		return detection
 	}
 
+	if recent {
+		detection.response = w.response
+		return detection
+	}
 	w.firedAt = now
+	w.response = &sendResponse{subject: user, check: cloudRelayCheck, reason: cloudRelayReason}
+	detection.response = w.response
 
 	// Build an IP list for the details (newest first, deduped).
 	seen := make(map[string]struct{}, len(w.events))
@@ -321,9 +326,9 @@ func cloudRelayObserve(cfg *config.Config, user, ip, ptr string, now time.Time) 
 	)
 
 	mailbox, domain, _ := splitMailAccount(user)
-	return []alert.Finding{{
+	detection.findings = []alert.Finding{{
 		Severity:  alert.Critical,
-		Check:     "email_cloud_relay_abuse",
+		Check:     cloudRelayCheck,
 		Message:   message,
 		Details:   truncateDaemon(details, 800),
 		SourceIP:  ips[0],
@@ -334,10 +339,16 @@ func cloudRelayObserve(cfg *config.Config, user, ip, ptr string, now time.Time) 
 		Domain:       domain,
 		LoginAccount: user,
 	}}
+	return detection
 }
 
+const (
+	cloudRelayCheck  = "email_cloud_relay_abuse"
+	cloudRelayReason = "authenticated sends from several cloud-provider addresses"
+)
+
 func handleCloudRelayCredentialAbuse(cfg *config.Config, authUser string, at time.Time) {
-	respondToMailboxCompromise(cfg, authUser, "email_cloud_relay_abuse", "authenticated sends from several cloud-provider addresses", at)
+	respondToMailboxCompromise(cfg, authUser, cloudRelayCheck, cloudRelayReason, at)
 }
 
 // retroCloudRelayResponse responds to a startup-scan finding as of the logged

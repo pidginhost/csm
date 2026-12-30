@@ -64,7 +64,7 @@ function linkedFindingGone() {
 // A key can outlive a file replacement. Never carry a selection over to new
 // content, or from the file checkbox to a finding that just arrived.
 function findingIdentity(row) {
-    return JSON.stringify([row.dataset.key, row.dataset.filepath, row.dataset.program, row.dataset.account, row.dataset.contentSha256]);
+    return JSON.stringify([row.dataset.key, row.dataset.filepath, row.dataset.program, row.dataset.mailTarget, row.dataset.mailDomain, row.dataset.account, row.dataset.contentSha256]);
 }
 
 function rowFocusID(row) {
@@ -190,6 +190,7 @@ function renderFindings(data) {
             ' data-filepath="' + CSM.esc(f.file_path || '') + '"' +
             (f.program === undefined ? '' : ' data-program="' + CSM.esc(f.program) + '"') +
             ' data-mail-target="' + CSM.esc(f.mail_target || '') + '"' +
+            ' data-mail-domain="' + CSM.esc(f.mail_domain || '') + '"' +
             ' data-content-sha256="' + CSM.esc(f.content_sha256 || '') + '"' +
             ' data-account="' + CSM.esc(f.account || '') + '"' +
             ' data-block-ip="' + CSM.esc(f.block_ip || '') + '"' +
@@ -848,6 +849,7 @@ function selectedItems() {
             file_path: row.getAttribute('data-filepath') || '',
             program: row.getAttribute('data-program'),
             mail_target: row.getAttribute('data-mail-target') || '',
+            mail_domain: row.getAttribute('data-mail-domain') || '',
             content_sha256: row.getAttribute('data-content-sha256') || '',
             fixable: row.getAttribute('data-hasFix') === 'true'
         };
@@ -934,19 +936,25 @@ function bulkAction(action) {
     }
 }
 
-// bulkSuppress creates one rule per check and file, program, mailbox or
-// domain. A finding without any is skipped: its only rule would hide the whole check, which stays a
-// deliberate choice made from that one finding.
+// The server folds only ASCII letters in mail names. Bulk rules are literal,
+// so compare the names before escaping glob characters.
+function mailRuleID(check, name) {
+    return check + '\u0000' + name.replace(/[A-Z]/g, function(c) { return c.toLowerCase(); });
+}
+
+// A check-wide rule stays a deliberate choice on one finding.
 var _bulkSuppressInFlight = false;
 function bulkSuppress(items) {
     if (_bulkSuppressInFlight) return;
-    var seen = new Set(), rules = [], skipped = 0, programs = false;
+    var paths = new Set(), mail = new Set(), rules = [], skipped = 0, programs = false;
     for (var i = 0; i < items.length; i++) {
         var item = items[i];
         var pattern = suppressDefaultPattern(item.message, item.file_path, item.program, item.mail_target);
         if (!pattern) { skipped++; continue; }
         if (item.program) programs = true;
-        var id = item.check + '\u0000' + pattern;
+        var mailRule = item.mail_target && !item.file_path && !item.program;
+        var seen = mailRule ? mail : paths;
+        var id = mailRule ? mailRuleID(item.check, item.mail_target) : item.check + '\u0000' + pattern;
         if (seen.has(id)) continue;
         seen.add(id);
         var rule = CSM.suppressionRequest(item.check, 'path', pattern, '', 'Suppressed from findings page');
@@ -971,16 +979,21 @@ function bulkSuppress(items) {
         return findingsTable && findingsTable.allRows.some(function(entry) {
             var data = entry.row.dataset;
             if (selected.has(data.key)) return false;
-            return seen.has(data.check + '\u0000' + suppressDefaultPattern(data.message, data.filepath, data.program, data.mailTarget));
+            // A domain covers every mailbox in it, including findings that
+            // also have a file and would default to a path rule themselves.
+            if (mail.size && (mail.has(mailRuleID(data.check, data.mailTarget)) ||
+                mail.has(mailRuleID(data.check, data.mailDomain)))) return true;
+            return paths.has(data.check + '\u0000' + suppressDefaultPattern(data.message, data.filepath, data.program, data.mailTarget));
         });
     }
     if (coversOthers()) {
-        CSM.toast('A rule would suppress unselected findings. Select all findings for that check and file first.', 'warning');
+        CSM.toast('A rule would suppress unselected findings. Select all findings it covers first.', 'warning');
         return;
     }
-    var question = 'Create ' + rules.length + ' suppression rule(s)?\n\nOne rule per check and file: matching findings are hidden, and their alerts and remediation stop. IP blocking is not affected.';
+    var question = 'Create ' + rules.length + ' suppression rule(s)?\n\nMatching findings are hidden, and their alerts and remediation stop. IP blocking is not affected.';
+    if (mail.size) question += '\n\nMail rules also stop the mail response for matching findings. A domain covers every mailbox in that domain.';
     if (programs) question += '\n\n' + PROGRAM_RULE;
-    if (skipped) question += '\n\n' + skipped + ' selected finding(s) without a file or a known program are skipped.';
+    if (skipped) question += '\n\n' + skipped + ' selected finding(s) without a file, known program, mailbox or domain are skipped.';
     _bulkSuppressInFlight = true;
     CSM.confirm(question).then(function() {
         var saved = 0, warnings = [];

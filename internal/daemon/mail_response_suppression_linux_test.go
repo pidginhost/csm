@@ -12,9 +12,37 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/stalwartapi"
+	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 )
+
+func TestDispatchedMailRulesForCPanelLoginAliases(t *testing.T) {
+	for _, alias := range []string{"real+victim.example", "real%victim.example"} {
+		for _, pattern := range []string{mutedMailbox, "victim.example", "other@victim.example"} {
+			t.Run(alias+"/"+pattern, func(t *testing.T) {
+				useHost(t, platform.PanelCPanel, platform.MTAExim)
+				db, calls := evidenceCase(t)
+				f := stolenLogin(alias, alert.Critical)
+				f.BruteForced = true
+				d := suppressionTestDaemon(t, eximAutoHoldConfig(), []state.SuppressionRule{{Check: f.Check, PathPattern: pattern}})
+				got := d.respondToMailEvidence(checks.ResponseConfig(d.cfg, d.store), []alert.Finding{f}, stolenLoginResponses)
+				e, err := db.GetMailboxEvidence(mutedMailbox)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if pattern == "other@victim.example" {
+					if len(got) != 1 || len(*calls) != 2 || len(e.Signals) != 1 {
+						t.Fatalf("unrelated rule stopped the response: %+v, calls = %v, evidence = %+v", got, *calls, e)
+					}
+				} else if len(got) != 0 || len(*calls) != 0 || len(e.Signals) != 0 {
+					t.Fatalf("muted login triggered a response: %+v, calls = %v, evidence = %+v", got, *calls, e)
+				}
+			})
+		}
+	}
+}
 
 func TestMailAuthRecoveryIgnoresAlertSuppression(t *testing.T) {
 	const check = "mail_auth_backend_degraded"
@@ -141,15 +169,27 @@ func TestStandingUsesCurrentIncidentRules(t *testing.T) {
 			observeMailboxSignal(d.cfg, f.Mailbox, newCountry("DE", time.Now()))
 			update := changeStandingRule(t, d, incident, change)
 			calls := stubMailboxActions(t, func(args []string) ([]byte, error) {
-				if uapiFn(args) == store.AppliedSuspendOutgoing {
+				if change == "mute" && uapiFn(args) == store.AppliedSuspendOutgoing {
 					update()
 				}
 				return uapiOK()
 			})
-			got := d.respondToMailEvidence(d.cfg, []alert.Finding{f}, mailFilterEvidence)
-			onlyIncident(t, got)
-			if len(*calls) != 2 || uapiFn((*calls)[0]) != store.AppliedSuspendLogin || uapiFn((*calls)[1]) != store.AppliedSuspendOutgoing {
-				t.Fatalf("mail calls = %v, want login and outgoing mail suspended", *calls)
+			respond := func(cfg *config.Config, findings []alert.Finding) []alert.Finding {
+				got := mailFilterEvidence(cfg, findings)
+				// An existing mute prevents both calls. Change the rule as
+				// the incident returns, before the standing decision.
+				if change != "mute" {
+					update()
+				}
+				return got
+			}
+			report := onlyIncident(t, d.respondToMailEvidence(d.cfg, []alert.Finding{f}, respond))
+			if change == "mute" {
+				if !slices.Equal(uapiFns(*calls), []string{store.AppliedSuspendLogin, store.AppliedSuspendOutgoing}) || !strings.HasPrefix(report.Message, "Suspended") {
+					t.Fatalf("mail calls = %v, want login and outgoing mail suspended: %+v", *calls, report)
+				}
+			} else if len(*calls) != 0 || !strings.Contains(report.Details, "suppression rule") {
+				t.Fatalf("already muted incident = %+v, mail calls = %v", report, *calls)
 			}
 			if hasRow(d.loginStanding, standingIP, f.Mailbox) {
 				t.Error("confirmed compromise kept mailbox login standing")
