@@ -45,6 +45,7 @@ func TestFirewallStartupRecoversBeforeApply(t *testing.T) {
 			}
 			cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: dir}
 			d := New(cfg, nil, nil, "")
+			t.Cleanup(d.fwJournal.close)
 			applyFailure := errors.New("fixture apply failure")
 			d.startFirewallUsing(firewallStartupOps{
 				newEngine: func(cfg *firewall.FirewallConfig, path string) (*firewall.Engine, error) {

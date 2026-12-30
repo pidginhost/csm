@@ -53,7 +53,7 @@ func TestFirewallStartupRemovesARowAnEarlierStartMarked(t *testing.T) {
 	}
 	var asked []string
 	d := New(cfg, nil, nil, "")
-	t.Cleanup(func() { close(d.stopCh) })
+	defer stopTestFirewall(d)
 	d.startFirewallUsing(firewallStartupOps{
 		newEngine: firewall.NewEngine,
 		unproven: func(ids []string) ([]string, error) {
@@ -127,6 +127,7 @@ func TestFirewallStartupMarkedRowsStayHeldWithoutSettlement(t *testing.T) {
 			}
 			writeStartupRows(t, path, rows)
 			d := New(cfg, nil, nil, "")
+			t.Cleanup(d.fwJournal.close)
 			_, err := d.prepareFirewall(cfg.Firewall, firewallStartupOps{
 				newEngine:  firewall.NewEngine,
 				leaseFloor: func() (time.Time, error) { return time.Time{}, nil },
@@ -190,6 +191,7 @@ func TestFirewallStartupMarkedRowsRetryFreshEngines(t *testing.T) {
 				}
 			}
 			d := New(cfg, nil, nil, "")
+			t.Cleanup(d.fwJournal.close)
 			var engines []*firewall.Engine
 			reads, removals, applies := 0, 0, 0
 			ops := firewallStartupOps{

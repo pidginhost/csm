@@ -89,8 +89,8 @@ type centralBlocks struct {
 	unread      error
 	deferred    deferredClaims
 	deferredErr error
-	// All promotions in this request, including replayed claims, share one warning.
-	extensionPending firewall.PendingAudit
+	// All changes in this request, including replayed claims, share one warning.
+	audit autoBlockAudit
 }
 
 // loadCentralBlocks never fails a caller: a missing or damaged file holds no
@@ -466,7 +466,7 @@ func (claims *centralBlocks) settleClaimStrike(cfg *config.Config, blocker IPBlo
 		reason, detail := repeatBlockReason(cfg, ip, tracker)
 		progress()
 		now := autoBlockNow()
-		if !now.Before(c.ExpiresAt) || !lengthenRepeatBlock(blocker, ip, reason, findingID, end.Sub(now), expected, &claims.extensionPending) {
+		if !now.Before(c.ExpiresAt) || !lengthenRepeatBlock(blocker, ip, reason, findingID, end.Sub(now), expected, &claims.audit) {
 			return expiry, "", false
 		}
 		expiry, notice = end, detail

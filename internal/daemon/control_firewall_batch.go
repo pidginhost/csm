@@ -1095,12 +1095,7 @@ var applyFirewallEngine = func(d *Daemon) error {
 	if d.fwEngine == nil {
 		return fmt.Errorf("firewall engine is unavailable")
 	}
-	settlement, _ := compareFirewallActions(d.fwEngine)
-	if err := d.fwEngine.Apply(); err != nil {
-		return err
-	}
-	finishFirewallActions(d.fwEngine, settlement)
-	return nil
+	return d.fwEngine.Apply()
 }
 
 type firewallRollbackBaseline struct {

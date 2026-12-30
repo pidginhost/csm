@@ -276,10 +276,16 @@ func TestJournalIntentPrecedesState(t *testing.T) {
 				t.Fatalf("the kernel was asked %d times, not always after the save", len(atSend))
 			}
 			// A crash at either end must read back the right outcome.
-			if phase, detail := rec.verdict(f.j.atBegin, f.at, time.Now()); phase != JournalFailed {
+			// The engine timestamps subnets on its fixture clock. Only
+			// temporary allows get their deadline from the system clock.
+			wall := f.at
+			if tc.operation == "temp_allow" {
+				wall = time.Now()
+			}
+			if phase, detail := rec.verdict(f.j.atBegin, f.at, wall); phase != JournalFailed {
 				t.Fatalf("crash before the save reads as %s: %s", phase, detail)
 			}
-			if phase, detail := rec.verdict(f.j.atFinish, f.at, time.Now()); phase != JournalApplied {
+			if phase, detail := rec.verdict(f.j.atFinish, f.at, wall); phase != JournalApplied {
 				t.Fatalf("crash after the save reads as %s: %s", phase, detail)
 			}
 			for _, row := range f.j.atFinish.Blocked {

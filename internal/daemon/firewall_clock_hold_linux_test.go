@@ -22,6 +22,7 @@ import (
 func TestFirewallStartupHoldsAFarAheadClock(t *testing.T) {
 	cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: t.TempDir()}
 	d := New(cfg, nil, nil, "")
+	t.Cleanup(d.fwJournal.close)
 	saved := time.Now().Add(-3 * time.Hour).Round(0)
 	var held atomic.Bool
 	held.Store(true)

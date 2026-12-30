@@ -29,15 +29,18 @@ func (j *firewallJournal) attach(engine *firewall.Engine, statePath string) {
 		return
 	}
 	if j.db == nil {
+		first := j.err == nil
 		var aside string
 		j.db, aside, j.err = store.OpenFirewallJournal(filepath.Join(statePath, "firewall"))
 		if aside != "" {
 			j.setAside = aside
 			csmlog.Warn("firewall action journal was damaged and a new one was started", "kept", aside)
 		}
+		if first && j.err != nil {
+			csmlog.Warn("firewall action journal unavailable; automatic blocks outside the ledger wait", "err", j.err)
+		}
 	}
 	if j.db == nil {
-		csmlog.Warn("firewall action journal unavailable; automatic blocks outside the ledger wait", "err", j.err)
 		engine.AttachJournal(nil)
 		return
 	}
@@ -68,6 +71,10 @@ func (j *firewallJournal) close() {
 // the history. A journal that could not be opened is tried again.
 func (j *firewallJournal) maintain(engine *firewall.Engine, statePath string, before time.Time) {
 	j.mu.Lock()
+	if j.closed {
+		j.mu.Unlock()
+		return
+	}
 	missing := j.db == nil
 	j.mu.Unlock()
 	if missing {
@@ -98,21 +105,4 @@ func (d *Daemon) maintainFirewallJournal() {
 		before = time.Now().AddDate(0, 0, -cfg.Retention.HistoryDays)
 	}
 	d.fwJournal.maintain(engine, cfg.StatePath, before)
-}
-
-// compareFirewallActions reads what the saved rows say about interrupted
-// changes, before anything moves the rows.
-func compareFirewallActions(engine *firewall.Engine) (*firewall.JournalSettlement, bool) {
-	s, err := engine.CompareOpenActions()
-	if err != nil {
-		csmlog.Warn("interrupted firewall changes could not be read", "err", err)
-	}
-	return s, err == nil
-}
-
-// finishFirewallActions records those outcomes once the rules are applied.
-func finishFirewallActions(engine *firewall.Engine, s *firewall.JournalSettlement) {
-	if err := engine.FinishOpenActions(s); err != nil {
-		csmlog.Warn("interrupted firewall changes stay open until the next check", "err", err)
-	}
 }

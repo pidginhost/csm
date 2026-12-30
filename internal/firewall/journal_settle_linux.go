@@ -3,87 +3,201 @@
 package firewall
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
+	"net/netip"
 	"os"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/nftables"
 )
 
+func newJournalSettlement() *JournalSettlement {
+	return &JournalSettlement{verdicts: make(map[string]journalVerdict)}
+}
+
+// A later change can replace the rows that proved this verdict before
+// the journal accepts the write.
+func (e *Engine) keepVerdictLocked(id string, v journalVerdict) {
+	if e.settlement == nil {
+		e.settlement = newJournalSettlement()
+	}
+	e.settlement.verdicts[id] = v
+}
+
 // CompareOpenActions reads the outcome of every open action from the raw
 // saved rows. It writes nothing: the outcome is true only once an Apply has
-// made the kernel match those rows. Call it before anything moves them.
+// made the kernel match those rows. Keep the result even on a journal error.
 func (e *Engine) CompareOpenActions() (*JournalSettlement, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.journal == nil || e.lifecycle != nil {
+	if !e.journalOn || e.lifecycle != nil {
 		return nil, nil
 	}
-	open, err := e.journal.OpenFirewallActions()
-	if err != nil || len(open) == 0 {
-		return nil, err
+	return e.compareOpenLocked()
+}
+
+func (e *Engine) compareOpenLocked() (*JournalSettlement, error) {
+	s := newJournalSettlement()
+	if e.settlement != nil {
+		maps.Copy(s.verdicts, e.settlement.verdicts)
+		s.raw = e.settlement.raw
 	}
+	var open []JournalRecord
+	var err error
+	if e.journal != nil {
+		open, err = e.journal.OpenFirewallActions()
+		e.journalReadErr = err
+		if err == nil && len(open) == 0 {
+			return newJournalSettlement(), nil
+		}
+	}
+	if s.raw == nil {
+		s.raw = e.journalSnapshotLocked()
+	} else if len(e.settlement.later) > 0 {
+		s.compareRows(e.journalSnapshotLocked(), slices.Collect(maps.Values(e.settlement.later)))
+	}
+	if e.journal != nil && err == nil {
+		s.compare(open)
+	}
+	return s, err
+}
+
+func (e *Engine) journalSnapshotLocked() *journalSnapshot {
 	if resumeErr := e.resumeLeaseLocked(); resumeErr != nil {
 		e.leaseResumed = false // Apply tries again and reports it
 	}
-	state, _, readErr := readClockResetState(e.statePath, "state.json")
+	state, _, err := readClockResetState(e.statePath, "state.json")
 	now := e.expiryNow()
-	s := &JournalSettlement{verdicts: make(map[string]journalVerdict, len(open))}
-	for _, rec := range open {
-		v := journalVerdict{JournalSuperseded, "the saved rows could not be read"}
-		if readErr == nil || rulesetAction(rec.Request.Operation) {
-			v.phase, v.detail = rec.verdict(state, e.leaseAtLocked(now), now)
-		}
-		s.verdicts[rec.Request.ID] = v
-	}
-	return s, nil
+	return &journalSnapshot{state: state, now: now, lease: e.leaseAtLocked(now), unreadable: err != nil}
 }
 
-// FinishOpenActions records the outcomes s holds, after an Apply succeeded.
-// It also closes older rebuilds of the ruleset, which that Apply replaced.
-// An action s does not know stays open.
+// compare turns the original image into small verdicts as soon as the
+// journal can name the actions. A retry never reconsiders a known outcome.
+func (s *JournalSettlement) compare(open []JournalRecord) {
+	if s == nil || s.raw == nil && s.later == nil {
+		return
+	}
+	s.compareRows(s.raw, open)
+	s.raw, s.later = nil, nil
+}
+
+func (s *JournalSettlement) compareRows(view *journalSnapshot, open []JournalRecord) {
+	var index journalRowIndex
+	if view != nil && !view.unreadable {
+		index = indexJournalRows(view.state, open)
+	}
+	for _, rec := range open {
+		id := rec.Request.ID
+		if _, known := s.verdicts[id]; known {
+			continue
+		}
+		if _, later := s.later[id]; later {
+			continue
+		}
+		var v journalVerdict
+		switch {
+		case rulesetAction(rec.Request.Operation):
+			// A failed startup attempt can come after the comparison.
+			v = journalVerdict{JournalSuperseded, journalReplaced}
+		case view == nil:
+			continue
+		case view.unreadable:
+			v = journalVerdict{JournalSuperseded, "the saved rows could not be read"}
+		default:
+			v = index.verdict(rec, index.rows(rec), view.lease, view.now)
+		}
+		s.verdicts[id] = v
+	}
+}
+
+// FinishOpenActions hands the startup verdicts to the running engine after
+// Apply succeeds. Keep any that cannot be committed for the next check.
 func (e *Engine) FinishOpenActions(s *JournalSettlement) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.journal == nil || e.lifecycle != nil {
+	if !e.journalOn || e.lifecycle != nil {
 		return nil
 	}
-	e.openActions = true // until every action below is closed
-	open, err := e.journal.OpenFirewallActions()
-	if err != nil {
-		e.noteJournalLocked(err)
-		return err
+	if s == nil {
+		s = newJournalSettlement()
 	}
-	left := false
+	return e.finishOpenLocked(s)
+}
+
+func (e *Engine) finishOpenLocked(s *JournalSettlement) error {
+	if e.settlement != nil {
+		// The successful Apply itself may still be waiting for its outcome.
+		maps.Copy(s.verdicts, e.settlement.verdicts)
+	}
+	s.later = make(map[string]JournalRecord)
+	e.settlement = s
+	e.openActions = true
+	if e.journal == nil {
+		return nil
+	}
+	_, err := e.finishComparedLocked(nil)
+	return err
+}
+
+// finishComparedLocked separates changes already proven by an Apply from
+// those that still need a live read. A nil pick finishes an Apply.
+func (e *Engine) finishComparedLocked(pick func(JournalRecord) bool) ([]JournalRecord, error) {
+	open, err := e.journal.OpenFirewallActions()
+	e.journalReadErr = err
+	if err != nil {
+		return nil, err
+	}
+	s := e.settlement
+	s.compare(open)
+	if len(open) == 0 && s != nil {
+		clear(s.verdicts)
+	}
+	e.openActions = false
 	var errs []error
+	left := open[:0]
 	for _, rec := range open {
+		if pick != nil && !pick(rec) {
+			e.openActions = true
+			continue
+		}
 		var v journalVerdict
-		known := false
+		var known bool
 		if s != nil {
 			v, known = s.verdicts[rec.Request.ID]
 		}
 		if !known {
+			e.openActions = true
 			if !rulesetAction(rec.Request.Operation) {
-				left = true
-				continue
+				left = append(left, rec)
 			}
-			v.phase, v.detail = rec.verdict(FirewallState{}, time.Time{}, time.Time{})
+			continue
 		}
-		errs = append(errs, e.settleActionLocked(rec, v))
+		if saveErr := e.settleActionLocked(rec, v); saveErr != nil {
+			e.openActions = true
+			errs = append(errs, saveErr)
+		}
 	}
 	err = errors.Join(errs...)
-	e.openActions = left || err != nil
-	return err
+	if err != nil {
+		e.noteJournalLocked(err)
+	}
+	return left, err
 }
 
 // settleActionLocked closes an open action and delivers its audit.
 func (e *Engine) settleActionLocked(rec JournalRecord, v journalVerdict) error {
 	closed, err := e.journal.FinishFirewallAction(rec.Request.ID, v.phase, v.detail, time.Now(), nil)
-	if err == nil {
+	if err != nil {
+		e.keepVerdictLocked(rec.Request.ID, v)
+	} else {
+		if e.settlement != nil {
+			delete(e.settlement.verdicts, rec.Request.ID)
+		}
 		what := rec.Request.Operation + " " + rec.Request.Target
 		switch {
 		case v.phase == JournalSuperseded && !rulesetAction(rec.Request.Operation):
@@ -97,180 +211,359 @@ func (e *Engine) settleActionLocked(rec JournalRecord, v journalVerdict) error {
 	return err
 }
 
-// SettleOpenActions closes, while the firewall runs, each open action whose
-// saved rows and live element agree, then sends the audits still due. One
-// the kernel does not answer for stays open and holds back nothing else.
+// SettleOpenActions retries pending audits and closes each open action
+// whose saved rows and live element agree. Retry the old audits first so
+// a failed acknowledgement is not immediately sent a second time.
 func (e *Engine) SettleOpenActions() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.journal == nil || e.lifecycle != nil {
 		return nil
 	}
-	silent, err := e.settleOpenLocked(func(JournalRecord) bool { return true })
-	due, dueErr := e.journal.UndeliveredFirewallActions()
+	due, readErr := e.journal.UndeliveredFirewallActions()
+	var dueErr error
 	for _, rec := range due {
 		if dueErr = e.deliverJournalAuditLocked(rec); dueErr != nil {
 			break // the next one would wait for the same log
 		}
 		e.noteJournalLocked(nil)
 	}
+	silent, err := e.settleOpenLocked(func(JournalRecord) bool { return true })
+	if readErr != nil {
+		e.journalReadErr = errors.Join(readErr, e.journalReadErr)
+	}
 	if dueErr != nil {
 		e.noteJournalLocked(dueErr)
 	}
-	return errors.Join(silent, err, dueErr)
+	return errors.Join(silent, err, readErr, dueErr)
 }
 
 // settleOpenLocked settles the open actions pick selects. silent is the
 // kernel's failure to answer, err a fault of the journal or the saved rows.
 func (e *Engine) settleOpenLocked(pick func(JournalRecord) bool) (silent, err error) {
-	open, err := e.journal.OpenFirewallActions()
-	if err != nil {
-		return nil, err
-	}
-	e.openActions = len(open) > 0
-	open = slices.DeleteFunc(open, func(rec JournalRecord) bool {
-		return rulesetAction(rec.Request.Operation) || !pick(rec) // only an Apply settles an Apply
-	})
+	open, err := e.finishComparedLocked(pick)
 	if len(open) == 0 {
-		return nil, nil
-	}
-	state, _, err := readClockResetState(e.statePath, "state.json")
-	if err != nil {
 		return nil, err
 	}
-	now := e.expiryNow()
-	live := liveSets{e: e, now: now, lease: e.leaseAtLocked(now), read: map[string]liveSetRead{}}
+	state, _, readErr := readClockResetState(e.statePath, "state.json")
+	if readErr != nil {
+		e.journalReadErr = readErr
+		return nil, errors.Join(err, readErr)
+	}
+	index := indexJournalRows(state, open)
+	live := e.liveSetsLocked(state)
+	var faults, unanswered []error
 	for _, rec := range open {
-		agree, liveErr := live.agree(state, rec)
+		rows := index.rows(rec)
+		agree, liveErr := live.agree(rec, rows)
 		if liveErr != nil {
-			silent = errors.Join(silent, fmt.Errorf("%w: %s %s: %w", ErrActionUnknown, rec.Request.Operation, rec.Request.Target, liveErr))
+			unanswered = append(unanswered, fmt.Errorf("%w: %s %s: %w", ErrActionUnknown, rec.Request.Operation, rec.Request.Target, liveErr))
 			continue
 		}
 		if agree {
-			var v journalVerdict
-			v.phase, v.detail = rec.verdict(state, live.lease, now)
-			err = errors.Join(err, e.settleActionLocked(rec, v))
+			v := index.verdict(rec, rows, live.lease, live.now)
+			if saveErr := e.settleActionLocked(rec, v); saveErr != nil {
+				faults = append(faults, saveErr)
+			}
 		}
 	}
-	return silent, err
+	if err = errors.Join(err, errors.Join(faults...)); err != nil {
+		e.noteJournalLocked(err)
+	}
+	return errors.Join(unanswered...), err
 }
 
-// liveSets reads each kernel set at most once for one settling pass.
+// Index only the requested targets. A heartbeat can have many open
+// records but should walk the saved block list just once.
+type journalRowIndex struct {
+	all     FirewallState
+	targets map[string]*FirewallState
+	summary *JournalSummary
+}
+
+func (idx *journalRowIndex) verdict(rec JournalRecord, rows FirewallState, lease, wall time.Time) (v journalVerdict) {
+	if rec.Request.Operation == "flush" && rec.Summary != nil {
+		if idx.summary == nil {
+			idx.summary = summarizeBlocks(idx.all.Blocked)
+		}
+		v.phase, v.detail = rec.flushVerdict(idx.summary, lease)
+	} else {
+		v.phase, v.detail = rec.verdict(rows, lease, wall)
+	}
+	return v
+}
+
+func indexJournalRows(state FirewallState, open []JournalRecord) journalRowIndex {
+	idx := journalRowIndex{all: state, targets: make(map[string]*FirewallState)}
+	for _, rec := range open {
+		if !summarized(rec.Request.Operation) {
+			for _, target := range rec.Request.targets(rec.Evicted) {
+				idx.targets[target] = &FirewallState{}
+			}
+		}
+	}
+	if len(idx.targets) == 0 {
+		return idx
+	}
+	for _, row := range state.Blocked {
+		if s := idx.targets[journalAddress(row.IP)]; s != nil {
+			s.Blocked = append(s.Blocked, row)
+		}
+	}
+	for _, row := range state.Allowed {
+		if s := idx.targets[journalAddress(row.IP)]; s != nil {
+			s.Allowed = append(s.Allowed, row)
+		}
+	}
+	for _, row := range state.BlockedNet {
+		if s := idx.targets["range "+journalSubnet(row.CIDR)]; s != nil {
+			s.BlockedNet = append(s.BlockedNet, row)
+		}
+	}
+	for _, row := range state.PortAllowed {
+		if s := idx.targets[fmt.Sprintf("port %s:%d/%s", journalAddress(row.IP), row.Port, row.Proto)]; s != nil {
+			s.PortAllowed = append(s.PortAllowed, row)
+		}
+	}
+	return idx
+}
+
+func (idx journalRowIndex) rows(rec JournalRecord) FirewallState {
+	if summarized(rec.Request.Operation) {
+		return idx.all
+	}
+	keys := rec.Request.targets(rec.Evicted)
+	rows := *idx.targets[keys[0]]
+	if len(keys) == 2 && keys[0] != keys[1] {
+		rows.Blocked = slices.Concat(rows.Blocked, idx.targets[keys[1]].Blocked)
+	}
+	return rows
+}
+
+// liveSets reads and indexes each kernel set at most once per pass.
+// Use the same bounded sockets and lifetime proof as the admission probes.
 type liveSets struct {
 	e          *Engine
 	now, lease time.Time
-	read       map[string]liveSetRead
+	read       map[*nftables.Set]*liveSetRead
+	nets       []SubnetEntry
+	flush      func() (bool, error)
 }
 
 type liveSetRead struct {
-	elements []nftables.SetElement
-	err      error
+	members              map[string]nftables.SetElement
+	count                int
+	want, actual         []addrRange
+	before, after, lease time.Time
+	err                  error
 }
 
-func (l liveSets) elements(set *nftables.Set) ([]nftables.SetElement, error) {
-	got, ok := l.read[set.Name]
-	if !ok {
-		if l.e.conn == nil && l.e.liveBlockedDump == nil {
-			got.err = errors.New("nftables connection unavailable")
-		} else {
-			got.elements, got.err = l.e.dumpBlockedSetLocked(set)
-		}
-		l.read[set.Name] = got
-	}
-	return got.elements, got.err
+func (e *Engine) liveSetsLocked(state FirewallState) liveSets {
+	now := e.expiryNow()
+	live := liveSets{e: e, now: now, lease: e.leaseAtLocked(now), read: make(map[*nftables.Set]*liveSetRead), nets: state.BlockedNet}
+	// All interrupted flushes share one comparison of the complete sets.
+	live.flush = sync.OnceValues(func() (bool, error) {
+		return live.agreeBlocks(live.savedBlocks(state.Blocked))
+	})
+	return live
 }
 
-// agree reports whether the kernel holds what the saved rows say about the
-// target of rec.
-func (l liveSets) agree(state FirewallState, rec JournalRecord) (bool, error) {
-	if l.e.setBlocked == nil || l.e.setBlockedNet == nil || l.e.setAllowed == nil {
-		return false, errors.New("the firewall ruleset is not installed")
+func (l liveSets) elements(set *nftables.Set) *liveSetRead {
+	if got := l.read[set]; got != nil {
+		return got
 	}
-	blocks := map[string]bool{}
-	for _, row := range state.Blocked {
-		if !row.Unverified && (row.ExpiresAt.IsZero() || row.ExpiresAt.After(l.lease)) {
-			blocks[journalAddress(row.IP)] = true
+	got := &liveSetRead{}
+	l.read[set] = got
+	var conn *nftables.Conn
+	if l.e.liveBlockedDump == nil {
+		conn, got.err = newLifecycleConn(l.e)
+		if got.err != nil {
+			return got
 		}
 	}
+	l.e.leaseNowLocked()
+	got.before = l.e.lease.at
+	elements, err := l.e.blockSnapshotElementsLocked(conn, set)
+	got.lease = l.e.leaseNowLocked()
+	got.after = l.e.lease.at
+	if err != nil {
+		got.err = err
+		return got
+	}
+	if set.Interval {
+		state := FirewallState{BlockedNet: slices.Clone(l.nets)}
+		l.e.overlayUnverifiedBlockActionsLocked(&state)
+		v4, v6 := subnetIntervalElements(state.BlockedNet, set == l.e.setBlockedNet6, l.now, l.lease)
+		if set == l.e.setBlockedNet6 {
+			v4 = v6
+		}
+		got.want, got.actual = intervalRanges(v4), intervalRanges(elements)
+		return got
+	}
+	got.count = len(elements)
+	got.members = make(map[string]nftables.SetElement, got.count)
+	for _, el := range elements {
+		if ip, ok := blockSetIP(set, el.Key); ok {
+			got.members[ip] = el
+		}
+	}
+	return got
+}
+
+func (l liveSets) savedBlocks(rows []BlockedEntry) map[string]BlockedEntry {
+	// Select the same row Apply would restore, while preserving all of
+	// the original aliases for the journal comparison.
+	blocks := make(map[string]BlockedEntry, len(rows))
+	for _, row := range rows {
+		if l.e.failedBlockActions[row.ActionID] {
+			continue
+		}
+		row.Unverified = row.Unverified || l.e.unverifiedBlockActions[row.ActionID]
+		ip := journalAddress(row.IP)
+		if prev, ok := blocks[ip]; ok {
+			row = preferLongerLivedBlock(prev, row)
+		}
+		blocks[ip] = row
+	}
+	return blocks
+}
+
+func (l liveSets) agree(rec JournalRecord, rows FirewallState) (bool, error) {
 	switch rec.Request.Operation {
 	case "configure_port_allow", "remove_port_allow":
 		return true, nil // port allows reach the kernel with the next Apply
 	case "block_subnet", "unblock_subnet":
-		return l.agreeRange(state, rec.Request.Target)
+		return l.agreeRange(rec.Request.Target)
+	case "remove_allow":
+		return l.agreeAllow(rows.Allowed, rec.Request.Target)
 	case "flush":
-		return l.agreeBlocks(blocks)
+		return l.flush()
 	}
-	for _, ip := range []string{rec.Request.Target, rec.Evicted} {
-		if ip == "" {
-			continue
+	blocks := l.savedBlocks(rows.Blocked)
+	for _, ip := range rec.Request.targets(rec.Evicted) {
+		set := l.e.setBlocked
+		if net.ParseIP(ip).To4() == nil {
+			set = l.e.setBlocked6
 		}
-		if ok, err := l.agreeAddress(l.e.setBlocked, l.e.setBlocked6, ip, blocks[journalAddress(ip)]); !ok || err != nil {
-			return false, err
+		if set == nil {
+			if l.e.setBlocked == nil {
+				return false, errors.New("the firewall ruleset is not installed")
+			}
+			continue // without IPv6 rules the row has no element
+		}
+		got := l.elements(set)
+		if got.err != nil {
+			return false, got.err
+		}
+		row, want := blocks[ip]
+		if !got.agreeBlock(ip, row, want) {
+			return false, nil
 		}
 	}
-	switch rec.Request.Operation {
-	case "allow", "temp_allow", "remove_allow":
-		allowed := slices.ContainsFunc(state.Allowed, func(row AllowedEntry) bool {
-			return journalAddress(row.IP) == journalAddress(rec.Request.Target) && (row.ExpiresAt.IsZero() || row.ExpiresAt.After(l.now))
-		})
-		return l.agreeAddress(l.e.setAllowed, l.e.setAllowed6, rec.Request.Target, allowed)
+	if rec.Request.Operation == "allow" || rec.Request.Operation == "temp_allow" {
+		return l.agreeAllow(rows.Allowed, rec.Request.Target)
 	}
 	return true, nil
 }
 
-func (l liveSets) agreeAddress(v4, v6 *nftables.Set, ip string, want bool) (bool, error) {
-	parsed := net.ParseIP(ip)
-	set, key := v6, []byte(parsed.To16())
-	if ip4 := parsed.To4(); ip4 != nil {
-		set, key = v4, ip4
+func (got *liveSetRead) agreeBlock(ip string, row BlockedEntry, want bool) bool {
+	el, present := got.members[ip]
+	if !want || row.Unverified || !row.ExpiresAt.IsZero() && !row.ExpiresAt.After(got.lease) {
+		return !present
 	}
-	if set == nil || key == nil {
-		return true, nil // without IPv6 rules the row has no element
-	}
-	elements, err := l.elements(set)
-	return err == nil && want == slices.ContainsFunc(elements, func(el nftables.SetElement) bool { return bytes.Equal(el.Key, key) }), err
+	snap := blockSnapshot{at: got.lease, elapsed: got.after}
+	return snap.proves(row, blockObservation{el: el, before: got.before, after: got.after}, present)
 }
 
-func (l liveSets) agreeBlocks(want map[string]bool) (bool, error) {
-	live := 0
+func (l liveSets) agreeAllow(rows []AllowedEntry, target string) (bool, error) {
+	if l.e.setAllowed == nil {
+		return false, errors.New("allowed set unavailable")
+	}
+	set := l.e.setAllowed
+	if net.ParseIP(target).To4() == nil {
+		set = l.e.setAllowed6
+		if set == nil {
+			return true, nil
+		}
+	}
+	got := l.elements(set)
+	ip := journalAddress(target)
+	_, present := got.members[ip]
+	want := slices.ContainsFunc(rows, func(row AllowedEntry) bool {
+		return journalAddress(row.IP) == ip && (row.ExpiresAt.IsZero() || row.ExpiresAt.After(l.now))
+	})
+	return present == want, got.err
+}
+
+func (l liveSets) agreeBlocks(blocks map[string]BlockedEntry) (bool, error) {
+	if l.e.setBlocked == nil {
+		return false, errors.New("blocked set unavailable")
+	}
 	for _, set := range []*nftables.Set{l.e.setBlocked, l.e.setBlocked6} {
 		if set == nil {
 			continue
 		}
-		elements, err := l.elements(set)
-		if err != nil {
-			return false, err
+		got := l.elements(set)
+		if got.err != nil {
+			return false, got.err
 		}
-		for _, el := range elements {
-			if ip, ok := setElementIPString(el.Key); !ok || !want[ip] {
+		n := 0
+		for ip, row := range blocks {
+			if (net.ParseIP(ip).To4() != nil) != (set == l.e.setBlocked) {
+				continue
+			}
+			if !got.agreeBlock(ip, row, true) {
 				return false, nil
 			}
-			live++
-		}
-	}
-	if l.e.setBlocked6 == nil {
-		for ip := range want {
-			if parsed := net.ParseIP(ip); parsed != nil && parsed.To4() == nil {
-				delete(want, ip)
+			if _, live := got.members[ip]; live {
+				n++
 			}
 		}
+		if n != got.count {
+			return false, nil
+		}
 	}
-	return live == len(want), nil
+	return true, nil
 }
 
-func (l liveSets) agreeRange(state FirewallState, cidr string) (bool, error) {
-	prefix, ok := subnetPrefix(cidr)
+func (l liveSets) agreeRange(cidr string) (bool, error) {
+	prefix, ok := subnetPrefix(journalSubnet(cidr))
 	if !ok {
-		return true, nil
+		return false, fmt.Errorf("invalid subnet %q", cidr)
+	}
+	if l.e.setBlockedNet == nil {
+		return false, errors.New("blocked subnet set unavailable")
 	}
 	set := l.e.setBlockedNet
-	want, want6 := subnetIntervalElements(state.BlockedNet, true, l.now, l.lease)
 	if prefix.Addr().Is6() {
-		set, want = l.e.setBlockedNet6, want6
+		set = l.e.setBlockedNet6
+		if set == nil {
+			return true, nil
+		}
 	}
-	if set == nil {
-		return true, nil
+	got := l.elements(set)
+	if got.err != nil {
+		return false, got.err
 	}
-	elements, err := l.elements(set)
-	return err == nil && rangesCover(intervalRanges(elements), prefix) == rangesCover(intervalRanges(want), prefix), err
+	// Removing a range can leave part of it covered by another row.
+	// Compare exactly the portions inside this target, ignoring neighbours.
+	target := prefixRange(prefix)
+	clip := func(ranges []addrRange) []addrRange {
+		start, _ := slices.BinarySearchFunc(ranges, target.lo, func(r addrRange, lo netip.Addr) int { return r.hi.Compare(lo) })
+		var out []addrRange
+		for _, r := range ranges[start:] {
+			if target.hi.Less(r.lo) {
+				break
+			}
+			if r.lo.Less(target.lo) {
+				r.lo = target.lo
+			}
+			if target.hi.Less(r.hi) {
+				r.hi = target.hi
+			}
+			out = append(out, r)
+		}
+		return out
+	}
+	return slices.Equal(clip(got.actual), clip(got.want)), nil
 }

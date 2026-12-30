@@ -928,6 +928,12 @@ func printAutomationStatusHuman(a health.AutomationStatus) {
 	if a.FirewallConfigDiffers {
 		fmt.Println("firewall settings: the file differs from the running settings and may apply at the next daemon start")
 	}
+	if a.FirewallJournalError != "" {
+		fmt.Printf("firewall journal: %s\n", a.FirewallJournalError)
+	}
+	if a.FirewallJournalSetAside != "" {
+		fmt.Printf("firewall journal: damaged file kept at %s\n", a.FirewallJournalSetAside)
+	}
 	if a.LastAction != nil {
 		fmt.Printf("last automation:  %s at %s - %s\n",
 			a.LastAction.Check,

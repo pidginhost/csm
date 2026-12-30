@@ -33,10 +33,12 @@ import (
 type Engine struct {
 	lifecycle              *Lifecycle
 	journal                Journal
-	journalOn              bool // AttachJournal was called, even with nil
-	journalErr             error
-	openActions            bool           // some action may have no outcome yet
-	applying               *journalAction // the ruleset change in progress
+	journalOn              bool               // AttachJournal was called, even with nil
+	journalErr             error              // last write or audit failure
+	journalReadErr         error              // a successful read cannot prove writes are back
+	openActions            bool               // some action may have no outcome yet
+	settlement             *JournalSettlement // after startup, verdicts still to be saved
+	applying               *journalAction     // the ruleset change in progress
 	unverifiedBlockActions map[string]bool
 	failedBlockActions     map[string]bool
 	blockActionsUnproven   error
@@ -725,6 +727,13 @@ func (e *Engine) Apply() (resultErr error) {
 		if !e.journalOn {
 			return e.applyRulesetLocked("")
 		}
+		// Startup already captured its rows before the ledger gate. On
+		// a running engine, keep the comparison and rebuild under one lock
+		// so no change or maintenance pass can intervene.
+		var restart *JournalSettlement
+		if e.settlement != nil {
+			restart, _ = e.compareOpenLocked()
+		}
 		state := e.loadStateFile()
 		act, beginErr := e.beginActionLocked(ActionRequest{Operation: "apply", Target: "csm", Source: SourceSystem, op: op}, "", state, state)
 		if beginErr != nil {
@@ -732,7 +741,14 @@ func (e *Engine) Apply() (resultErr error) {
 		}
 		e.applying = act
 		defer func() { e.applying = nil }()
-		return act.finish(e.applyRulesetLocked(""))
+		if err := act.finish(e.applyRulesetLocked("")); err != nil {
+			return err
+		}
+		if restart != nil {
+			// A journal fault is reported in status. The new rules are live.
+			_ = e.finishOpenLocked(restart)
+		}
+		return nil
 	}
 	// Durable verification expects exactly one generation change. Only
 	// after it succeeds may country batches advance the generation again.

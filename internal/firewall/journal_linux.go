@@ -32,6 +32,7 @@ func (e *Engine) AttachJournal(j Journal) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.journal, e.journalOn = j, true
+	e.journalReadErr = nil
 	if j == nil {
 		e.noteJournalLocked(ErrJournalUnavailable)
 	} else {
@@ -39,12 +40,11 @@ func (e *Engine) AttachJournal(j Journal) {
 	}
 }
 
-// JournalError is the fault that keeps changes from being recorded, nil
-// once a write succeeds again.
+// JournalError reports faults recording changes or reading pending work.
 func (e *Engine) JournalError() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.journalErr
+	return errors.Join(e.journalErr, e.journalReadErr)
 }
 
 // noteJournalLocked logs a fault once, until it clears.
@@ -204,8 +204,16 @@ func (a *journalAction) finish(err error) error {
 	// Release hooks need the live outcome even if recording it fails.
 	a.rec.Phase = phase
 	rec, saveErr := a.e.journal.FinishFirewallAction(a.rec.Request.ID, phase, detail, time.Now(), a.rec.AppliedTTL)
+	if saveErr != nil && phase == JournalApplied && rulesetAction(a.rec.Request.Operation) {
+		// A successful rebuild cannot supersede itself if only the outcome
+		// write failed. The heartbeat can retry it without another rebuild.
+		a.e.keepVerdictLocked(a.rec.Request.ID, journalVerdict{phase, detail})
+	}
 	if saveErr != nil || phase == JournalUnknown {
 		a.e.openActions = true
+		if s := a.e.settlement; s != nil && s.later != nil {
+			s.later[a.rec.Request.ID] = a.rec
+		}
 	}
 	if saveErr == nil {
 		saveErr = a.e.deliverJournalAuditLocked(rec)

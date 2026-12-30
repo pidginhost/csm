@@ -12,13 +12,14 @@ import (
 // A restart rebuilds the kernel from the saved rows, so it settles what the
 // kernel never answered.
 func TestKernelRestartSettlesOpenActions(t *testing.T) {
+	isolatedNetns(t)
 	useJournalSink(t)
 	unproven := false
 	d, state, start := gatedFirewall(t, &unproven, func(ops *firewallStartupOps) { ops.apply = (*firewall.Engine).Apply })
-	t.Cleanup(d.fwJournal.close)
 	writeStartupRows(t, state, nil)
 	start()
-	row := firewall.BlockedEntry{IP: "192.0.2.90", Reason: "abuse", BlockedAt: time.Now().UTC().Round(0)}
+	at := time.Now().UTC()
+	row := firewall.BlockedEntry{IP: "192.0.2.90", Reason: "abuse", BlockedAt: at, ExpiresAt: at.Add(time.Hour)}
 	rec := firewall.JournalRecord{
 		Request: firewall.ActionRequest{ID: "unanswered", Operation: "block", Target: row.IP},
 		After:   firewall.JournalRows{Blocked: []firewall.BlockedEntry{row}},
@@ -37,5 +38,25 @@ func TestKernelRestartSettlesOpenActions(t *testing.T) {
 	}
 	if got := journaled(t, d, "unanswered"); got.Phase != firewall.JournalApplied {
 		t.Fatalf("after the restart: %+v", got)
+	}
+
+	// A promotion leaves the same address present. The heartbeat must
+	// still distinguish the old timer from a permanent block.
+	permanent := row
+	permanent.ExpiresAt = time.Time{}
+	rec.Request = firewall.ActionRequest{ID: "promote", Operation: "promote", Target: row.IP}
+	rec.Before, rec.After = rec.After, firewall.JournalRows{Blocked: []firewall.BlockedEntry{permanent}}
+	if err := d.fwJournal.db.BeginFirewallAction(rec); err != nil {
+		t.Fatal(err)
+	}
+	writeStartupRows(t, state, []firewall.BlockedEntry{permanent})
+	d.maintainFirewallJournal()
+	if got := journaled(t, d, "promote"); !got.Open() {
+		t.Fatalf("permanent block settled against a timer: %+v", got)
+	}
+	writeStartupRows(t, state, []firewall.BlockedEntry{row})
+	d.maintainFirewallJournal()
+	if got := journaled(t, d, "promote"); got.Phase != firewall.JournalFailed || got.AuditPending {
+		t.Fatalf("saved and live timers agree: %+v", got)
 	}
 }

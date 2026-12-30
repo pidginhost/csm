@@ -97,6 +97,7 @@ func TestLateAuditKeepsAppliedRuleset(t *testing.T) {
 					}
 				}
 			case "startup":
+				t.Cleanup(d.fwJournal.close)
 				engine, err := d.prepareFirewall(d.fwEngine.Config(), firewallStartupOps{newEngine: firewall.NewEngine, apply: apply})
 				if err != nil || engine == nil {
 					t.Fatalf("discarded live engine: %v", err)

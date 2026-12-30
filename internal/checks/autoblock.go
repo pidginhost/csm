@@ -147,7 +147,10 @@ type subnetManager interface {
 // fwBlockerSlot wraps an IPBlocker so atomic.Pointer can store it. The
 // extra struct layer is required because atomic.Pointer needs a
 // concrete type and interfaces cannot be stored directly.
-type fwBlockerSlot struct{ b IPBlocker }
+type fwBlockerSlot struct {
+	b             IPBlocker
+	journalWarned bool // shared by scans and direct requests under blockStateMu
+}
 
 var fwBlockerHolder atomic.Pointer[fwBlockerSlot]
 var blockStateMu sync.Mutex
@@ -166,11 +169,15 @@ func SetIPBlocker(b IPBlocker) {
 // for the duration of one operation so a concurrent SetIPBlocker
 // cannot split a single scan across two different engines.
 func getIPBlocker() IPBlocker {
+	return currentBlockerSlot().b
+}
+
+func currentBlockerSlot() *fwBlockerSlot {
 	slot := fwBlockerHolder.Load()
 	if slot == nil {
-		return nil
+		return &fwBlockerSlot{}
 	}
-	return slot.b
+	return slot
 }
 
 type blockedIP struct {
@@ -293,7 +300,8 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	// returned value keeps every block decision in this batch routed
 	// to the same engine. The previous unsynchronized read of the
 	// global also tripped the race detector.
-	blocker := getIPBlocker()
+	slot := currentBlockerSlot()
+	blocker := slot.b
 
 	// exemptLogged holds the exempt subnets this call left alone. The netblock
 	// sweep meets the same ones every few seconds, so a subnet the previous
@@ -308,6 +316,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	work.progress()
 	state := work.loadState(cfg.StatePath)
 	claims := loadCentralBlocks(cfg.StatePath)
+	claims.audit.start(slot)
 	blocks := snapshotBlocks(blocker, cfg.AutoResponse.NetBlock || len(claims.IPs) != 0, work.progress)
 	var history *netblockHistory
 	var historyErr error
@@ -513,7 +522,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		}
 		reason := fmt.Sprintf("CSM auto-block (subnet): %s", truncate(f.Message, 100))
 		err := callBlockSubnet(sb, cidr, reason, parseExpiry(cfg.AutoResponse.BlockExpiry), alert.FindingID(f))
-		if !autoFirewallActionApplied(&pending, cidr, err) {
+		if !claims.audit.applied(cidr, err, true) {
 			continue
 		}
 		answeredSubnets[cidr] = true
@@ -707,7 +716,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 				} else {
 					subnetErr = callBlockSubnet(sb, cidr, reason, ttl, alert.FindingID(f))
 				}
-				if !autoFirewallActionApplied(&pending, cidr, subnetErr) {
+				if !claims.audit.applied(cidr, subnetErr, true) {
 					continue
 				}
 				state.BlocksThisHour++
@@ -1047,7 +1056,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 					}
 					reason := fmt.Sprintf("Auto-netblock: %d IPs from %s within %s", count, cidr, window)
 					err := callBlockSubnet(sb, cidr, reason, subnetExpiry, subnetCauses[cidr].FindingID)
-					if autoFirewallActionApplied(&pending, cidr, err) {
+					if claims.audit.applied(cidr, err, true) {
 						subnetBlocked[cidr] = true
 						history.Subnets[cidr] = now
 						historyChanged = true
@@ -1072,20 +1081,11 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		}
 	}
 
-	// One notice stands for every address and range the engine refuses until
-	// it can record what it blocks.
-	if j, ok := blocker.(interface{ JournalError() error }); ok && isAutoResponseActive(cfg) {
-		if err := j.JournalError(); errors.Is(err, firewall.ErrJournalUnavailable) {
-			actions = append(actions, alert.Finding{Severity: alert.Warning, Check: "auto_block", Message: "Firewall action journal unavailable; some automatic blocks deferred", Details: err.Error(), DedupKey: "firewall_journal", Timestamp: time.Now()})
-		}
-	}
-
 	// Save state (expired IPs were already pruned at the top of this function).
 	work.saveClaimedState(cfg.StatePath, state, claims)
 	work.complete()
-	warnPendingAutoAudit(pending || claims.extensionPending)
-
-	return actions
+	warnPendingAutoAudit(pending || claims.audit.pending)
+	return claims.audit.appendNotice(actions)
 }
 
 // isBlockedLiveOrCached returns the live nftables status when the
@@ -1173,7 +1173,7 @@ func shouldSkipAutoBlockForChallenge(cfg *config.Config, f alert.Finding) bool {
 // blocked in a way that trips skipExisting, so a fresh long block on them
 // lands live; that fallback preserves pre-existing behaviour for tests and
 // third-party implementations.
-func lengthenRepeatBlock(b IPBlocker, ip, reason, findingID string, ttl time.Duration, expected *firewall.BlockedEntry, pending *firewall.PendingAudit) bool {
+func lengthenRepeatBlock(b IPBlocker, ip, reason, findingID string, ttl time.Duration, expected *firewall.BlockedEntry, audit *autoBlockAudit) bool {
 	if ttl <= 0 {
 		return false
 	}
@@ -1182,22 +1182,65 @@ func lengthenRepeatBlock(b IPBlocker, ip, reason, findingID string, ttl time.Dur
 		LengthenBlockIfUnchanged(firewall.BlockedEntry, string, string, time.Duration) (firewall.BlockOutcome, error)
 	}); ok && expected != nil {
 		outcome, err := guarded.LengthenBlockIfUnchanged(*expected, reason, findingID, ttl)
-		return autoFirewallActionApplied(pending, ip, err) && outcome == firewall.BlockOutcomeLive
+		return audit.applied(ip, err, outcome == firewall.BlockOutcomeLive)
 	}
 	if bl, ok := b.(blockLengthener); ok {
 		outcome, err := bl.LengthenBlockWithFindingID(ip, reason, findingID, ttl)
-		return autoFirewallActionApplied(pending, ip, err) && outcome == firewall.BlockOutcomeLive
+		return audit.applied(ip, err, outcome == firewall.BlockOutcomeLive)
 	}
 	outcome, err := callBlockIP(b, ip, reason, ttl, findingID)
-	return autoFirewallActionApplied(pending, ip, err) && outcome == firewall.BlockOutcomeLive
+	return audit.applied(ip, err, outcome == firewall.BlockOutcomeLive)
 }
 
-func autoFirewallActionApplied(pending *firewall.PendingAudit, target string, err error) bool {
-	if pending.Settle(err) == nil {
-		return true
+// The engine's last error can change again before this batch ends. Keep the
+// first refusal here and share the outage notice with the other block paths.
+type autoBlockAudit struct {
+	slot    *fwBlockerSlot
+	pending firewall.PendingAudit
+	refused error
+}
+
+func (a *autoBlockAudit) start(slot *fwBlockerSlot) {
+	a.slot = slot
+	// A maintenance tick or an operator write may have restored the journal.
+	if j, ok := slot.b.(interface{ JournalError() error }); ok && slot.journalWarned && j.JournalError() == nil {
+		slot.journalWarned = false
 	}
-	fmt.Fprintf(os.Stderr, "auto-block: firewall action for %s: %v\n", target, err)
-	return false
+}
+
+func (a *autoBlockAudit) observe(err error, live bool) {
+	if a.slot == nil {
+		return
+	}
+	if errors.Is(err, firewall.ErrJournalUnavailable) {
+		if !a.slot.journalWarned && a.refused == nil {
+			a.refused = err
+		}
+		a.slot.journalWarned = true
+	} else if err == nil && live {
+		a.slot.journalWarned = false
+	}
+}
+
+func (a *autoBlockAudit) applied(target string, err error, live bool) bool {
+	err = a.pending.Settle(err)
+	a.observe(err, live)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "auto-block: firewall action for %s: %v\n", target, err)
+		return false
+	}
+	return live
+}
+
+func (a *autoBlockAudit) appendNotice(findings []alert.Finding) []alert.Finding {
+	if a.refused == nil {
+		return findings
+	}
+	return append(findings, alert.Finding{
+		Severity: alert.Warning, Check: "auto_block", DedupKey: "firewall_journal",
+		Message: "Firewall action journal unavailable; some automatic blocks deferred",
+		Details: a.refused.Error(), Timestamp: time.Now(),
+	})
 }
 
 func warnPendingAutoAudit(pending firewall.PendingAudit) {

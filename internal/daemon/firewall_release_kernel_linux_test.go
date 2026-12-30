@@ -46,6 +46,7 @@ func TestKernelFirewallReleaseClearsSprayMarker(t *testing.T) {
 	const ip = "192.0.2.7"
 	cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: t.TempDir()}
 	d := New(cfg, nil, nil, "")
+	t.Cleanup(d.fwJournal.close)
 	spray, _ := releaseDaemon(t)
 	d.mailSpray, d.smtpAuthTracker, d.mailAuthTracker = spray.mailSpray, spray.smtpAuthTracker, spray.mailAuthTracker
 	sprayBlock(t, d.mailSpray, ip)

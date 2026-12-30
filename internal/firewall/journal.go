@@ -111,9 +111,21 @@ func (op *journalOp) done() bool { return op != nil && op.record != nil }
 // before a start or restart changed them.
 type JournalSettlement struct {
 	verdicts map[string]journalVerdict // by action ID
+	// If we could not list the open IDs, keep the original image only
+	// until the first successful listing. Startup can move these rows.
+	raw *journalSnapshot
+	// Until we can list the actions a successful Apply replaced, keep
+	// later intents separate. They need live proof or the next Apply.
+	later map[string]JournalRecord
 }
 
 type journalVerdict struct{ phase, detail string }
+
+type journalSnapshot struct {
+	state      FirewallState
+	now, lease time.Time
+	unreadable bool
+}
 
 // targets names what one action touches, for finding an open action on it.
 func (r ActionRequest) targets(evicted string) []string {
@@ -255,14 +267,26 @@ func journalRows(state FirewallState, req ActionRequest, evicted string) Journal
 	return out
 }
 
-// unexpired drops the timed rows that ended. Blocks run on the lease clock
-// and allows on the wall clock.
-func (r JournalRows) unexpired(blocks, allows time.Time) JournalRows {
-	over := func(until, now time.Time) bool { return !until.IsZero() && !until.After(now) }
-	r.Blocked = slices.DeleteFunc(slices.Clone(r.Blocked), func(row BlockedEntry) bool { return over(row.ExpiresAt, blocks) })
-	r.BlockedNet = slices.DeleteFunc(slices.Clone(r.BlockedNet), func(row SubnetEntry) bool { return over(row.ExpiresAt, blocks) })
-	r.Allowed = slices.DeleteFunc(slices.Clone(r.Allowed), func(row AllowedEntry) bool { return over(row.ExpiresAt, allows) })
-	return r
+// unexpired keeps the rows expiry cannot explain away. Only report an
+// expiry when certain: a held deadline can still move forward at startup.
+func (r JournalRows) unexpired(lease, wall time.Time) (JournalRows, bool) {
+	var expired bool
+	r.Blocked = slices.DeleteFunc(slices.Clone(r.Blocked), func(row BlockedEntry) bool {
+		over := !row.ExpiresAt.IsZero() && !row.ExpiresAt.After(lease)
+		expired = expired || over && row.Held.At.IsZero()
+		return over
+	})
+	r.BlockedNet = slices.DeleteFunc(slices.Clone(r.BlockedNet), func(row SubnetEntry) bool {
+		over := row.expired(wall, lease)
+		expired = expired || over && row.Held.At.IsZero()
+		return over
+	})
+	r.Allowed = slices.DeleteFunc(slices.Clone(r.Allowed), func(row AllowedEntry) bool {
+		over := !row.ExpiresAt.IsZero() && !row.ExpiresAt.After(wall)
+		expired = expired || over
+		return over
+	})
+	return r, expired
 }
 
 // same compares the rows in any order.
@@ -388,46 +412,56 @@ func (r JournalRecord) audit() ([]actionlog.Record, []AuditEntry) {
 	return records, entries
 }
 
+const (
+	journalChanged   = "the saved rows changed after this action"
+	journalAmbiguous = "expiry alone could explain the saved rows"
+	journalUnchanged = "interrupted before the saved rows changed"
+	journalReplaced  = "a later apply replaced the ruleset"
+)
+
+func (r JournalRecord) flushVerdict(saved *JournalSummary, lease time.Time) (phase, detail string) {
+	switch {
+	case saved.Count == 0:
+		if until := r.Summary.AllExpiredAt; !until.IsZero() && !until.After(lease) {
+			return JournalSuperseded, journalAmbiguous
+		}
+		return JournalApplied, "the saved block list is empty"
+	case *saved == *r.Summary:
+		return JournalFailed, journalUnchanged
+	}
+	return JournalSuperseded, journalChanged
+}
+
 // verdict reads the outcome of an open action from the saved rows, which
 // the kernel is known to match. Rows that match neither side were changed
 // later and stand as they are.
 func (r JournalRecord) verdict(state FirewallState, blocks, allows time.Time) (phase, detail string) {
-	const changed = "the saved rows changed after this action"
-	const ambiguous = "expiry alone could explain the saved rows"
 	switch {
 	case r.Request.Operation == "flush" && r.Summary != nil:
-		switch {
-		case len(state.Blocked) == 0:
-			if until := r.Summary.AllExpiredAt; !until.IsZero() && !until.After(blocks) {
-				return JournalSuperseded, ambiguous
-			}
-			return JournalApplied, "the saved block list is empty"
-		case *summarizeBlocks(state.Blocked) == *r.Summary:
-			return JournalFailed, "interrupted before the saved rows changed"
-		}
-		return JournalSuperseded, changed
+		return r.flushVerdict(summarizeBlocks(state.Blocked), blocks)
 	case summarized(r.Request.Operation):
-		return JournalSuperseded, "a later apply replaced the ruleset"
+		return JournalSuperseded, journalReplaced
 	}
 	saved := journalRows(state, r.Request, r.Evicted)
 	// Cleanup can remove any expired row, but cannot add one. Even an
 	// exact match for After can also be Before with a timed row removed.
-	liveAfter := r.After.unexpired(blocks, allows)
+	liveAfter, expired := r.After.unexpired(blocks, allows)
+	liveBefore, _ := r.Before.unexpired(blocks, allows)
 	after := r.After.contains(saved) && saved.contains(liveAfter)
-	before := r.Before.contains(saved) && saved.contains(r.Before.unexpired(blocks, allows))
+	before := r.Before.contains(saved) && saved.contains(liveBefore)
 	switch {
 	case after && before:
 		if r.Before.same(r.After) {
 			return JournalApplied, "no change was needed"
 		}
-		return JournalSuperseded, ambiguous
+		return JournalSuperseded, journalAmbiguous
 	case after:
-		if !liveAfter.same(r.After) {
+		if expired {
 			return JournalApplied, "the change was saved and some rows have since expired"
 		}
 		return JournalApplied, "the saved rows hold the change"
 	case before:
-		return JournalFailed, "interrupted before the saved rows changed"
+		return JournalFailed, journalUnchanged
 	}
-	return JournalSuperseded, changed
+	return JournalSuperseded, journalChanged
 }
