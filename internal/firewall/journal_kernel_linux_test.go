@@ -17,10 +17,27 @@ import (
 	"github.com/pidginhost/csm/internal/actionlog"
 )
 
+// unsyncedLog writes the real log file without waiting for the disk. A slow
+// sync leaves the audit due, which is not what these tests are about.
+type unsyncedLog struct{ *actionlog.FileSink }
+
+func (s unsyncedLog) WriteDurable(r actionlog.Record) error {
+	return s.WriteDurableBatch([]actionlog.Record{r})
+}
+
+func (s unsyncedLog) WriteDurableBatch(rs []actionlog.Record) error {
+	for _, r := range rs {
+		if err := s.Write(r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func journalActionLog(t *testing.T) func() []actionlog.Record {
 	t.Helper()
 	logPath := actionlog.DefaultPath(t.TempDir())
-	actionlog.SetSink(actionlog.NewFileSink(func() string { return logPath }, nil), "")
+	actionlog.SetSink(unsyncedLog{actionlog.NewFileSink(func() string { return logPath }, nil)}, "")
 	t.Cleanup(func() { actionlog.SetSink(nil, "") })
 	return func() []actionlog.Record {
 		t.Helper()

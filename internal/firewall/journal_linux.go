@@ -49,7 +49,7 @@ func (e *Engine) JournalError() error {
 // noteJournalLocked logs a fault once, until it clears.
 func (e *Engine) noteJournalLocked(err error) {
 	if err != nil && e.journalErr == nil {
-		fmt.Fprintf(os.Stderr, "firewall: action journal: %v. Crash recovery and undo may be unavailable.\n", err)
+		fmt.Fprintf(os.Stderr, "firewall: action journal: %v. New changes may lack crash recovery, undo or a log entry until this clears.\n", err)
 	}
 	e.journalErr = err
 }
