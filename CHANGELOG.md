@@ -34,6 +34,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - On a quiet server, a mail, SSH, FTP or haproxy journal entry is no longer sometimes held back until another program logs something.
 - After a reboot and a clock correction, CSM no longer counts journal entries twice or misses new login attempts while catching up.
 - Enabling or disabling PHP Shield restarts all affected PHP-FPM services that share their settings.
+- CSM counts completed firewall changes once and warns when their audit records are still pending.
 
 ### Security
 

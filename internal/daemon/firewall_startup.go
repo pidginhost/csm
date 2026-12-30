@@ -353,7 +353,7 @@ func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops
 	settleHeldFirewallRows(engine)
 	gateFirewallRows(engine, ops)
 
-	err = ops.apply(engine)
+	err = settleFirewallApply(ops.apply(engine))
 	// Report a kept file even when this attempt fails: the next attempt
 	// finds no file and starts empty.
 	setAside := ops.setAside

@@ -161,14 +161,20 @@ func ApplyBlock(cfg *config.Config, req ApplyBlockRequest) (ApplyBlockResult, er
 	state := work.loadState(cfg.StatePath)
 	claims := loadCentralBlocks(cfg.StatePath)
 	attemptAt := autoBlockNow()
-	res, err := applyBlockLocked(cfg, blocker, state, claims, req, work.progress, func(err error) { work.directOutcome(req.IP, attemptAt, err) })
+	res, err := applyBlockLocked(cfg, blocker, state, claims, req, work.progress, func(failure error) {
+		work.directOutcome(req.IP, attemptAt, failure)
+		if !errors.Is(failure, firewall.ErrIPProtected) {
+			work.observe(failure)
+		}
+	})
+	// The caller reports the primary block's pending audit, if any.
+	if err == nil {
+		warnPendingAutoAudit(claims.extensionPending)
+	}
 	for i := range res.Findings {
 		if res.Findings[i].Cause == nil {
 			res.Findings[i].Cause = req.cause()
 		}
-	}
-	if !errors.Is(err, firewall.ErrIPProtected) {
-		work.observe(err)
 	}
 	work.progress()
 	claims.prune(state, autoBlockNow())
@@ -231,6 +237,7 @@ func claimAdmittedBlock(cfg *config.Config, req ApplyBlockRequest) []alert.Findi
 		return nil
 	}
 	findings := claimLocalBlock(cfg, blocker, state, claims, req.IP, req.cause(), work.progress)
+	warnPendingAutoAudit(claims.extensionPending)
 	if claims.deferred.dirty {
 		work.observe(claims.saveChanges(cfg.StatePath))
 	} else if claims.IPs[normalizeBlockIP(req.IP)].settled {
@@ -620,9 +627,11 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 	progress()
 	req.limitCustomerBlock(cfg)
 	advisory := req.customer && req.sprayBreadthOnly
+	var pending firewall.PendingAudit
 	if recovered, err := req.recoverCustomerBlock(blocker, advisory); recovered || err != nil {
-		observe(err)
-		observeBlockOutcome(firewall.BlockOutcomeNoop, err, req.Source)
+		failure := pending.Settle(err)
+		observe(failure)
+		observeBlockOutcome(firewall.BlockOutcomeNoop, failure, req.Source)
 		return ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop, actionTTL: req.previousTTL}, err
 	}
 	if advisory {
@@ -654,17 +663,13 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 	} else {
 		outcome, err = callBlockIP(blocker, req.IP, req.EngineReason, req.TTL, req.FindingID)
 	}
-	// A live block whose audit record is still due is a block: the caller
-	// gets the error with the evidence below already recorded.
-	failure := err
-	if outcome == firewall.BlockOutcomeLive {
-		var pending firewall.PendingAudit
-		failure = pending.Settle(err)
-	}
+	// A verified replay finishes the request without creating new evidence.
+	// Both it and a new live block still report the late audit to the caller.
+	failure := pending.Settle(err)
 	observe(failure)
 	observeBlockOutcome(outcome, failure, req.Source)
 	res := ApplyBlockResult{Outcome: outcome, actionTTL: req.TTL}
-	if failure != nil {
+	if failure != nil || (pending && outcome != firewall.BlockOutcomeLive) {
 		return res, err
 	}
 
@@ -717,7 +722,7 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 	// on what other nodes saw.
 	expiresAt, escalation := blockedAt.Add(req.TTL), ""
 	if !req.central() {
-		expiresAt, escalation = repeatBlockDeadline(cfg, blocker, req, blockedAt, progress)
+		expiresAt, escalation = repeatBlockDeadline(cfg, blocker, req, blockedAt, progress, &claims.extensionPending)
 	}
 	if escalation != "" {
 		res.Findings = append(res.Findings, repeatBlockNotice(req.IP, escalation))
@@ -755,7 +760,7 @@ func repeatBlockNotice(ip, escalation string) alert.Finding {
 
 // repeatBlockDeadline records the strike for a live block. Only an applied
 // extension changes its evidence deadline and produces a second notice.
-func repeatBlockDeadline(cfg *config.Config, blocker IPBlocker, req ApplyBlockRequest, blockedAt time.Time, progress func()) (time.Time, string) {
+func repeatBlockDeadline(cfg *config.Config, blocker IPBlocker, req ApplyBlockRequest, blockedAt time.Time, progress func(), pending *firewall.PendingAudit) (time.Time, string) {
 	expiresAt := blockedAt.Add(req.TTL)
 	tracker := permBlockStrike(cfg, req.IP, progress)
 	if tracker == nil || req.customer {
@@ -766,7 +771,7 @@ func repeatBlockDeadline(cfg *config.Config, blocker IPBlocker, req ApplyBlockRe
 		reason, detail := repeatBlockReason(cfg, req.IP, tracker)
 		progress()
 		start := autoBlockNow()
-		if !lengthenRepeatBlock(blocker, req.IP, reason, req.FindingID, admission.LongLifetime, nil) {
+		if !lengthenRepeatBlock(blocker, req.IP, reason, req.FindingID, admission.LongLifetime, nil, pending) {
 			return expiresAt, ""
 		}
 		expiresAt, notice = start.Add(admission.LongLifetime), detail

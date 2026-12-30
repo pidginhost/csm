@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/control"
 	"github.com/pidginhost/csm/internal/firewall"
 )
@@ -31,10 +32,29 @@ func (e *recordingActionEngine) PendingActions() ([]firewall.FirewallAction, err
 }
 func (e *recordingActionEngine) ResolveAction(id, outcome, detail string) (firewall.FirewallAction, error) {
 	e.resolved = append(e.resolved, id+" "+outcome+" "+detail)
-	if e.resolveErr != nil {
+	if e.resolveErr != nil && !errors.Is(e.resolveErr, firewall.ErrActionAuditPending) {
 		return firewall.FirewallAction{}, e.resolveErr
 	}
-	return firewall.FirewallAction{Request: firewall.ActionRequest{ID: id}, Phase: outcome, Detail: detail}, nil
+	return firewall.FirewallAction{Request: firewall.ActionRequest{ID: id}, Phase: outcome, Detail: detail}, e.resolveErr
+}
+
+func TestLateAuditOfResolvedAction(t *testing.T) {
+	c := newListenerForTest(t)
+	engine := &recordingActionEngine{enabled: true, resolveErr: errors.Join(firewall.ErrActionAuditPending, errors.New("disk busy"))}
+	c.d.fwActions = engine
+	args, _ := json.Marshal(control.FirewallActionResolveArgs{ID: "stranded", Outcome: "applied"})
+	raw, err := c.handleFirewallActionResolve(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := raw.(control.FirewallAckResult).Message
+	if !strings.Contains(msg, "stranded recorded as verified") || strings.Count(msg, blockop.AuditPendingWarning) != 1 || len(engine.resolved) != 1 {
+		t.Fatalf("reply %q, resolutions %v", msg, engine.resolved)
+	}
+	engine.resolveErr = firewall.ErrActionUnknown
+	if _, err := c.handleFirewallActionResolve(args); !errors.Is(err, firewall.ErrActionUnknown) {
+		t.Fatalf("unknown result lost: %v", err)
+	}
 }
 
 func strandedActionFixture() firewall.FirewallAction {

@@ -180,13 +180,18 @@ func requireDaemon(cmd string, args any) json.RawMessage {
 // ceiling. Used by tier-run paths that legitimately exceed the default.
 func requireDaemonWithTimeout(cmd string, args any, readTimeout time.Duration) json.RawMessage {
 	result, err := sendControlWithTimeout(cmd, args, readTimeout)
-	if err != nil {
-		if errors.Is(err, errDaemonNotRunning) {
-			fmt.Fprintln(os.Stderr, "csm: daemon not running (start with: systemctl start csm)")
-			os.Exit(2)
-		}
-		fmt.Fprintf(os.Stderr, "csm: %v\n", err)
-		os.Exit(1)
-	}
+	exitOnControlError(err)
 	return result
+}
+
+func exitOnControlError(err error) {
+	if err == nil {
+		return
+	}
+	if errors.Is(err, errDaemonNotRunning) {
+		fmt.Fprintln(os.Stderr, "csm: daemon not running (start with: systemctl start csm)")
+		os.Exit(2)
+	}
+	fmt.Fprintf(os.Stderr, "csm: %v\n", err)
+	os.Exit(1)
 }

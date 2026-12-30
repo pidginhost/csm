@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/control"
 	"github.com/pidginhost/csm/internal/firewall"
 	csmlog "github.com/pidginhost/csm/internal/log"
@@ -103,12 +104,13 @@ func (c *ControlListener) handleFirewallActionResolve(argsRaw json.RawMessage) (
 		detail += ": " + note
 	}
 	resolved, err := boundary.ResolveAction(args.ID, outcome, detail)
-	if err != nil {
+	var pending firewall.PendingAudit
+	if err = pending.Settle(err); err != nil {
 		return nil, err
 	}
 	message := fmt.Sprintf("action %s recorded as %s", args.ID, resolved.Phase)
 	if resolved.Phase != outcome {
 		message = fmt.Sprintf("action %s was proven %s by the firewall itself; the operator decision was not used", args.ID, resolved.Phase)
 	}
-	return control.FirewallAckResult{Message: message}, nil
+	return control.FirewallAckResult{Message: message + auditSuffix(pending, blockop.AuditPendingWarning)}, nil
 }

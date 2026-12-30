@@ -1314,7 +1314,7 @@ These rules cover both rows:
 - `lag_basis: operation_progress` times the current operation within a batch. Advancing batches do not degrade solely because their total duration exceeds a minute.
 - One minute without progress degrades the active row and any waiting callers.
 - A free state slot with no admission for one minute also reports lag.
-- Returned direct-block or flush errors, failed state reads and writes, and abnormal exits count once per call. Protected-address refusals do not count.
+- Failed direct blocks, flushes, state reads and writes, and abnormal exits count once per call. Protected-address refusals and pending audits do not count.
 - Known write failures are recorded before readback and diagnostic output. Known errors stay visible during later cleanup.
 
 These rows count state-lock callers, independently of the persisted per-IP retry records.
@@ -1431,6 +1431,7 @@ Uncertain outcomes:
 `central.actions` reports 1,024 waiting central-intelligence actions and one running action. Backlog stays visible while the signed feed refreshes. Processing time includes the action handler and its evidence delivery.
 
 - Overflow, action failure and abandoned shutdown work count as losses.
+- A pending audit does not count as a lost block.
 - A protected-address refusal, or an absent firewall engine, completes the queue task without claiming that a block happened.
 - Challenge tasks measure delivery to the challenge list. They do not measure its later file or firewall writes.
 - Shutdown cancels feed refreshes, waits for an action that is already running and discards the remaining queue.
@@ -1768,9 +1769,13 @@ In `/api/v1/threat/top-attackers`, `ip` is an IPv6 /64 in CIDR form, such as `20
 
 Both single-address Threat block routes list completed updates in `actions`. A successful block can include a `warning` if Cloudflare still carries web traffic from the address or an audit record is pending. Do not repeat the block.
 
+Clear and whitelist responses also use `warning` for a pending audit. The firewall change is live even if a separate cleanup step returns an `error`.
+
 Bulk actions use `action: "block"`, `"block_permanent"`, or `"whitelist"`.
 
 - Refused blocks are excluded from `count` and explained in `warnings`.
+- Applied changes count even when their audit records are pending. One entry in `warnings` covers the batch, including any rules restored after a failed whitelist.
+- If CSM cannot read back a completed block, `warnings` explains why the batch has no `undo_token`.
 - Repeated canonical IPs count once.
 - Permanence cannot be selected through an extra request field.
 
@@ -1797,6 +1802,8 @@ POST /api/v1/firewall/cphulk-clear   Flush cphulk bans only
 ```
 
 `block-ip` and `unblock-ip` return `warning` when the change is live but an audit record is pending or the change has limited effect. For example, Cloudflare still carries web traffic from a blocked address, or a blocked subnet still drops an unblocked one. Do not repeat the request.
+
+`unblock-bulk` counts an applied unblock in `succeeded` even when its audit record is pending. One `warning` covers the batch. A flush can return both `warning` for an applied change and `error` for incomplete cleanup.
 
 The audit log reports each `timestamp` as an RFC 3339 instant in UTC, and the block or allow lifetime as `duration_seconds`. Blocked addresses, subnets and allow rules carry `expires_at`, which is left out for a permanent entry.
 
@@ -2206,6 +2213,8 @@ A non-empty response of `GET /api/v1/undo/pending` has this shape:
 ```
 
 `POST /api/v1/undo/run` returns `{ok, action, inverse, count, warnings}`. `warnings` names each address that was not put back, with the reason, and `count` leaves it out. When the firewall refuses every address, the reply is HTTP 500 with the reasons in `error`. It returns `410 Gone` when the entry is missing, already consumed, retired or past its 30-second TTL. A later Web UI action or a single-address CLI block or unblock on any of its addresses retires the entry.
+
+The optional `warning` field reports a pending audit for changes that took effect. It can accompany an error if another step failed. The undo entry has already been consumed.
 
 The recognized inverse action keys are `threat_bulk_unblock`, `threat_bulk_block`, `threat_bulk_unwhitelist`, `threat_bulk_whitelist`, `firewall_bulk_reblock` and `finding_undismiss`. Other bulk actions, such as quarantine delete and generic fix, return no undo token because they have no clean inverse.
 

@@ -307,6 +307,12 @@ const (
 // of time leaves off where the next one starts, so hosts that hang delay the
 // others but never keep them from being looked up.
 func (d *DynDNSResolver) tickOnce(ctx context.Context) {
+	var pending PendingAudit
+	defer func() {
+		if pending {
+			fmt.Fprintf(os.Stderr, "dyndns: %v\n", ErrActionAuditPending)
+		}
+	}()
 	var hosts []string
 	d.refresh(func() { hosts = d.currentHosts() })
 
@@ -319,7 +325,7 @@ func (d *DynDNSResolver) tickOnce(ctx context.Context) {
 		if ctx.Err() == context.Canceled {
 			return
 		}
-		if !d.applyIfCurrent(hosts, func() { d.applyAnswer(host, ips, err) }) {
+		if !d.applyIfCurrent(hosts, func() { d.applyAnswer(host, ips, err, &pending) }) {
 			return
 		}
 		d.next = (at + 1) % len(hosts)
@@ -330,7 +336,7 @@ func (d *DynDNSResolver) tickOnce(ctx context.Context) {
 
 	// The hosts can change during the lookups. Allows the new ones need must
 	// not go; the cycle that change asked for removes the rest.
-	d.applyIfCurrent(hosts, func() { d.removeRetiredHosts(hosts) })
+	d.applyIfCurrent(hosts, func() { d.removeRetiredHosts(hosts, &pending) })
 }
 
 func (d *DynDNSResolver) applyIfCurrent(hosts []string, apply func()) bool {
@@ -344,7 +350,7 @@ func (d *DynDNSResolver) applyIfCurrent(hosts []string, apply func()) bool {
 	return current
 }
 
-func (d *DynDNSResolver) removeRetiredHosts(hosts []string) {
+func (d *DynDNSResolver) removeRetiredHosts(hosts []string, pending *PendingAudit) {
 	d.mu.Lock()
 	left := maps.Clone(d.resolved)
 	d.mu.Unlock()
@@ -352,7 +358,7 @@ func (d *DynDNSResolver) removeRetiredHosts(hosts []string) {
 		if slices.Contains(hosts, host) {
 			continue
 		}
-		kept := d.dropStale(host, ips)
+		kept := d.dropStale(host, ips, pending)
 		d.mu.Lock()
 		if d.resolved[host] = kept; len(kept) == 0 {
 			delete(d.resolved, host)
@@ -374,7 +380,7 @@ func (d *DynDNSResolver) resolveAll() {
 	d.tickOnce(context.Background())
 }
 
-func (d *DynDNSResolver) applyAnswer(host string, newIPs []string, err error) {
+func (d *DynDNSResolver) applyAnswer(host string, newIPs []string, err error, pending *PendingAudit) {
 	if err != nil || len(newIPs) == 0 {
 		fmt.Fprintf(os.Stderr, "dyndns: failed to resolve %s: %v\n", host, err)
 		d.updateGuardFailure(host)
@@ -406,7 +412,7 @@ func (d *DynDNSResolver) applyAnswer(host string, newIPs []string, err error) {
 	}
 
 	stale := slices.DeleteFunc(slices.Clone(oldIPs), func(ip string) bool { return newSet[ip] })
-	successIPs := d.dropStale(host, stale)
+	successIPs := d.dropStale(host, stale, pending)
 
 	// Add new IPs
 	reason := dyndnsReasonPrefix + host
@@ -415,7 +421,6 @@ func (d *DynDNSResolver) applyAnswer(host string, newIPs []string, err error) {
 			successIPs = append(successIPs, ip) // already allowed
 			continue
 		}
-		var pending PendingAudit // the engine reports a late audit record
 		if err := pending.Settle(d.engine.AllowIP(ip, reason, SourceDynDNS)); err != nil {
 			fmt.Fprintf(os.Stderr, "dyndns: error allowing %s (%s): %v\n", ip, host, err)
 			// A shared allow already exists. Losing this claim would let
@@ -452,7 +457,7 @@ func (d *DynDNSResolver) applyAnswer(host string, newIPs []string, err error) {
 
 // dropStale removes the allows of addresses host has left. It returns those
 // to keep tracking, so the next DNS refresh retries them.
-func (d *DynDNSResolver) dropStale(host string, ips []string) []string {
+func (d *DynDNSResolver) dropStale(host string, ips []string, pending *PendingAudit) []string {
 	var kept []string
 	for _, ip := range ips {
 		held, unknown := d.otherClaims(host, ip)
@@ -463,7 +468,6 @@ func (d *DynDNSResolver) dropStale(host string, ips []string) []string {
 			kept = append(kept, ip)
 			continue
 		}
-		var pending PendingAudit
 		if err := pending.Settle(d.engine.RemoveAllowIPBySource(ip, SourceDynDNS)); err != nil {
 			kept = append(kept, ip)
 			fmt.Fprintf(os.Stderr, "dyndns: error removing %s (%s): %v\n", ip, host, err)

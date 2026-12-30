@@ -780,7 +780,9 @@ function removeSubnet(cidr) {
 
 function unblockIP(ip) {
     CSM.confirm('Unblock ' + ip + '?').then(function() {
-        CSM.post('/api/v1/unblock-ip', { ip: ip }).then(function(data) {
+        // After a release cPHulk alone can use the default 30s. Wait
+        // for the server's deadline so we can report what took effect.
+        CSM.post('/api/v1/unblock-ip', { ip: ip }, { timeoutMs: 0 }).then(function(data) {
             if (data && data.warning) CSM.toast('Unblocked ' + ip + '; ' + data.warning, 'warning');
             else CSM.toast('Unblocked ' + ip, 'success');
             refreshFirewallData();
@@ -792,7 +794,7 @@ function unblockIP(ip) {
 
 function unbanEverywhere(ip) {
     CSM.confirm('Unban ' + ip + (CSM.feature('cphulk') ? ' from CSM and cPHulk?' : ' from CSM?')).then(function() {
-        CSM.post('/api/v1/firewall/unban', { ip: ip }).then(function(data) {
+        CSM.post('/api/v1/firewall/unban', { ip: ip }, { timeoutMs: 0 }).then(function(data) {
             var msg = 'Removed lockouts for ' + ip;
             if (data.subnet_removed) msg += ' (also removed subnet ' + data.subnet_removed + ')';
             if (data.warning) msg += '; ' + data.warning;
@@ -822,8 +824,8 @@ function removeAllowRule(ip) {
 
 function clearThreatState(ip) {
     CSM.confirm('Clear firewall and threat state for ' + ip + ' without whitelisting it?').then(function() {
-        CSM.post('/api/v1/threat/clear-ip', { ip: ip }).then(function() {
-            CSM.toast('Threat state cleared', 'success');
+        CSM.post('/api/v1/threat/clear-ip', { ip: ip }, { timeoutMs: 0 }).then(function(data) {
+            toastDone('Threat state cleared', data);
             refreshFirewallData();
             loadLookup(ip);
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
@@ -852,7 +854,7 @@ function whitelistIP(ip, durationHours, onSuccess) {
     CSM.confirm(confirmMsg, { danger: permanent, okLabel: permanent ? 'Whitelist' : 'OK' }).then(function() {
         var endpoint = permanent ? '/api/v1/threat/whitelist-ip' : '/api/v1/threat/temp-whitelist-ip';
         var payload = permanent ? { ip: ip } : { ip: ip, hours: Number.parseInt(durationHours, 10) };
-        CSM.post(endpoint, payload).then(function(data) {
+        CSM.post(endpoint, payload, { timeoutMs: 0 }).then(function(data) {
             var msg = permanent ? 'IP whitelisted' : 'Temporary whitelist added';
             if (data && data.warning) CSM.toast(msg + '; ' + data.warning, 'warning');
             else CSM.toast(msg, 'success');
@@ -1104,12 +1106,13 @@ if (bulkUnblockBtn) {
             return;
         }
         CSM.confirm('Unblock ' + ips.length + ' selected IP(s)?\n\nThis also clears their auto-block threat rows' + (CSM.feature('cphulk') ? ' and cPHulk history.' : '.')).then(function() {
-            CSM.post('/api/v1/unblock-bulk', { ips: ips }).then(function(data) {
+            CSM.post('/api/v1/unblock-bulk', { ips: ips }, { timeoutMs: 0 }).then(function(data) {
                 var succeeded = data.succeeded || 0;
                 var total = data.total || ips.length;
                 if (succeeded < total) {
-                    CSM.toast('Unblocked ' + succeeded + ' of ' + total + ' IP(s); the rest failed or were already gone', 'warning');
-                    if (data.warning) CSM.toast(data.warning, 'warning');
+                    var msg = 'Unblocked ' + succeeded + ' of ' + total + ' IP(s); the rest failed or were already gone';
+                    if (data.warning) msg += '; ' + data.warning;
+                    CSM.toast(msg, 'warning');
                 } else {
                     toastDone('Unblocked ' + succeeded + ' IP(s)', data);
                 }

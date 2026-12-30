@@ -103,6 +103,12 @@ func TestChallengeVerifiedAuditFailureRetainsEvidence(t *testing.T) {
 			if !strings.Contains(stderr, tc.err.Error()) {
 				t.Fatalf("degraded action error was hidden: %q", stderr)
 			}
+			if tc.want == 1 && (strings.Contains(stderr, "error blocking") || strings.Count(stderr, tc.err.Error()) != 1 || !strings.Contains(stderr, "hard-blocked")) {
+				t.Fatalf("live escalation must report success with one warning: %q", stderr)
+			}
+			if tc.want == 0 && !strings.Contains(stderr, "error blocking") {
+				t.Fatalf("missing escalation failure: %q", stderr)
+			}
 			if _, total := db.ReadHistory(10, 0); total != tc.want {
 				t.Fatalf("history total=%d, want %d", total, tc.want)
 			}

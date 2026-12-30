@@ -299,7 +299,11 @@ func (s *Server) apiUndoRun(w http.ResponseWriter, r *http.Request) {
 		// The entry is consumed and the inverse may have run part way, so the
 		// attempt is recorded even though it failed.
 		s.auditLog(r, "undo_"+entry.Action+"_failed", targets, entry.Summary+": "+runErr.Error())
-		writeJSONError(w, runErr.Error(), http.StatusInternalServerError)
+		fields := map[string]string{"error": runErr.Error()}
+		if resp.Warning != "" {
+			fields["warning"] = resp.Warning
+		}
+		writeJSONStatus(w, http.StatusInternalServerError, fields)
 		return
 	}
 	detail := entry.Summary + ": " + targets
@@ -397,13 +401,14 @@ func (s *Server) runUndoEntry(entry store.UndoEntry) (undoRunResponse, error) {
 	default:
 		return undoRunResponse{}, fmt.Errorf("unknown inverse action %q", entry.Inverse)
 	}
-	if resp.Count == 0 && len(warnings) > 0 {
-		return undoRunResponse{}, fmt.Errorf("no undo completed: %s", strings.Join(warnings, "; "))
-	}
-	resp.Warnings = append(resp.Warnings, warnings...)
 	if pending {
 		resp.Warning = blockop.BatchAuditPendingWarning
 	}
+	if resp.Count == 0 && len(warnings) > 0 {
+		resp.OK = false
+		return resp, fmt.Errorf("no undo completed: %s", strings.Join(warnings, "; "))
+	}
+	resp.Warnings = append(resp.Warnings, warnings...)
 	return resp, nil
 }
 
@@ -454,16 +459,13 @@ func (p undoPayloadIPs) restoreChange(ip string, rows []undoThreatRow) *store.Th
 
 // The daemon can commit a decision while the firewall applies the inverse.
 // Recheck the snapshot as part of the write that restores the evidence.
-func (p undoPayloadIPs) undoFirewall(ip string, change *store.ThreatChange, apply func() error) error {
-	if change == nil {
-		return apply()
+func (p undoPayloadIPs) undoFirewall(ip string, change *store.ThreatChange, pending *firewall.PendingAudit, apply func() error) error {
+	if change != nil {
+		if err := checkThreat(ip, p.ExpectedThreats); err != nil {
+			return err
+		}
 	}
-	if err := checkThreat(ip, p.ExpectedThreats); err != nil {
-		return err
-	}
-	applied := apply()
-	var pending firewall.PendingAudit
-	if err := pending.Settle(applied); err != nil {
+	if err := pending.Settle(apply()); err != nil || change == nil {
 		return err
 	}
 	if tdb, sdb := checks.GetThreatDB(), store.Global(); tdb != nil && sdb != nil {
@@ -471,7 +473,7 @@ func (p undoPayloadIPs) undoFirewall(ip string, change *store.ThreatChange, appl
 			return fmt.Errorf("firewall changed but threat records left alone: %w", err)
 		}
 	}
-	return applied // nil, or done with its audit record still due
+	return nil
 }
 
 // captureUndoThreatRow snapshots the live threat row for ip. With
@@ -613,9 +615,9 @@ func (s *Server) undoBulkWhitelist(payload undoPayloadIPs, pending *firewall.Pen
 			}
 			change.Whitelist = &store.WhitelistChange{Before: &time.Time{}, After: until}
 		}
-		err := pending.Settle(payload.undoFirewall(ip, change, func() error {
+		err := payload.undoFirewall(ip, change, pending, func() error {
 			return s.restoreWhitelistAllow(ip, payload, priorAllow)
-		}))
+		})
 		if err != nil {
 			warnings = append(warnings, ip+": "+err.Error())
 			continue

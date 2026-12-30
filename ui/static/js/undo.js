@@ -134,6 +134,9 @@ CSM.undo = (function() {
                 'X-CSRF-Token': CSM.csrfToken
             },
             body: JSON.stringify({ id: token || '' }),
+            // A batch can take longer than the default timeout. The server
+            // consumes the entry before it starts and a retry cannot use it.
+            timeoutMs: 0,
             silent: true
         }).then(function(r) {
             return r.json();

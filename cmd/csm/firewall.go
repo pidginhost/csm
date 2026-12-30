@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/control"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -172,15 +173,28 @@ func fwNoArgs(verb string, args []string) {
 	}
 }
 
-// decodeFirewallAck decodes an Ack result from a raw daemon reply. Used by
-// every mutating firewall subcommand since they all share the same envelope.
-func decodeFirewallAck(raw json.RawMessage) control.FirewallAckResult {
-	var r control.FirewallAckResult
-	if err := json.Unmarshal(raw, &r); err != nil {
-		fmt.Fprintf(os.Stderr, "csm: decoding result: %v\n", err)
-		os.Exit(1)
+func decodeFirewallAck(raw json.RawMessage) (string, error) {
+	var ack control.FirewallAckResult
+	if err := json.Unmarshal(raw, &ack); err != nil {
+		return "", fmt.Errorf("decoding result: %w", err)
 	}
-	return r
+	return ack.Message, nil
+}
+
+// Multi-step commands must report the replies they received even if a
+// later step fails or sends an unreadable reply.
+func sendFirewallAck(cmd string, args any) (string, error) {
+	raw, err := sendControl(cmd, args)
+	if err != nil {
+		return "", err
+	}
+	return decodeFirewallAck(raw)
+}
+
+func printFirewallAck(cmd string, args any) {
+	message, err := sendFirewallAck(cmd, args)
+	exitOnControlError(err)
+	fmt.Println(message)
 }
 
 // decodeFirewallList decodes a list result from a raw daemon reply.
@@ -336,8 +350,7 @@ func fwSendIP(verb, cmd, defaultReason, durationHint string) {
 	}
 	req.Reason = reason
 
-	raw := requireDaemon(cmd, req)
-	fmt.Println(decodeFirewallAck(raw).Message)
+	printFirewallAck(cmd, req)
 }
 
 func fwAllowPort() {
@@ -365,13 +378,12 @@ func fwAllowPort() {
 		reason = strings.Join(args[2:], " ")
 	}
 
-	raw := requireDaemon(control.CmdFirewallAllowPort, control.FirewallPortArgs{
+	printFirewallAck(control.CmdFirewallAllowPort, control.FirewallPortArgs{
 		IP:     ip,
 		Port:   port,
 		Proto:  "tcp",
 		Reason: reason,
 	})
-	fmt.Println(decodeFirewallAck(raw).Message)
 	fmt.Println("Run 'csm firewall restart' to apply the rule.")
 }
 
@@ -393,12 +405,11 @@ func fwRemovePort() {
 		os.Exit(1)
 	}
 
-	raw := requireDaemon(control.CmdFirewallRemovePort, control.FirewallPortArgs{
+	printFirewallAck(control.CmdFirewallRemovePort, control.FirewallPortArgs{
 		IP:    ip,
 		Port:  port,
 		Proto: "tcp",
 	})
-	fmt.Println(decodeFirewallAck(raw).Message)
 	fmt.Println("Run 'csm firewall restart' to apply the change.")
 }
 
@@ -419,16 +430,21 @@ func fwRemove() {
 		os.Exit(1)
 	}
 
-	rawUnblock, errUnblock := sendControl(control.CmdFirewallUnblock, control.FirewallIPArgs{IP: ip})
-	rawAllow, errAllow := sendControl(control.CmdFirewallRemoveAllow, control.FirewallIPArgs{IP: ip})
-
+	unblock, errUnblock := sendFirewallAck(control.CmdFirewallUnblock, control.FirewallIPArgs{IP: ip})
+	remove, errAllow := sendFirewallAck(control.CmdFirewallRemoveAllow, control.FirewallIPArgs{IP: ip})
+	// The unblock can also warn about a covering subnet. Keep that warning.
+	const suffix = " (warning: " + blockop.AuditPendingWarning + ")"
+	if strings.Contains(unblock, blockop.AuditPendingWarning) && strings.HasSuffix(remove, suffix) {
+		unblock = strings.Replace(unblock, blockop.AuditPendingWarning, blockop.BatchAuditPendingWarning, 1)
+		remove = strings.TrimSuffix(remove, suffix)
+	}
 	if errUnblock == nil {
-		fmt.Println(decodeFirewallAck(rawUnblock).Message)
+		fmt.Println(unblock)
 	} else {
 		fmt.Fprintf(os.Stderr, "csm: unblock: %v\n", errUnblock)
 	}
 	if errAllow == nil {
-		fmt.Println(decodeFirewallAck(rawAllow).Message)
+		fmt.Println(remove)
 	} else {
 		fmt.Fprintf(os.Stderr, "csm: remove-allow: %v\n", errAllow)
 	}
@@ -465,14 +481,12 @@ func fwPorts() {
 
 func fwFlush() {
 	fwNoArgs("flush", fwCommandArgs("flush"))
-	raw := requireDaemon(control.CmdFirewallFlush, nil)
-	fmt.Println(decodeFirewallAck(raw).Message)
+	printFirewallAck(control.CmdFirewallFlush, nil)
 }
 
 func fwRestart() {
 	fwNoArgs("restart", fwCommandArgs("restart"))
-	raw := requireDaemon(control.CmdFirewallRestart, nil)
-	fmt.Println(decodeFirewallAck(raw).Message)
+	printFirewallAck(control.CmdFirewallRestart, nil)
 }
 
 // --- Helpers ---
@@ -910,18 +924,16 @@ func fwApplyConfirmed() {
 		minutes = n
 	}
 
-	raw := requireDaemon(control.CmdFirewallApplyConfirmed, control.FirewallApplyConfirmedArgs{
+	printFirewallAck(control.CmdFirewallApplyConfirmed, control.FirewallApplyConfirmedArgs{
 		Minutes: minutes,
 	})
-	fmt.Println(decodeFirewallAck(raw).Message)
 	fmt.Printf("\n*** CONFIRM within %d minutes or rules will be rolled back ***\n", minutes)
 	fmt.Printf("Run: csm firewall confirm\n")
 }
 
 func fwConfirm() {
 	fwNoArgs("confirm", fwCommandArgs("confirm"))
-	raw := requireDaemon(control.CmdFirewallConfirm, nil)
-	fmt.Println(decodeFirewallAck(raw).Message)
+	printFirewallAck(control.CmdFirewallConfirm, nil)
 }
 
 func fwRollback() {
@@ -960,12 +972,10 @@ func fwRollback() {
 		fmt.Printf("  new  config hash:  %s\n", st.NewHash)
 	case "confirm":
 		fwNoArgs("rollback confirm", args[1:])
-		raw := requireDaemon(control.CmdFirewallRollbackOK, nil)
-		fmt.Println(decodeFirewallAck(raw).Message)
+		printFirewallAck(control.CmdFirewallRollbackOK, nil)
 	case "revert":
 		fwNoArgs("rollback revert", args[1:])
-		raw := requireDaemon(control.CmdFirewallRollbackRevert, nil)
-		fmt.Println(decodeFirewallAck(raw).Message)
+		printFirewallAck(control.CmdFirewallRollbackRevert, nil)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown rollback subcommand: %s\n", args[0])
 		os.Exit(1)
@@ -996,11 +1006,10 @@ func fwDenySubnet() {
 		os.Exit(1)
 	}
 
-	raw := requireDaemon(control.CmdFirewallDenySubnet, control.FirewallSubnetArgs{
+	printFirewallAck(control.CmdFirewallDenySubnet, control.FirewallSubnetArgs{
 		CIDR:   cidr,
 		Reason: reason,
 	})
-	fmt.Println(decodeFirewallAck(raw).Message)
 }
 
 func fwRemoveSubnet() {
@@ -1010,10 +1019,9 @@ func fwRemoveSubnet() {
 		os.Exit(1)
 	}
 
-	raw := requireDaemon(control.CmdFirewallRemoveSubnet, control.FirewallSubnetArgs{
+	printFirewallAck(control.CmdFirewallRemoveSubnet, control.FirewallSubnetArgs{
 		CIDR: args[0],
 	})
-	fmt.Println(decodeFirewallAck(raw).Message)
 }
 
 // readIPList parses a file of one-IP-per-line entries (optional `# reason`
@@ -1096,23 +1104,38 @@ func fwSendIPFile(verb, cmd, reason, done string) {
 	}
 
 	const batchSize = 1000
+	const suffix = " (warning: " + blockop.BatchAuditPendingWarning + ")"
 	var succeeded, failed, skipped int
+	var warning string
+	var batchErr error
 	for i := 0; i < len(ips); i += batchSize {
 		end := min(i+batchSize, len(ips))
-		raw := requireDaemon(cmd, control.FirewallFileArgs{
+		msg, sendErr := sendFirewallAck(cmd, control.FirewallFileArgs{
 			IPs:    ips[i:end],
 			Reason: reason,
 		})
-		n, f, s := parseAckCounts(decodeFirewallAck(raw).Message)
+		if sendErr != nil {
+			batchErr = sendErr
+			break
+		}
+		// The daemon reports a late audit per batch. Keep it once for the file.
+		if strings.HasSuffix(msg, suffix) {
+			warning = suffix
+		}
+		n, f, s := parseAckCounts(msg)
 		succeeded += n
 		failed += f
 		skipped += s
 	}
 	if failed > 0 {
-		fmt.Printf("%s %d, failed %d, skipped %d invalid\n", done, succeeded, failed, skipped)
+		fmt.Printf("%s %d, failed %d, skipped %d invalid%s\n", done, succeeded, failed, skipped, warning)
+	} else if batchErr == nil || succeeded+skipped > 0 {
+		fmt.Printf("%s %d, skipped %d invalid%s\n", done, succeeded, skipped, warning)
+	}
+	exitOnControlError(batchErr)
+	if failed > 0 {
 		os.Exit(1)
 	}
-	fmt.Printf("%s %d, skipped %d invalid\n", done, succeeded, skipped)
 }
 
 func fwAudit() {

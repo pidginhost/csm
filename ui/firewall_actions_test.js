@@ -62,6 +62,62 @@ test('a permanent whitelist shows the covering subnet warning', async () => {
     assert.match(toasts[0].message, /IP whitelisted; still dropped by blocked subnet 203\.0\.113\.0\/24/);
 });
 
+test('clear shows a late audit on the Inspect panel', async () => {
+    const { page, toasts } = await inspectPage({ permanent: 'scanner' });
+    page.document.querySelector('.lookup-clear-btn').click();
+    await settle();
+    const warning = 'applied; its audit record is still pending';
+    page.respond('/api/v1/threat/clear-ip', 200, { ok: true, warning });
+    await settle();
+    assert.deepEqual(toasts, [{ message: 'Threat state cleared; ' + warning, kind: 'warning' }]);
+});
+
+// A release can spend 30s in cPHulk after its firewall change is live.
+for (const [button, endpoint] of [
+    ['.fw-unblock-btn', 'unblock-ip'],
+    ['.fw-clear-btn', 'threat/clear-ip'],
+    ['.fw-temp-whitelist-btn', 'threat/temp-whitelist-ip'],
+    ['.fw-whitelist-btn', 'threat/whitelist-ip'],
+    ['.lookup-unban-btn', 'firewall/unban']
+]) {
+    test(endpoint + ' waits for cPHulk before reporting the audit warning', async () => {
+        const { page, toasts } = button === '.lookup-unban-btn' ? await inspectPage({ cphulk: true }) :
+            await blocksPage([{ ip: '203.0.113.9', source: 'cli' }]);
+        const post = page.window.CSM.post;
+        let opts;
+        page.window.CSM.post = (url, body, options) => { opts = options; return post(url, body, options); };
+        page.document.querySelector(button).click();
+        await settle();
+        const warning = 'applied; its audit record is still pending';
+        page.respond('/api/v1/' + endpoint, 200, { ok: true, warning });
+        await settle();
+        assert.equal(toasts.length, 1);
+        assert.equal(toasts[0].kind, 'warning');
+        assert.ok(toasts[0].message.includes(warning));
+        assert.ok(opts && (opts.timeoutMs === 0 || opts.timeoutMs >= 60000));
+    });
+}
+
+test('a bulk unblock waits for the batch and combines partial results with one audit warning', async () => {
+    const { page, toasts } = await blocksPage(['192.0.2.1', '192.0.2.2'].map(ip => ({ ip, source: 'cli' })));
+    const all = page.document.getElementById('select-all-blocked');
+    all.checked = true;
+    all.dispatchEvent(new page.window.Event('change'));
+    const post = page.window.CSM.post;
+    let opts;
+    page.window.CSM.post = (url, body, options) => { opts = options; return post(url, body, options); };
+    page.document.getElementById('blocked-bulk-unblock-btn').click();
+    await settle();
+    const warning = 'applied; some audit records are still pending';
+    page.respond('/api/v1/unblock-bulk', 200, { succeeded: 1, total: 2, warning });
+    await settle();
+    assert.equal(toasts.length, 1, JSON.stringify(toasts));
+    assert.equal(toasts[0].kind, 'warning');
+    assert.match(toasts[0].message, /Unblocked 1 of 2/);
+    assert.ok(toasts[0].message.includes(warning));
+    assert.ok(opts && (opts.timeoutMs === 0 || opts.timeoutMs >= 300000));
+});
+
 test('a whitelist without a warning succeeds', async () => {
     const { page, toasts } = await blocksPage([{ ip: '203.0.113.9', reason: 'r', source: 'web_ui' }]);
     page.document.querySelector('.fw-whitelist-btn').click();

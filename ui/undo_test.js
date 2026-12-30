@@ -68,6 +68,32 @@ test('a failed undo reports the server reason once', async () => {
     assert.match(shown[0], /Undo failed: re-block 203\.0\.113\.5: table busy/);
 });
 
+test('undo waits for a slow batch and reports a late audit beside a genuine error', async () => {
+    const page = await undoPage();
+    const request = page.window.CSM.request;
+    let opts;
+    page.window.CSM.request = (url, options) => { opts = options; return request(url, options); };
+    page.window.CSM.undo.offer({ token: 't1', label: 'Blocked an IP' });
+    banner(page).undo.click();
+    const warning = 'applied; some audit records are still pending';
+    page.respond('/api/v1/undo/run', 500, { error: 'firewall changed but threat records left alone', warning });
+    await settle(6);
+    const shown = errorToasts(page);
+    assert.equal(shown.length, 1);
+    assert.match(shown[0], /firewall changed but threat records left alone/);
+    assert.ok(shown[0].includes(warning));
+    assert.ok(opts && (opts.timeoutMs === 0 || opts.timeoutMs >= 300000));
+});
+
+test('a pending audit is separate from addresses that were not undone', async () => {
+    const warning = 'applied; some audit records are still pending';
+    const run = await undoReply({ ok: true, count: 2, warnings: [], warning });
+    assert.deepEqual(toasts(run.page, 'warning'), ['Whitelisted 2 IPs undone (2 items); ' + warning]);
+    assert.deepEqual(errorToasts(run.page), []);
+    assert.equal(run.reloads(), 0);
+    assert.equal(run.refreshes(), 1);
+});
+
 function toasts(page, type) {
     return Array.from(page.document.querySelectorAll('#csm-toasts .alert.csm-toast--' + type)).map(t => t.textContent);
 }

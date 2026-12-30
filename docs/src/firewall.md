@@ -788,7 +788,15 @@ Firewall changes save their intent before they change kernel rules. A failed ato
 - Expiry cleanup logs the failure and retries on a later pass.
 - DNS refreshes also retry failed removals.
 
-Do not treat an error as a successful rule change.
+If a command reports an error, check which steps took effect before retrying.
+
+### Pending audit records
+
+An audit warning means the firewall change took effect. Do not repeat it. A bulk command counts the affected addresses as successes and warns once for the batch. If a separate step such as clearing block history fails, CSM reports that error too.
+
+When a file import stops partway through, the totals and any audit warning cover the batches the daemon confirmed.
+
+The same applies to Undo in the Web UI. A pending audit does not keep the undo entry open. If CSM cannot read back a bulk block to save its undo information, the blocks still count and the page explains why Undo is unavailable.
 
 ### Unconfirmed durability
 

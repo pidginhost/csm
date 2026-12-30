@@ -308,6 +308,11 @@ func withAuditWarning(fields map[string]interface{}, pending firewall.PendingAud
 	return fields
 }
 
+// A later step can fail after a firewall change took effect.
+func writeFirewallActionError(w http.ResponseWriter, message string, pending firewall.PendingAudit) {
+	writeJSONStatus(w, http.StatusInternalServerError, withAuditWarning(map[string]interface{}{"error": message}, pending))
+}
+
 // auditDurationLabel matches the compact lifetime shown by CSM.formatDuration.
 func auditDurationLabel(seconds int64) string {
 	units := [...]struct {
@@ -545,7 +550,7 @@ func (s *Server) apiFirewallFlush(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if result.Flushed {
-			writeJSONError(w, fmt.Sprintf("Firewall flushed but auto-block cleanup failed: %v", err), http.StatusInternalServerError)
+			writeFirewallActionError(w, fmt.Sprintf("Firewall flushed but auto-block cleanup failed: %v", err), result.AuditPending)
 		} else {
 			writeJSONError(w, fmt.Sprintf("Flush failed: %v", err), http.StatusInternalServerError)
 		}

@@ -4153,7 +4153,8 @@ func (d *Daemon) escalateExpiredChallenges(expiry time.Duration) {
 		}
 		res, err := checks.ApplyBlock(d.currentCfg(), req)
 		recorded = append(recorded, res.Findings...)
-		if err != nil {
+		var pending firewall.PendingAudit
+		if err = pending.Settle(err); err != nil {
 			// Own-interface / infra IPs are never blockable, a host
 			// without a firewall engine cannot escalate, and an operator
 			// may have turned automatic blocking off; all are expected
@@ -4161,12 +4162,10 @@ func (d *Daemon) escalateExpiredChallenges(expiry time.Duration) {
 			if !isExpectedEscalationRefusal(err) {
 				fmt.Fprintf(os.Stderr, "[%s] challenge-escalate: error blocking %s: %v\n", ts(), e.IP, err)
 			}
-			if res.Outcome != firewall.BlockOutcomeLive || !errors.Is(err, firewall.ErrActionAuditPending) {
-				continue
-			}
+			continue
 		}
 		checks.ObserveChallengeEscalated(res.Outcome)
-		fmt.Fprintf(os.Stderr, "[%s] %s\n", ts(), challengeEscalateLogLine(e.IP, res.Outcome))
+		fmt.Fprintf(os.Stderr, "[%s] %s%s\n", ts(), challengeEscalateLogLine(e.IP, res.Outcome), auditSuffix(pending, firewall.ErrActionAuditPending.Error()))
 	}
 	d.recordAppliedBlocks(recorded)
 }

@@ -285,6 +285,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	}
 	work := autoBlockQueues.acquire()
 	defer work.finish()
+	var pending firewall.PendingAudit
 
 	// Snapshot the wired firewall engine ONCE per call. A concurrent
 	// SetIPBlocker (SIGHUP re-wire, test cleanup) can swap the global
@@ -360,7 +361,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	// Prune auto-response subnet blocks that now intersect the DoS-exempt set
 	// before making new subnet decisions this cycle.
 	if blocker != nil {
-		pruneExemptAutoSubnets(cfg, blocker, work.progress)
+		pruneExemptAutoSubnets(cfg, blocker, work.progress, &pending)
 	}
 
 	// Check rate limit
@@ -433,6 +434,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 				continue
 			}
 			found, err := p.request(p.ActionTTL, true).recoverCustomerBlock(blocker, true)
+			err = pending.Settle(err)
 			if err != nil && !errors.Is(err, firewall.ErrActionFailed) {
 				work.observe(err)
 				deferredPending = append(deferredPending, p)
@@ -510,7 +512,8 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			continue
 		}
 		reason := fmt.Sprintf("CSM auto-block (subnet): %s", truncate(f.Message, 100))
-		if !autoFirewallActionApplied(cidr, callBlockSubnet(sb, cidr, reason, parseExpiry(cfg.AutoResponse.BlockExpiry), alert.FindingID(f))) {
+		err := callBlockSubnet(sb, cidr, reason, parseExpiry(cfg.AutoResponse.BlockExpiry), alert.FindingID(f))
+		if !autoFirewallActionApplied(&pending, cidr, err) {
 			continue
 		}
 		answeredSubnets[cidr] = true
@@ -704,7 +707,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 				} else {
 					subnetErr = callBlockSubnet(sb, cidr, reason, ttl, alert.FindingID(f))
 				}
-				if !autoFirewallActionApplied(cidr, subnetErr) {
+				if !autoFirewallActionApplied(&pending, cidr, subnetErr) {
 					continue
 				}
 				state.BlocksThisHour++
@@ -842,17 +845,14 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		if durableActions {
 			cand.ActionTTL = res.actionTTL
 		}
-		// Release only proven non-blocks. Unknown effects retain their slot
-		// even when later recovery returns a successful no-op for that ID.
+		err = pending.Settle(err)
+		// Keep the original reservation for an uncertain block. A verified
+		// replay is a no-op and must release this attempt's reservation.
 		if cand.LoginSpray && ((err == nil && res.Outcome != firewall.BlockOutcomeLive) ||
 			errors.Is(err, firewall.ErrActionFailed) || errors.Is(err, firewall.ErrIPProtected) || errors.Is(err, firewall.ErrActionDryRun)) {
 			*used--
 		}
-		verifiedAuditPending := res.Outcome == firewall.BlockOutcomeLive && errors.Is(err, firewall.ErrActionAuditPending)
-		if verifiedAuditPending {
-			fmt.Fprintf(os.Stderr, "auto-block: %s verified with audit delivery pending: %v\n", ip, err)
-		}
-		if err != nil && !verifiedAuditPending {
+		if err != nil {
 			if errors.Is(err, firewall.ErrActionFailed) {
 				// A proven rejection is terminal for this request ID. A later
 				// attempt gets independent admission under the current policy.
@@ -1045,7 +1045,8 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 						continue
 					}
 					reason := fmt.Sprintf("Auto-netblock: %d IPs from %s within %s", count, cidr, window)
-					if autoFirewallActionApplied(cidr, callBlockSubnet(sb, cidr, reason, subnetExpiry, subnetCauses[cidr].FindingID)) {
+					err := callBlockSubnet(sb, cidr, reason, subnetExpiry, subnetCauses[cidr].FindingID)
+					if autoFirewallActionApplied(&pending, cidr, err) {
 						subnetBlocked[cidr] = true
 						history.Subnets[cidr] = now
 						historyChanged = true
@@ -1073,6 +1074,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	// Save state (expired IPs were already pruned at the top of this function).
 	work.saveClaimedState(cfg.StatePath, state, claims)
 	work.complete()
+	warnPendingAutoAudit(pending || claims.extensionPending)
 
 	return actions
 }
@@ -1141,10 +1143,11 @@ func callBlockIP(b IPBlocker, ip, reason string, timeout time.Duration, findingI
 	if ob, ok := b.(outcomeBlocker); ok {
 		return ob.BlockIPOutcome(ip, reason, timeout)
 	}
-	if err := b.BlockIP(ip, reason, timeout); err != nil {
+	err := b.BlockIP(ip, reason, timeout)
+	if err != nil && !errors.Is(err, firewall.ErrActionAuditPending) {
 		return firewall.BlockOutcomeNoop, err
 	}
-	return firewall.BlockOutcomeLive, nil
+	return firewall.BlockOutcomeLive, err
 }
 
 // shouldSkipAutoBlockForChallenge reports whether an IP carrying this finding
@@ -1161,7 +1164,7 @@ func shouldSkipAutoBlockForChallenge(cfg *config.Config, f alert.Finding) bool {
 // blocked in a way that trips skipExisting, so a fresh long block on them
 // lands live; that fallback preserves pre-existing behaviour for tests and
 // third-party implementations.
-func lengthenRepeatBlock(b IPBlocker, ip, reason, findingID string, ttl time.Duration, expected *firewall.BlockedEntry) bool {
+func lengthenRepeatBlock(b IPBlocker, ip, reason, findingID string, ttl time.Duration, expected *firewall.BlockedEntry, pending *firewall.PendingAudit) bool {
 	if ttl <= 0 {
 		return false
 	}
@@ -1170,24 +1173,28 @@ func lengthenRepeatBlock(b IPBlocker, ip, reason, findingID string, ttl time.Dur
 		LengthenBlockIfUnchanged(firewall.BlockedEntry, string, string, time.Duration) (firewall.BlockOutcome, error)
 	}); ok && expected != nil {
 		outcome, err := guarded.LengthenBlockIfUnchanged(*expected, reason, findingID, ttl)
-		return autoFirewallActionApplied(ip, err) && outcome == firewall.BlockOutcomeLive
+		return autoFirewallActionApplied(pending, ip, err) && outcome == firewall.BlockOutcomeLive
 	}
 	if bl, ok := b.(blockLengthener); ok {
 		outcome, err := bl.LengthenBlockWithFindingID(ip, reason, findingID, ttl)
-		return autoFirewallActionApplied(ip, err) && outcome == firewall.BlockOutcomeLive
+		return autoFirewallActionApplied(pending, ip, err) && outcome == firewall.BlockOutcomeLive
 	}
 	outcome, err := callBlockIP(b, ip, reason, ttl, findingID)
-	return outcome == firewall.BlockOutcomeLive && autoFirewallActionApplied(ip, err)
+	return autoFirewallActionApplied(pending, ip, err) && outcome == firewall.BlockOutcomeLive
 }
 
-func autoFirewallActionApplied(target string, err error) bool {
-	if err == nil {
+func autoFirewallActionApplied(pending *firewall.PendingAudit, target string, err error) bool {
+	if pending.Settle(err) == nil {
 		return true
 	}
-	// A verified mutation still needs its normal response evidence when the
-	// separate audit delivery is pending. Keep the degradation visible.
 	fmt.Fprintf(os.Stderr, "auto-block: firewall action for %s: %v\n", target, err)
-	return errors.Is(err, firewall.ErrActionAuditPending)
+	return false
+}
+
+func warnPendingAutoAudit(pending firewall.PendingAudit) {
+	if pending {
+		fmt.Fprintf(os.Stderr, "auto-block: %v\n", firewall.ErrActionAuditPending)
+	}
 }
 
 func isSubnetAlreadyBlocked(b IPBlocker, cidr string) bool {
@@ -1748,10 +1755,13 @@ func autoSubnetExemptReason(cidr string, dosNets []*net.IPNet, proxies clientadd
 // Nothing is pruned unless auto response is live: dry run promises a
 // read-only firewall and pruning is a kernel mutation.
 func PruneExemptAutoSubnets(cfg *config.Config, b IPBlocker) int {
-	return pruneExemptAutoSubnets(cfg, b, func() {})
+	var pending firewall.PendingAudit
+	pruned := pruneExemptAutoSubnets(cfg, b, func() {}, &pending)
+	warnPendingAutoAudit(pending)
+	return pruned
 }
 
-func pruneExemptAutoSubnets(cfg *config.Config, b IPBlocker, progress func()) int {
+func pruneExemptAutoSubnets(cfg *config.Config, b IPBlocker, progress func(), pending *firewall.PendingAudit) int {
 	if !isAutoResponseActive(cfg) {
 		return 0
 	}
@@ -1774,7 +1784,6 @@ func pruneExemptAutoSubnets(cfg *config.Config, b IPBlocker, progress func()) in
 		if autoSubnetExemptReason(entry.CIDR, dosNets, proxies) == "" {
 			continue
 		}
-		var pending firewall.PendingAudit
 		if err := pending.Settle(sm.UnblockSubnetIfUnchanged(entry)); err != nil {
 			fmt.Fprintf(os.Stderr, "auto-block: prune exempt subnet %s: %v\n", entry.CIDR, err)
 			continue

@@ -131,9 +131,9 @@ func (s *Server) undoSnapshotBlocks(payload undoPayloadIPs, clearEvidence bool, 
 		if clearEvidence || len(rows) > 0 {
 			change = payload.restoreChange(ip, rows)
 		}
-		err := pending.Settle(payload.undoFirewall(ip, change, func() error {
+		err := payload.undoFirewall(ip, change, pending, func() error {
 			return s.restoreBlock(ip, blockPointer(payload.ExpectedBlocks, ip), prior)
-		}))
+		})
 		if err != nil {
 			warnings = append(warnings, ip+": "+err.Error())
 			continue
@@ -179,25 +179,26 @@ func (s *Server) restoreBlock(ip string, expected, prior *firewall.BlockedEntry)
 	return blockop.ForceBlock(s.blocker, ip, prior.Reason, firewall.SourceWebUI, ttl, false)
 }
 
-func (s *Server) blockIPForUndo(ip, reason string, ttl time.Duration) (*firewall.BlockedEntry, *firewall.BlockedEntry, error) {
+type blockUndoSnapshot struct {
+	before, after *firewall.BlockedEntry
+	readErr       error // a failure reading back a live block only prevents undo
+}
+
+func (s *Server) blockIPForUndo(ip, reason string, ttl time.Duration, pending *firewall.PendingAudit) (blockUndoSnapshot, error) {
 	if blocker, ok := s.blocker.(undoableBlocker); ok {
 		before, after, err := blocker.BlockIPForUndo(ip, reason, ttl)
 		checks.ObserveOperatorBlock(err, checks.BlockSourceWebUI)
-		return before, after, err
+		return blockUndoSnapshot{before: before, after: after}, pending.Settle(err)
 	}
 	before, err := snapshotFirewallBlocks(s.cfg.StatePath)
 	if err != nil {
-		return nil, nil, err
+		return blockUndoSnapshot{}, err
 	}
-	var pending firewall.PendingAudit
 	if err = pending.Settle(s.blockIPPreservingLifetime(ip, reason, ttl)); err != nil {
-		return nil, nil, err
+		return blockUndoSnapshot{}, err
 	}
 	after, err := snapshotFirewallBlocks(s.cfg.StatePath)
-	if err == nil && bool(pending) {
-		err = firewall.ErrActionAuditPending
-	}
-	return blockPointer(before, ip), blockPointer(after, ip), err
+	return blockUndoSnapshot{before: blockPointer(before, ip), after: blockPointer(after, ip), readErr: err}, nil
 }
 
 func (s *Server) unblockIPForUndo(ip string) (*firewall.BlockedEntry, error) {
