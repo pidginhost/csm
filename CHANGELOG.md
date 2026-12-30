@@ -44,7 +44,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Webmail sessions opened on someone else's behalf or without a valid login time no longer excuse addresses from reputation checks.
 - PHP Shield blocks more web shells that let a request choose which PHP function runs.
 - A burst of blocks from one kind of attack no longer holds up blocks for other attacks.
-- Web attack reports skip incomplete records and addresses with customer standing, and disabling the class stops pending reports.
 
 ### Added
 
