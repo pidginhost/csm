@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/health"
+	"github.com/pidginhost/csm/internal/integration/webserver"
 	"github.com/pidginhost/csm/internal/phpshield"
 	"github.com/pidginhost/csm/internal/platform"
 )
@@ -100,6 +101,55 @@ func TestEnablePHPShieldSkipsRestrictedPool(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(shieldFPMIni(root, "8.3")); string(got) != phpshield.IniContent(phpShieldPath, nil) {
 		t.Errorf("existing setting not updated: %q", got)
+	}
+}
+
+// PHP-FPM settings say nothing about Apache's own PHP. Its accounts must not
+// stay free to replace the Shield because of them.
+func TestEnablePHPShieldLocksApacheBesideRestrictedPool(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, root string)
+		locks int
+	}{
+		{"restricted PHP-FPM", func(t *testing.T, root string) { restrictShieldPool(t, root, "8.3") }, 1},
+		{"restricted Apache site", func(t *testing.T, root string) {
+			restrictShieldPool(t, root, "8.3")
+			for path, body := range map[string]string{
+				"usr/lib/apache2/modules/libphp8.4.so":    "",
+				"etc/php/8.4/apache2/conf.d/10-a.ini":     "",
+				"etc/apache2/sites-enabled/000-site.conf": "php_admin_value open_basedir /var/www\n",
+			} {
+				path = filepath.Join(root, path)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, 0},
+		{"failed write", func(t *testing.T, root string) {
+			if err := os.Mkdir(shieldFPMIni(root, "8.3"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inst, root, _ := setupShieldDebian(t, "")
+			tc.setup(t, root)
+			locks := 0
+			inst.operations.apacheShield = func([]string) (webserver.ApacheShieldStatus, error) {
+				locks++
+				return webserver.ApacheShieldStatus{}, nil
+			}
+			if err := inst.EnablePHPShield(); err == nil {
+				t.Error("the skipped version is not reported")
+			}
+			if locks != tc.locks {
+				t.Errorf("Apache lock applied %d times, want %d", locks, tc.locks)
+			}
+		})
 	}
 }
 

@@ -61,6 +61,26 @@ func installedShieldPins(dir string) ([]string, error) {
 
 const shieldRefusedFix = "add /opt/csm/ to open_basedir in these files, or remove chroot, then run csm enable --php-shield"
 
+// shieldRefusal is a PHP version CSM left without the setting on purpose.
+type shieldRefusal struct {
+	iniDir string
+	files  []string
+}
+
+func (r shieldRefusal) Error() string {
+	return fmt.Sprintf("skipped %s: PHP may be unable to open the Shield. Check open_basedir and chroot in %s. To fix it, %s", r.iniDir, strings.Join(r.files, ", "), shieldRefusedFix)
+}
+
+// apacheCanLock reports whether err leaves the Apache lock safe to apply. The
+// lock points Apache's PHP at the Shield, so that PHP must be able to open it.
+func apacheCanLock(err error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		return !slices.ContainsFunc(joined.Unwrap(), func(e error) bool { return !apacheCanLock(e) })
+	}
+	var refusal shieldRefusal
+	return err == nil || errors.As(err, &refusal) && !phpshield.LoadedByApache(refusal.iniDir)
+}
+
 // refusedShieldIni reports whether the PHP reading iniDir must not get a new
 // Shield setting, because it may be unable to open the script. A removed version
 // is skipped without an error.
@@ -75,7 +95,7 @@ func refusedShieldIni(iniDir string) (bool, error) {
 	if _, _, installed := phpshield.IniCoverage([]string{iniDir}, phpShieldPath); !installed {
 		return true, nil
 	}
-	return true, fmt.Errorf("skipped %s: PHP may be unable to open the Shield. Check open_basedir and chroot in %s. To fix it, %s", iniDir, strings.Join(files, ", "), shieldRefusedFix)
+	return true, shieldRefusal{iniDir, files}
 }
 
 // installedShieldPinDirs returns the pins of every PHP version together. An
@@ -107,10 +127,11 @@ func (inst *Installer) configureShieldPHP(cfg *config.Config) (int, error) {
 	deployed, changed, writeErr := writePHPShieldIniFiles(dirs)
 	err := errors.Join(pinErr, writeErr)
 	var apache webserver.ApacheShieldStatus
-	if cfg != nil && err == nil {
-		apache, err = inst.ops().apacheShield(dirs)
-		if err != nil {
-			err = fmt.Errorf("configuring Apache PHP Shield: %w", err)
+	if cfg != nil && apacheCanLock(err) {
+		var lockErr error
+		apache, lockErr = inst.ops().apacheShield(dirs)
+		if lockErr != nil {
+			err = errors.Join(err, fmt.Errorf("configuring Apache PHP Shield: %w", lockErr))
 		} else if apache.Loaded {
 			deployed++
 			fmt.Printf("  Apache PHP module lock configured for %s\n", strings.Join(dirs, ", "))

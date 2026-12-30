@@ -41,6 +41,13 @@ func RefusedBy(iniDir string, globs []string) []string {
 	return slices.Compact(refused)
 }
 
+// LoadedByApache reports whether Apache's PHP module can read iniDir. Only
+// Debian keeps the module's settings apart.
+func LoadedByApache(iniDir string) bool {
+	m := debianIniDir.FindStringSubmatch(iniDir)
+	return m == nil || m[3] == "apache2"
+}
+
 func refusedBy(iniDir string) []string {
 	var apache []string
 	if m := debianIniDir.FindStringSubmatch(iniDir); m != nil {
