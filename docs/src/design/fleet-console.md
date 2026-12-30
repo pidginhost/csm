@@ -9,6 +9,7 @@ The console will be an optional, self-hosted, read-only service. It will work wi
 - The console will share this repository and CSM's version number. It will ship in its own package. Installing the host package must never install the console.
 - The operator will run the console, back it up and manage its users.
 - The console may reuse signing code from the central abuse database. The two services must keep their data separate.
+- The console will run as one process with a SQLite database. It will need no database server. Running more than one instance would need PostgreSQL and a new decision.
 
 ## Planned reports
 
@@ -21,10 +22,13 @@ Hosts will send signed reports over outbound connections. The console will need 
 
 Report a source IP only when known. Never substitute an outbound destination. Exclude file contents and paths, messages, process details, mailbox names, quarantined files, credentials and unrestricted audit data.
 
+A host will keep one summary per check, source IP, hosting account and domain, and update it while the finding repeats. The file path must never be part of that key or of the report. One check on temporary files could otherwise produce most of a host's summaries. A missing account or domain stays empty and must not be guessed.
+
 A quiet host can be healthy. The console must track last contact separately from the last finding.
 
-- Hosts will report health every minute. The console will show a host as disconnected after five minutes without contact.
-- During outages, hosts will queue summaries for up to seven days. The queue must be bounded and the console must show how many summaries were lost.
+- Hosts will report health every minute. The console will show a host as disconnected after five minutes without contact. After a console start it must wait five minutes before showing any host as disconnected.
+- The console will keep the latest health report of each host and a log of changes, not every report.
+- During outages, hosts will queue summaries for up to seven days and at most 150,000 summaries, about 30 MB. The console must show how many summaries were lost.
 - The console will accept older agents that support the reporting protocol and mark missing fields as unavailable.
 
 ## Identity and enrollment
@@ -37,8 +41,22 @@ A quiet host can be healthy. The console must track last contact separately from
 
 - The console will retain finding summaries for 30 days. Retries and restores must not restart that period. Removing a host must delete its data and revoke its enrollment.
 - Daily backups must cover users, permissions, enrollment and summaries. A restore may lose up to one day of summaries. The console must show the gap and honor deletions and revocations.
+- Removed hosts, revoked keys and removed users must also go into a removal log outside the database. A restore must apply that log before the console accepts reports or logins.
+- The console will store hourly severity totals for the overview. Counting the summaries on each page load is too slow.
 
-The initial target is 500 hosts. Database selection will follow load measurements.
+## Size
+
+The initial target is 500 hosts. A test with 42.75 million synthetic summaries, 500 hosts over 30 days, compared both databases on one disk:
+
+| | SQLite | PostgreSQL |
+| --- | --- | --- |
+| Disk | 5.6 GB | 11 GB |
+| Reports saved per second, about 17 needed | 714 to 900 | 2,600 to 3,200 |
+| All hosts catching up after seven days offline | about 10 minutes | about 1 minute |
+| Newest 100 summaries of a 20-host group | 0.13 s | 0.001 s |
+| Daily backup | 5 GB in 13 s | 1.4 GB compressed in 91 s |
+
+Some smaller SQLite runs saved only about 200 reports per second. The test did not update the hourly totals, so the pilot must measure that cost. A fleet made mostly of large shared hosting servers would need a new test.
 
 ## Access
 
@@ -52,7 +70,7 @@ The console must hold no host administrator credentials and offer no command cha
 
 ## Order of work
 
-1. Size the storage and walk through outages with synthetic data.
+1. Size the storage and walk through outages with synthetic data. Done.
 2. Build signed delivery of health and finding summaries.
 3. Pilot the read-only view with a quiet host, a disconnected host and mixed versions.
 
