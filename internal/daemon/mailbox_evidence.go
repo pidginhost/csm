@@ -137,9 +137,15 @@ func expireMailboxEvidence(e *store.MailboxEvidence, now time.Time) {
 	if e.LastNewCountry.Before(now.Add(-redirectAfterLoginWindow)) {
 		e.LastNewCountry = time.Time{}
 	}
-	if e.ReportedAt != nil && mailboxEvidenceScore(*e) < mailboxCompromiseScore {
-		e.ReportedAt = nil
+	if e.ReportedAt == nil || mailboxEvidenceScore(*e) < mailboxCompromiseScore {
+		clearMailboxReport(e)
 	}
+}
+
+func clearMailboxReport(e *store.MailboxEvidence) {
+	e.ReportedAt = nil
+	e.MutedReport = false
+	e.SendingHandled = false
 }
 
 // pruneMailboxEvidence expires every ledger, including those of mailboxes
@@ -250,7 +256,7 @@ func observeMailboxSignal(cfg *config.Config, mailbox string, s mailboxSignal) (
 	if response.muted && e.ReportedAt != nil {
 		return out
 	}
-	report := response.finding(cfg, db, mailbox, e, score)
+	report := response.finding(cfg, db, mailbox, e, score, s.kind)
 	if report.finding.Check != "" {
 		out = append(out, report.finding)
 	}
@@ -260,6 +266,11 @@ func observeMailboxSignal(cfg *config.Config, mailbox string, s mailboxSignal) (
 	// A daemon restart between recording evidence and attempting the response
 	// must leave the next observation able to finish the incident.
 	if _, err := db.UpdateMailboxEvidence(mailbox, func(current *store.MailboxEvidence) {
+		// A prune or an external release can end the incident during the
+		// mail server call. Do not put its report back on the ledger.
+		if mailboxEvidenceScore(*current) < mailboxCompromiseScore {
+			return
+		}
 		current.ReportedAt = &now
 		current.SendingHandled = report.sendingHandled
 		current.MutedReport = report.muted
@@ -426,7 +437,7 @@ func (r evidenceResponse) currentEvidence(db *store.DB, mailbox string) (store.M
 			e.LastNewCountry = time.Time{}
 		}
 		if e.ReportedAt != nil && !e.ReportedAt.After(released) {
-			e.ReportedAt = nil
+			clearMailboxReport(e)
 		}
 		dateMailboxRedirects(e)
 	})
@@ -455,7 +466,7 @@ type mailboxIncidentReport struct {
 
 // A rule saved after the sign was recorded can stop a suspension. The
 // incident still reaches dispatch, where its own rule governs customer standing.
-func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox string, e store.MailboxEvidence, score int) mailboxIncidentReport {
+func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox string, e store.MailboxEvidence, score int, trigger string) mailboxIncidentReport {
 	// Declaring the mailbox compromised withdraws its login standing in
 	// every response mode, as respondToCompromise does.
 	mailboxResponseStanding.Load().Revoke(mailbox)
@@ -470,6 +481,11 @@ func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox stri
 			kinds = append(kinds, s.Kind)
 		}
 		sending = sending || mailboxSendingSignal(s.Kind)
+	}
+	// A muted send still contributes to the score. Only a new send can
+	// bypass the hourly login limit or justify an account-wide hold.
+	if e.ReportedAt != nil {
+		sending = mailboxSendingSignal(trigger)
 	}
 	reason := fmt.Sprintf("compromise evidence scored %d: %s", score, strings.Join(kinds, ", "))
 

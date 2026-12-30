@@ -939,6 +939,7 @@ CSM runs `/usr/local/cpanel/bin/uapi` as a transient systemd service outside the
 On login evidence, CSM suspends at most three mailboxes of one hosting account in any rolling hour. Mailboxes no hosting account owns share their domain's allowance.
 
 - The hourly limit does not prevent suspension for sending abuse. It still counts toward the hour, including during concurrent login responses.
+- When a guessed login reopens a muted incident, the hourly limit still applies. Only new sending abuse can then trigger an account-wide mail hold.
 - New sending evidence triggers a response even if an earlier login-only incident was held back.
 - Past the limit CSM leaves the mailbox open, reports that it would have suspended it, and raises one Critical `email_mailbox_suspension_paused` finding for the account in that hour. The notice includes mailboxes held back by redirect evidence in the same batch.
 - A released suspension still counts during that hour. Suspending the same mailbox again uses no extra slot.
