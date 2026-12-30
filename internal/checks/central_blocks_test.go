@@ -436,7 +436,7 @@ func TestCentralClaimPrecedesTrackerCommit(t *testing.T) {
 }
 
 type centralDeliveryReader struct {
-	ResponseAdmission
+	EvidenceAdmission
 	pending string
 	err     error
 }
@@ -460,14 +460,14 @@ func TestNetblockWaitsForCentralDelivery(t *testing.T) {
 	swapBlocker(t, b)
 	prev := getResponseAdmission()
 	t.Cleanup(func() { SetResponseAdmission(prev) })
-	SetResponseAdmission(centralDeliveryReader{pending: ip})
+	SetResponseAdmission(AdmitFindings(centralDeliveryReader{pending: ip}))
 	AutoBlockIPs(cfg, nil)
 	h, err := loadNetblockHistory(cfg.StatePath)
 	if err != nil || len(h.IPs) != 1 || h.IPs[local].IsZero() {
 		t.Fatalf("history while the central block awaits delivery: %+v, %v", h, err)
 	}
 	// An unavailable delivery lookup must leave the normal local fallback intact.
-	SetResponseAdmission(centralDeliveryReader{err: os.ErrPermission})
+	SetResponseAdmission(AdmitFindings(centralDeliveryReader{err: os.ErrPermission}))
 	AutoBlockIPs(cfg, nil)
 	h, err = loadNetblockHistory(cfg.StatePath)
 	if err != nil || len(h.IPs) != 2 || h.IPs[ip].IsZero() {

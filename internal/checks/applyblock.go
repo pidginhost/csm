@@ -9,6 +9,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/store"
@@ -146,7 +147,7 @@ func ApplyBlock(cfg *config.Config, req ApplyBlockRequest) (ApplyBlockResult, er
 	// Admission refuses such a root while it applies blocks; this holds when
 	// it does not, during an engine outage or a held policy.
 	if admission.CauseOf(req.RootErr) == admission.CauseWritableLog ||
-		ProducerWritableLog(admission.ProducerID(req.RootFinding.Observation.Producer)) {
+		checkpolicy.ProducerWritableLog(admission.ProducerID(req.RootFinding.Observation.Producer)) {
 		return ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop}, fmt.Errorf("%w: %s came from a log line any local user can write", firewall.ErrIPProtected, req.IP)
 	}
 	blocker := getIPBlocker()

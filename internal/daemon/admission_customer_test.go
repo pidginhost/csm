@@ -10,6 +10,7 @@ import (
 	"github.com/pidginhost/csm/internal/admissionowner"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/attackdb"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/reporting"
@@ -142,7 +143,7 @@ func TestWithheldCustomerFindingIsNotificationOnly(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.BlockCpanelLogins = true
 	cfg.Challenge.Enabled = true
-	if checks.BlockableFinding(cfg, f) || checks.ChallengeRoutesFinding(cfg, f) || checks.AddressEvidence(f.Check, f.Severity) {
+	if checks.BlockableFinding(cfg, f) || checks.ChallengeRoutesFinding(cfg, f) || checkpolicy.AddressEvidence(f.Check, f.Severity) {
 		t.Error("customer address qualifies for an automatic response")
 	}
 	if kind, ok := attackdb.AttackTypeFor(f.Check); ok {

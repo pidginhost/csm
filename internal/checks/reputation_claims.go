@@ -11,6 +11,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/atomicio"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/store"
 )
@@ -22,14 +23,14 @@ func pinReputationIntel(findings []alert.Finding, db *store.DB, dir string, now 
 	sightings := make(map[int]store.ReputationSighting)
 	for i, f := range findings {
 		o := f.Observation
-		if o.Producer != string(ProducerReputationScan) || f.Intel == nil {
+		if o.Producer != string(checkpolicy.ProducerReputationScan) || f.Intel == nil {
 			continue
 		}
 		target, err := admission.CanonicalAddress(f.SourceIP, admission.Caps{IPv6: true})
 		if err != nil {
 			continue
 		}
-		s := store.ReputationSighting{ID: observationRef(o).EvidenceID(ProducerReputationScan, f.Check, target), At: o.ObservedAt}
+		s := store.ReputationSighting{ID: observationRef(o).EvidenceID(checkpolicy.ProducerReputationScan, f.Check, target), At: o.ObservedAt}
 		claims[s] = *f.Intel
 		sightings[i] = s
 	}

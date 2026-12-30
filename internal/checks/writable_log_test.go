@@ -8,6 +8,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/firewall"
 )
 
@@ -23,18 +24,18 @@ func writableLogFinding(producer admission.ProducerID) alert.Finding {
 // A syslog file any local user can write is not evidence of who connected:
 // its findings alert, and neither admission nor the older path blocks them.
 func TestWritableLogFindingNeverBlocks(t *testing.T) {
-	for _, p := range []admission.ProducerID{ProducerSSHLog, ProducerSSHLoginScan, ProducerMailLog, ProducerFTPLog, ProducerFTPScan, ProducerHAProxyRewritten} {
-		if !ProducerWritableLog(p) {
+	for _, p := range []admission.ProducerID{checkpolicy.ProducerSSHLog, checkpolicy.ProducerSSHLoginScan, checkpolicy.ProducerMailLog, checkpolicy.ProducerFTPLog, checkpolicy.ProducerFTPScan, checkpolicy.ProducerHAProxyRewritten} {
+		if !checkpolicy.ProducerWritableLog(p) {
 			t.Errorf("%s reads an address someone else can choose", p)
 		}
 	}
-	for _, p := range []admission.ProducerID{ProducerSSHJournal, ProducerMailJournal, ProducerFTPJournal, ProducerPAMSocket,
-		ProducerEximLog, ProducerStalwartLog, ProducerAccessLog, ProducerCpanelAccessLog, ProducerHAProxyJournal} {
-		if ProducerWritableLog(p) {
+	for _, p := range []admission.ProducerID{checkpolicy.ProducerSSHJournal, checkpolicy.ProducerMailJournal, checkpolicy.ProducerFTPJournal, checkpolicy.ProducerPAMSocket,
+		checkpolicy.ProducerEximLog, checkpolicy.ProducerStalwartLog, checkpolicy.ProducerAccessLog, checkpolicy.ProducerCpanelAccessLog, checkpolicy.ProducerHAProxyJournal} {
+		if checkpolicy.ProducerWritableLog(p) {
 			t.Errorf("%s reads lines only a service writes", p)
 		}
 	}
-	f := writableLogFinding(ProducerSSHLog)
+	f := writableLogFinding(checkpolicy.ProducerSSHLog)
 	_, _, err := AdmissionEvidence(f)
 	if admission.CauseOf(err) != admission.CauseWritableLog {
 		t.Fatalf("AdmissionEvidence = %v, want a writable_log refusal", err)
@@ -45,7 +46,7 @@ func TestWritableLogFindingNeverBlocks(t *testing.T) {
 	if blockableFinding(f, true) {
 		t.Fatal("the older path would block an address read from a writable log")
 	}
-	trusted := writableLogFinding(ProducerSSHJournal)
+	trusted := writableLogFinding(checkpolicy.ProducerSSHJournal)
 	if _, _, err := AdmissionEvidence(trusted); err != nil {
 		t.Fatalf("a journal entry sshd wrote = %v, want evidence", err)
 	}
@@ -73,7 +74,7 @@ func TestWritableLogRootIsFinalOnDerivedPaths(t *testing.T) {
 			a.executes = true
 			res, err := ApplyBlock(cfg, ApplyBlockRequest{
 				IP: "198.51.100.7", TTL: ttl, Source: BlockSourceIncident, Entry: admission.EntryIncident,
-				RootFinding: writableLogFinding(ProducerSSHLog),
+				RootFinding: writableLogFinding(checkpolicy.ProducerSSHLog),
 				RootErr:     attributionRefusal(admission.CauseWritableLog),
 			})
 			if !errors.Is(err, ErrBlockTakenByAdmission) || res.Outcome != firewall.BlockOutcomeNoop || len(blocker.calls) != 0 {
@@ -96,7 +97,7 @@ func TestWritableLogRootNeverBlocksWithoutAdmission(t *testing.T) {
 	a.executes = false
 	res, err := ApplyBlock(cfg, ApplyBlockRequest{
 		IP: "198.51.100.7", TTL: time.Hour, Source: BlockSourceIncident, Entry: admission.EntryIncident,
-		RootFinding: writableLogFinding(ProducerMailLog),
+		RootFinding: writableLogFinding(checkpolicy.ProducerMailLog),
 		RootErr:     attributionRefusal(admission.CauseWritableLog),
 	})
 	if err == nil || !errors.Is(err, firewall.ErrIPProtected) || res.Outcome != firewall.BlockOutcomeNoop || len(blocker.calls) != 0 {
@@ -107,12 +108,12 @@ func TestWritableLogRootNeverBlocksWithoutAdmission(t *testing.T) {
 // The registry must refuse a direct mint too, without relying on the
 // finding adapter to strip a writable producer's authority.
 func TestWritableLogRegistryCannotMint(t *testing.T) {
-	for _, entry := range ProducerTable() {
-		if !ProducerWritableLog(entry.Spec.ID) {
+	for _, entry := range checkpolicy.ProducerTable() {
+		if !checkpolicy.ProducerWritableLog(entry.Spec.ID) {
 			continue
 		}
 		t.Run(string(entry.Spec.ID), func(t *testing.T) {
-			reg, err := admission.NewRegistry(AdmissionPolicy)
+			reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -121,7 +122,7 @@ func TestWritableLogRegistryCannotMint(t *testing.T) {
 				t.Fatal(err)
 			}
 			f := writableLogFinding(entry.Spec.ID)
-			target, err := AdmissionTarget(f.SourceIP, admission.Caps{})
+			target, err := admission.CanonicalTarget(f.SourceIP, admission.Caps{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -181,9 +182,9 @@ func TestWritableLogSubnetNeverBlocks(t *testing.T) {
 				f := sprayFinding(2)
 				switch source {
 				case "summary":
-					f.Observation.Producer = string(ProducerMailLog)
+					f.Observation.Producer = string(checkpolicy.ProducerMailLog)
 				case "constituent":
-					f.SprayConstituents[0].Observation.Producer = string(ProducerMailLog)
+					f.SprayConstituents[0].Observation.Producer = string(checkpolicy.ProducerMailLog)
 				}
 				got := AutoBlockIPs(cfg, []alert.Finding{f})
 				want := 0
@@ -213,8 +214,8 @@ func TestWritableLogScanAndSprayNeverBlock(t *testing.T) {
 				if mode == "absent" {
 					SetResponseAdmission(nil)
 				}
-				for _, entry := range ProducerTable() {
-					if !ProducerWritableLog(entry.Spec.ID) {
+				for _, entry := range checkpolicy.ProducerTable() {
+					if !checkpolicy.ProducerWritableLog(entry.Spec.ID) {
 						continue
 					}
 					for _, check := range entry.Spec.Checks {
@@ -269,7 +270,7 @@ func TestWritableLogReputationNeverBlocks(t *testing.T) {
 func TestWritableLogRootWithoutOwnerKeepsRefusal(t *testing.T) {
 	withAdmission(t)
 	SetResponseAdmission(nil)
-	root, err := PrepareAdmissionRoot(writableLogFinding(ProducerMailLog))
+	root, err := PrepareAdmissionRoot(writableLogFinding(checkpolicy.ProducerMailLog))
 	if !root.Equal(admission.Evidence{}) || admission.CauseOf(err) != admission.CauseWritableLog {
 		t.Fatalf("root %v, error %v; want writable_log without an owner", root, err)
 	}
@@ -279,7 +280,7 @@ func TestWritableLogRootWithoutOwnerKeepsRefusal(t *testing.T) {
 // must win so a compacted root cannot lose the stronger source restriction.
 func TestWritableLogRefusalPrecedesProxyClassification(t *testing.T) {
 	withKnownProxyPrefixes(t, "198.51.100.0/24")
-	f := writableLogFinding(ProducerMailLog)
+	f := writableLogFinding(checkpolicy.ProducerMailLog)
 	f.Check, f.Attribution = "ip_reputation", admission.AttributionDerived
 	_, _, err := AdmissionEvidence(f)
 	if admission.CauseOf(err) != admission.CauseWritableLog {
@@ -295,21 +296,21 @@ func TestUnverifiedAddress(t *testing.T) {
 		check, producer string
 		want            bool
 	}{
-		{"ssh_login_unknown_ip", string(ProducerSSHLog), true},
+		{"ssh_login_unknown_ip", string(checkpolicy.ProducerSSHLog), true},
 		{"ssh_login_unknown_ip", "", true},
 		{"ssh_login_realtime", "", true},
-		{"ssh_login_realtime", string(ProducerSSHJournal), false},
-		{"ssh_login_unknown_ip", string(ProducerSSHJournal), false},
+		{"ssh_login_realtime", string(checkpolicy.ProducerSSHJournal), false},
+		{"ssh_login_unknown_ip", string(checkpolicy.ProducerSSHJournal), false},
 		{"mail_bruteforce", "", true},
-		{"smtp_bruteforce", string(ProducerEximLog), false},
-		{"ftp_bruteforce", string(ProducerFTPScan), true},
+		{"smtp_bruteforce", string(checkpolicy.ProducerEximLog), false},
+		{"ftp_bruteforce", string(checkpolicy.ProducerFTPScan), true},
 		{"wp_login_bruteforce", "", false},
-		{"wp_login_bruteforce", string(ProducerAccessLog), false},
-		{"wp_login_bruteforce", string(ProducerHAProxyJournal), false},
-		{"wp_login_bruteforce", string(ProducerHAProxyRewritten), true},
-		{"modsec_csm_block_escalation", string(ProducerModSecLog), false},
+		{"wp_login_bruteforce", string(checkpolicy.ProducerAccessLog), false},
+		{"wp_login_bruteforce", string(checkpolicy.ProducerHAProxyJournal), false},
+		{"wp_login_bruteforce", string(checkpolicy.ProducerHAProxyRewritten), true},
+		{"modsec_csm_block_escalation", string(checkpolicy.ProducerModSecLog), false},
 	} {
-		if got := UnverifiedAddress(tc.check, tc.producer); got != tc.want {
+		if got := checkpolicy.UnverifiedAddress(tc.check, tc.producer); got != tc.want {
 			t.Errorf("UnverifiedAddress(%q, %q) = %v, want %v", tc.check, tc.producer, got, tc.want)
 		}
 	}
@@ -320,7 +321,7 @@ func TestUnverifiedAddress(t *testing.T) {
 // unpositioned line names nothing.
 func TestUnpositionedWritableRecordsKeepTheirProducer(t *testing.T) {
 	now := time.Now()
-	for _, p := range []admission.ProducerID{ProducerSSHLog, ProducerSSHLoginScan, ProducerMailLog, ProducerFTPLog, ProducerFTPScan} {
+	for _, p := range []admission.ProducerID{checkpolicy.ProducerSSHLog, checkpolicy.ProducerSSHLoginScan, checkpolicy.ProducerMailLog, checkpolicy.ProducerFTPLog, checkpolicy.ProducerFTPScan} {
 		want := alert.Observation{Producer: string(p)}
 		if got := (scanRecord{}).observation(p); got != want {
 			t.Errorf("scan record from %s without a position: %+v", p, got)
@@ -329,7 +330,7 @@ func TestUnpositionedWritableRecordsKeepTheirProducer(t *testing.T) {
 			t.Errorf("syslog record from %s without a position: %+v", p, got)
 		}
 	}
-	if got := (scanRecord{}).observation(ProducerReputationScan); got != (alert.Observation{}) {
+	if got := (scanRecord{}).observation(checkpolicy.ProducerReputationScan); got != (alert.Observation{}) {
 		t.Errorf("reputation record without a position: %+v", got)
 	}
 }

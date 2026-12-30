@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 // The newest record is chosen by log time, then file and offset, never by
@@ -40,11 +41,11 @@ func TestKeepNewestOrdersByLogTimeThenPosition(t *testing.T) {
 func TestScannedRecordNamesItsLine(t *testing.T) {
 	at := time.Date(2026, 11, 9, 12, 0, 0, 0, time.FixedZone("", 3600))
 	r := scanned(syslogRecord{text: "line", offset: 7, stream: "f:1:2"}, at)
-	o := r.observation(ProducerCpanelScan)
+	o := r.observation(checkpolicy.ProducerCpanelScan)
 	if o.Producer != "cpanel_access_scan" || o.Stream != "f:1:2" || o.Cursor != alert.RecordCursor(7, "line") || !o.ObservedAt.Equal(at) || o.ObservedAt.Location() != time.UTC {
 		t.Fatalf("observation %+v", o)
 	}
-	if (scanned(syslogRecord{text: "line", offset: 7}, at)).observation(ProducerCpanelScan) != (alert.Observation{}) {
+	if (scanned(syslogRecord{text: "line", offset: 7}, at)).observation(checkpolicy.ProducerCpanelScan) != (alert.Observation{}) {
 		t.Fatal("a record without a file named an observation")
 	}
 	if scanned(syslogRecord{text: "line", offset: 7, stream: "f:1:2"}, time.Time{}) != (scanRecord{}) {

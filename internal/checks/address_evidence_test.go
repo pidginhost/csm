@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 // A finding's address is attacker evidence only when the registry gives its
@@ -42,10 +43,10 @@ func TestAddressEvidence(t *testing.T) {
 		{"email_suspicious_geo", alert.High, false},
 		{"uid0_account", alert.Critical, false},
 		{"webshell", alert.Critical, false},
-		{"ssh_login_realtime", alert.Critical, AddressEvidence("ssh_login_unknown_ip", alert.Critical)},
+		{"ssh_login_realtime", alert.Critical, checkpolicy.AddressEvidence("ssh_login_unknown_ip", alert.Critical)},
 		{"not_a_registered_check", alert.Critical, false},
 	} {
-		if got := AddressEvidence(c.check, c.sev); got != c.want {
+		if got := checkpolicy.AddressEvidence(c.check, c.sev); got != c.want {
 			t.Errorf("AddressEvidence(%q, %s) = %v, want %v", c.check, c.sev, got, c.want)
 		}
 	}

@@ -319,10 +319,8 @@ func (s blockSnapshot) reconcileBlockRows(cfg *config.Config, blocker IPBlocker,
 }
 
 func (claims *centralBlocks) reconcileAdmission(cfg *config.Config, blocker IPBlocker, tracked []blockedIP, byIP map[string]firewall.BlockedEntry, pending map[string]bool, progress func()) {
-	reader, ok := getResponseAdmission().(interface {
-		AdmissionBlockOwnership(map[string]firewall.BlockedEntry, map[string]bool, map[string]bool) error
-	})
-	if !ok {
+	reader := getResponseAdmission()
+	if reader == nil {
 		return
 	}
 	// Read ownership for actions awaiting delivery and for recorded central

@@ -12,6 +12,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/netutil"
@@ -167,7 +168,7 @@ func (d *Daemon) startAbuseReporting() func() {
 // abuseReportFor returns the report gate allows for f. Other hosts act on a
 // report, so it never names an address someone other than the client chose.
 func abuseReportFor(gate reporting.Gate, f alert.Finding) (reporting.Report, bool) {
-	if checks.UnverifiedAddress(f.Check, f.Observation.Producer) {
+	if checkpolicy.UnverifiedAddress(f.Check, f.Observation.Producer) {
 		return reporting.Report{}, false
 	}
 	r, ok := gate.Consider(f)

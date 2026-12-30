@@ -11,6 +11,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/blockdigest"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/eximlog"
 	csmlog "github.com/pidginhost/csm/internal/log"
@@ -802,7 +803,7 @@ func logLineTime(line string, now time.Time) (time.Time, bool) {
 // read from the system log file, which any local user can write, is not one.
 func (d *Daemon) noteFTPCustomers(findings []alert.Finding) {
 	for _, f := range findings {
-		if checks.ProducerWritableLog(admission.ProducerID(f.Observation.Producer)) {
+		if checkpolicy.ProducerWritableLog(admission.ProducerID(f.Observation.Producer)) {
 			continue
 		}
 		switch f.Check {
@@ -819,7 +820,7 @@ func revokesCustomerStanding(f alert.Finding) bool {
 	case "email_cloud_relay_abuse":
 		// The startup scan can lack a record position on an unfinished
 		// line. Only the live relay detector retains the login name.
-		if f.Observation.Producer == string(checks.ProducerEximHistory) ||
+		if f.Observation.Producer == string(checkpolicy.ProducerEximHistory) ||
 			(f.Observation.Producer == "" && f.LoginAccount == "") {
 			return false
 		}

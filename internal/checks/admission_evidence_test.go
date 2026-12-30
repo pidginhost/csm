@@ -6,13 +6,14 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 func observedSSHLogin() alert.Finding {
 	return alert.Finding{
 		Check: "ssh_login_unknown_ip", Severity: alert.Critical, SourceIP: "192.0.2.7",
 		Message: "SSH login from an unknown address", Timestamp: time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC),
-		Observation: alert.Observation{Producer: string(ProducerSSHJournal), Stream: "secure:dev=2049,ino=77", Cursor: "offset=4096",
+		Observation: alert.Observation{Producer: string(checkpolicy.ProducerSSHJournal), Stream: "secure:dev=2049,ino=77", Cursor: "offset=4096",
 			ObservedAt: time.Date(2026, 10, 6, 11, 59, 59, 0, time.UTC)},
 		Claims:      []admission.Claim{{Kind: admission.ClaimAccount, Value: "alice"}},
 		Attribution: admission.AttributionPeer,
@@ -26,7 +27,7 @@ func observedSSHLogin() alert.Finding {
 func TestAdmissionEvidenceFromAFinding(t *testing.T) {
 	f := observedSSHLogin()
 	f.Intel = &admission.IntelRef{Source: "feed", Expires: f.Observation.ObservedAt.Add(time.Hour)}
-	target, err := AdmissionTarget(f.SourceIP, admission.Caps{})
+	target, err := admission.CanonicalTarget(f.SourceIP, admission.Caps{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,8 +35,8 @@ func TestAdmissionEvidenceFromAFinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parser, _ := ProducerParser(ProducerSSHJournal)
-	if producer != ProducerSSHJournal || in.Check != f.Check || in.Severity != admission.SeverityCritical || in.FindingID != alert.FindingID(f) ||
+	parser, _ := checkpolicy.ProducerParser(checkpolicy.ProducerSSHJournal)
+	if producer != checkpolicy.ProducerSSHJournal || in.Check != f.Check || in.Severity != admission.SeverityCritical || in.FindingID != alert.FindingID(f) ||
 		in.Observation != (admission.ObservationRef{Stream: f.Observation.Stream, Cursor: f.Observation.Cursor, Version: 1}) ||
 		!in.ObservedAt.Equal(f.Observation.ObservedAt) || in.Parser != parser || in.Target != target || in.Attribution != admission.AttributionPeer ||
 		len(in.Claims) != 1 || in.Claims[0] != f.Claims[0] || in.Intel != f.Intel || in.Inventory != nil {
@@ -69,14 +70,14 @@ func TestAdmissionTarget(t *testing.T) {
 		"198.51.100.7/24":  "net:198.51.100.0/24",
 		"2001:db8::7":      "ip:2001:db8::7",
 	} {
-		target, err := AdmissionTarget(raw, admission.Caps{IPv6: true})
+		target, err := admission.CanonicalTarget(raw, admission.Caps{IPv6: true})
 		if err != nil || target.Key() != want {
 			t.Errorf("%s: %s, %v; want %s", raw, target.Key(), err, want)
 		}
 	}
-	_, err := AdmissionTarget("2001:db8::7", admission.Caps{})
+	_, err := admission.CanonicalTarget("2001:db8::7", admission.Caps{})
 	wantAdmissionReason(t, "IPv6 without the capability", err, admission.ReasonUnsupportedContainment)
-	_, err = AdmissionTarget("127.0.0.1", admission.Caps{})
+	_, err = admission.CanonicalTarget("127.0.0.1", admission.Caps{})
 	wantAdmissionReason(t, "loopback", err, admission.ReasonProtected)
 }
 
@@ -90,17 +91,17 @@ func wantAdmissionReason(t *testing.T, what string, err error, want admission.Re
 // A finding whose parser vouched for no kind mints nothing, whatever its
 // observation; the production registry refuses it with the cause.
 func TestAdmissionRefusesAFindingWithoutAttribution(t *testing.T) {
-	reg, err := admission.NewRegistry(AdmissionPolicy)
+	reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var sshd *admission.Producer
-	for _, p := range ProducerTable() {
+	for _, p := range checkpolicy.ProducerTable() {
 		registered, regErr := reg.Register(p.Spec)
 		if regErr != nil {
 			t.Fatal(regErr)
 		}
-		if p.Spec.ID == ProducerSSHJournal {
+		if p.Spec.ID == checkpolicy.ProducerSSHJournal {
 			sshd = registered
 		}
 	}
@@ -176,17 +177,17 @@ func TestAdmissionEvidenceTargetsOnlyTheAttributedAddress(t *testing.T) {
 // The relay's client address is a mail header: it mints nothing, and
 // evidence a build that once trusted it retained is refused on use.
 func TestPHPRelayCannotMintOrReuseEvidence(t *testing.T) {
-	reg, err := admission.NewRegistry(AdmissionPolicy)
+	reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var relay *admission.Producer
-	for _, row := range ProducerTable() {
+	for _, row := range checkpolicy.ProducerTable() {
 		p, registerErr := reg.Register(row.Spec)
 		if registerErr != nil {
 			t.Fatal(registerErr)
 		}
-		if row.Spec.ID == ProducerPHPRelaySpool {
+		if row.Spec.ID == checkpolicy.ProducerPHPRelaySpool {
 			relay = p
 		}
 	}
@@ -196,7 +197,7 @@ func TestPHPRelayCannotMintOrReuseEvidence(t *testing.T) {
 	reg.Seal()
 	f := observedSSHLogin()
 	f.Check = "email_php_form_relay"
-	f.Observation.Producer = string(ProducerPHPRelaySpool)
+	f.Observation.Producer = string(checkpolicy.ProducerPHPRelaySpool)
 	f.Claims = nil
 	f.Attribution = admission.AttributionHTTPPeer
 	_, in, err := AdmissionEvidence(f)
@@ -210,11 +211,11 @@ func TestPHPRelayCannotMintOrReuseEvidence(t *testing.T) {
 	}
 
 	// Model evidence from a registry that used to trust the relay address.
-	old, err := admission.NewRegistry(AdmissionPolicy)
+	old, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec, _ := reg.Spec(ProducerPHPRelaySpool)
+	spec, _ := reg.Spec(checkpolicy.ProducerPHPRelaySpool)
 	spec.Attribution = admission.Attributions(admission.AttributionHTTPPeer)
 	p, err := old.Register(spec)
 	if err != nil {

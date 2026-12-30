@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/antispam/reconcile"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 func TestAntispamReconcilerKeepsLearningState(t *testing.T) {
@@ -25,7 +25,7 @@ func TestAntispamChecksRegistered(t *testing.T) {
 		reconcile.CheckRspamdRecovered, reconcile.CheckScanError, reconcile.CheckFeed,
 		reconcile.CheckIPMap, reconcile.CheckControllerOpen, reconcile.CheckLearning, reconcile.CheckFileReplaced,
 	} {
-		if _, ok := checks.LookupCheck(name); !ok {
+		if _, ok := checkpolicy.LookupCheck(name); !ok {
 			t.Errorf("check %s is not registered", name)
 		}
 	}

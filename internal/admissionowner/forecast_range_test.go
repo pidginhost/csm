@@ -72,7 +72,7 @@ func TestOwnerQueuesExecutableASNCrawlRange(t *testing.T) {
 	o, _, _ := policyOwner(t, f, blocks, policy)
 	finding := sshFinding(f.host.now(), "offset=1", alert.High)
 	finding.SourceIP = "198.51.100.7"
-	root, err := o.Mint(finding)
+	root, err := mintFinding(o, finding)
 	if err != nil {
 		t.Fatal(err)
 	}

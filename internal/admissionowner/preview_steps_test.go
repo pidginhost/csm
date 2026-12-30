@@ -76,7 +76,7 @@ func mintAt(t *testing.T, o *Owner, f *ownerFixture, cursor, addr string) admiss
 	t.Helper()
 	finding := sshFinding(f.host.now(), cursor, alert.High)
 	finding.SourceIP = addr
-	root, err := o.Mint(finding)
+	root, err := mintFinding(o, finding)
 	if err != nil {
 		t.Fatal(err)
 	}

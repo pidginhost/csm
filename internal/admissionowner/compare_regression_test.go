@@ -29,7 +29,7 @@ func TestDecisionCountsIncludeTerminatedPreviews(t *testing.T) {
 	for i, addr := range []string{"192.0.2.10", "192.0.2.11"} {
 		finding := sshFinding(f.host.now(), addr, alert.High)
 		finding.SourceIP = addr
-		root, err := o.Mint(finding)
+		root, err := mintFinding(o, finding)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -176,7 +176,7 @@ func TestDecisionCountsIncludeDisplacedMemoryMerges(t *testing.T) {
 				finding := sshFinding(f.host.now(), addr, alert.High)
 				finding.SourceIP = addr
 				var err error
-				last, err = o.Mint(finding)
+				last, err = mintFinding(o, finding)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -190,7 +190,7 @@ func TestDecisionCountsIncludeDisplacedMemoryMerges(t *testing.T) {
 				}
 			}
 			finding := sshFinding(f.host.now(), "offset=critical", alert.Critical)
-			root, err := o.Mint(finding)
+			root, err := mintFinding(o, finding)
 			if err != nil {
 				t.Fatal(err)
 			}

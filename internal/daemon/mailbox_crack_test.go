@@ -10,6 +10,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
@@ -331,7 +332,7 @@ func TestHighMailLoginAcrossPendingReplay(t *testing.T) {
 			if !subThresholdCrack(&f) || hasRow(standing, standingIP, mailbox) {
 				t.Fatalf("login did not withdraw standing at detection: %+v", f)
 			}
-			f.Observation = alert.Observation{Producer: string(checks.ProducerMailJournal), Stream: "journal", Cursor: "test", ObservedAt: clock.Now()}
+			f.Observation = alert.Observation{Producer: string(checkpolicy.ProducerMailJournal), Stream: "journal", Cursor: "test", ObservedAt: clock.Now()}
 			clock.advance(48 * time.Hour)
 			standing.Note(standingIP, mailbox, clock.Now().Add(-30*time.Hour))
 			standing.Note(standingIP, mailbox, clock.Now().Add(-time.Hour))

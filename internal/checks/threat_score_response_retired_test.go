@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 // local_threat_score has no producer left: neither the retired score scan's
@@ -12,7 +13,7 @@ import (
 // challenge or a block, with or without their cause, nor corroborate
 // central intelligence.
 func TestRetiredThreatScoreCannotDriveIPResponse(t *testing.T) {
-	if AddressEvidence("local_threat_score", alert.Critical) {
+	if checkpolicy.AddressEvidence("local_threat_score", alert.Critical) {
 		t.Fatal("a retired score is address evidence")
 	}
 	cause := alert.Cause{Check: "db_siteurl_hijack", FindingID: "0123456789abcdef"}

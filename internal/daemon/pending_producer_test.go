@@ -7,6 +7,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/attackdb"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/incident"
 )
@@ -21,8 +22,8 @@ func TestPendingProducerWithoutPosition(t *testing.T) {
 		trusted   bool
 		cause     admission.Cause
 	}{
-		{"192.0.2.1", checks.ProducerFTPScan, checks.ProducerMailLog, false, admission.CauseWritableLog},
-		{"192.0.2.2", checks.ProducerFTPJournal, checks.ProducerMailJournal, true, admission.CauseNoObservation},
+		{"192.0.2.1", checkpolicy.ProducerFTPScan, checkpolicy.ProducerMailLog, false, admission.CauseWritableLog},
+		{"192.0.2.2", checkpolicy.ProducerFTPJournal, checkpolicy.ProducerMailJournal, true, admission.CauseNoObservation},
 	} {
 		t.Run(string(tc.ftp), func(t *testing.T) {
 			finding := func(check string, producer admission.ProducerID) alert.Finding {
@@ -55,7 +56,7 @@ func TestPendingProducerWithoutPosition(t *testing.T) {
 				t.Errorf("admission returned %v, want %v", err, tc.cause)
 			}
 			c := incident.NewCorrelator(incident.CorrelatorConfig{
-				OpenThreshold: 1, AddressEvidence: checks.AddressEvidence, UnverifiedAddress: checks.UnverifiedAddress,
+				OpenThreshold: 1, AddressEvidence: checkpolicy.AddressEvidence, UnverifiedAddress: checkpolicy.UnverifiedAddress,
 			})
 			id, _, err := c.OnFinding(got[2])
 			inc, ok := c.Get(id)

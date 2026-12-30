@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 func critical(check, tenant string) alert.Finding {
@@ -109,15 +110,15 @@ func TestIgnoredDerivedAndUnknownNeverCount(t *testing.T) {
 	// Every registered name with three attributed Criticals: eligible
 	// classes aggregate, everything else is silent.
 	withAccountHomeRoots(t, "/home")
-	for _, c := range checkRegistry {
+	for _, c := range checkpolicy.All() {
 		batch := []alert.Finding{critical(c.Name, "alice"), critical(c.Name, "bob"), critical(c.Name, "carol")}
 		res := CorrelateFindings(batch)
 		switch c.Correlation {
-		case CorrelationSecurityEvent:
+		case checkpolicy.CorrelationSecurityEvent:
 			if got := derivedChecks(res); !reflect.DeepEqual(got, []string{"coordinated_attack"}) {
 				t.Errorf("%s: derived %v, want coordinated_attack only", c.Name, got)
 			}
-		case CorrelationMalwareArtifact:
+		case checkpolicy.CorrelationMalwareArtifact:
 			if got := derivedChecks(res); !reflect.DeepEqual(got, []string{"coordinated_attack", "cross_account_malware"}) {
 				t.Errorf("%s: derived %v, want both aggregates", c.Name, got)
 			}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -182,12 +183,12 @@ func TestDomlogProxiedPanelSessionStaysOneFamily(t *testing.T) {
 			stats.scan(rec, cfg, nopBotClassifier{})
 		}
 		findings := append(stats.emit(cfg), alert.Finding{Check: "api_auth_failure_realtime", Severity: alert.Critical})
-		reg, err := admission.NewRegistry(AdmissionPolicy)
+		reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 		if err != nil {
 			t.Fatal(err)
 		}
 		producers := make(map[string]*admission.Producer)
-		for _, entry := range ProducerTable() {
+		for _, entry := range checkpolicy.ProducerTable() {
 			prod, registerErr := reg.Register(entry.Spec)
 			if registerErr != nil {
 				t.Fatal(registerErr)

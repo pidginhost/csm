@@ -12,6 +12,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/health"
 	"github.com/pidginhost/csm/internal/store"
@@ -97,8 +98,9 @@ func (f *ownerFixture) options() Options {
 	return Options{
 		DB: f.db, StatePath: f.statePath, Ceiling: f.host.ceiling, Clock: f.host.clock,
 		Inventory: f.host.inventory, LegacySpend: checks.LegacyBlockSpend, LegacyHandover: checks.LegacyHandover,
-		WriteAudit: func([]actionlog.Record) error { return nil },
-		TickEvery:  time.Hour, InventoryEvery: time.Hour, StatusEvery: time.Hour, DeliverEvery: time.Hour, NoticeEvery: time.Hour,
+		ObserveBlock: checks.ObserveAdmissionBlock,
+		WriteAudit:   func([]actionlog.Record) error { return nil },
+		TickEvery:    time.Hour, InventoryEvery: time.Hour, StatusEvery: time.Hour, DeliverEvery: time.Hour, NoticeEvery: time.Hour,
 		DrainEvery: time.Hour, ScheduleEvery: time.Hour,
 	}
 }
@@ -636,4 +638,9 @@ func TestOwnerUnchangedCeilingDoesNotAddTickWrites(t *testing.T) {
 			t.Fatalf("unchanged %s ceiling: %+v %+v", source, st.Owner, st.Ledger.Ceiling)
 		}
 	}
+}
+
+// mintFinding mints f as the funnels do.
+func mintFinding(o *Owner, f alert.Finding) (admission.Evidence, error) {
+	return checks.AdmitFindings(o).Mint(f)
 }

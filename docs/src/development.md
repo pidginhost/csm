@@ -1269,7 +1269,7 @@ For a damaged record, status and `csm doctor` keep the damage cause until the da
 
 #### Wiring into the response funnels
 
-The daemon wires the owner into the response funnels (`checks.SetResponseAdmission`) while it runs.
+The daemon wires the owner into the response funnels (`checks.SetResponseAdmission`) while it runs. The funnels hold findings and the owner mints only finished evidence, so `checks.AdmitFindings` builds the evidence in between. The policy of each check and the producer table live in `internal/checkpolicy`, which imports no detector.
 
 - Each automatic response the legacy funnels select is minted as evidence and submitted to the ingress.
 - Derived responses carry the root evidence that caused them. The derived responses are challenge timeout, central, incident, mail subnet, ASN crawl, netblock and repeat-offender block.

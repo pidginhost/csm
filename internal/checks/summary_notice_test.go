@@ -8,6 +8,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
 )
@@ -33,17 +34,17 @@ func TestSummaryRegistryChecks(t *testing.T) {
 		"email_suspicious_geo":      "email_mailbox_compromise",
 	}
 	var got []string
-	for _, c := range checkRegistry {
+	for _, c := range checkpolicy.All() {
 		if !c.Summary {
 			continue
 		}
 		got = append(got, c.Name)
 		if combined, ok := evidenceFor[c.Name]; ok {
-			info, registered := LookupCheck(combined)
+			info, registered := checkpolicy.LookupCheck(combined)
 			switch {
-			case c.Correlation != CorrelationSecurityEvent:
+			case c.Correlation != checkpolicy.CorrelationSecurityEvent:
 				t.Errorf("%s is evidence but not a correlated security event", c.Name)
-			case c.Response.Block != BlockNever || c.Response.ChallengeFirst:
+			case c.Response.Block != checkpolicy.BlockNever || c.Response.ChallengeFirst:
 				t.Errorf("%s is evidence but responds to its source on its own", c.Name)
 			case !registered || info.Summary:
 				t.Errorf("%s reports through %s, which must be a registered immediate check", c.Name, combined)
@@ -51,9 +52,9 @@ func TestSummaryRegistryChecks(t *testing.T) {
 			continue
 		}
 		switch c.CorrelationReason {
-		case reasonResponse:
-		case reasonAttackerSide:
-			if c.Response.Block != BlockNever {
+		case checkpolicy.ReasonResponse:
+		case checkpolicy.ReasonAttackerSide:
+			if c.Response.Block != checkpolicy.BlockNever {
 				t.Errorf("%s is summary class but can block its source", c.Name)
 			}
 		default:

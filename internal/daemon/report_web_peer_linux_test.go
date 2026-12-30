@@ -20,6 +20,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/challenge"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -55,7 +56,7 @@ func rewrittenWebFinding(t *testing.T, peer string) alert.Finding {
 		cfg.WebServer.TrustedProxies = []string{"192.0.2.10"}
 		checks.ObserveWebPeer(at, netip.MustParseAddr(peer), netip.MustParseAddr(gateIP), cfg)
 	}
-	f := gateFinding("wp_login_bruteforce", checks.ProducerAccessLog, gateIP)
+	f := gateFinding("wp_login_bruteforce", checkpolicy.ProducerAccessLog, gateIP)
 	f.Timestamp, f.Attribution = at, admission.AttributionHTTPPeer
 	f.Observation.Stream, f.Observation.Cursor, f.Observation.ObservedAt = "access", "offset=9", at
 	return f
@@ -71,15 +72,15 @@ func TestAbuseReportNeedsAVerifiedWebAddress(t *testing.T) {
 				severity alert.Severity
 				class    reporting.Class
 			}{
-				{"wp_login_bruteforce", checks.ProducerAccessLog, alert.Critical, reporting.ClassBruteforce},
-				{"modsec_block_escalation", checks.ProducerModSecLog, alert.Critical, reporting.ClassWebAttack},
-				{"modsec_csm_block_escalation", checks.ProducerModSecLog, alert.Critical, reporting.ClassWebAttack},
-				{"waf_attack_blocked", checks.ProducerModSecAuditScan, alert.High, reporting.ClassWebAttack},
+				{"wp_login_bruteforce", checkpolicy.ProducerAccessLog, alert.Critical, reporting.ClassBruteforce},
+				{"modsec_block_escalation", checkpolicy.ProducerModSecLog, alert.Critical, reporting.ClassWebAttack},
+				{"modsec_csm_block_escalation", checkpolicy.ProducerModSecLog, alert.Critical, reporting.ClassWebAttack},
+				{"waf_attack_blocked", checkpolicy.ProducerModSecAuditScan, alert.High, reporting.ClassWebAttack},
 			} {
 				t.Run(source.check, func(t *testing.T) {
 					f := request
 					f.Check, f.Severity, f.Observation.Producer = source.check, source.severity, string(source.producer)
-					got := reportedBy(t, nil, f, gateFinding("pam_bruteforce", checks.ProducerPAMSocket, gateControl))
+					got := reportedBy(t, nil, f, gateFinding("pam_bruteforce", checkpolicy.ProducerPAMSocket, gateControl))
 					want := 1
 					if tc.want {
 						want = 2
@@ -274,8 +275,8 @@ func checkQueuedReports(t *testing.T, change func(*testing.T, *config.Config), r
 	if loop == nil {
 		t.Fatal("reporting did not start")
 	}
-	alert.ReportHook(gateFinding("waf_attack_blocked", checks.ProducerModSecAuditScan, freshWeb))
-	alert.ReportHook(gateFinding("pam_bruteforce", checks.ProducerPAMSocket, reportCustomer))
+	alert.ReportHook(gateFinding("waf_attack_blocked", checkpolicy.ProducerModSecAuditScan, freshWeb))
+	alert.ReportHook(gateFinding("pam_bruteforce", checkpolicy.ProducerPAMSocket, reportCustomer))
 	go loop()
 	defer d.stopAbuseReporting()
 	for _, expected := range want {
@@ -470,7 +471,7 @@ func TestAbuseReportBacklogSharesPeerTimeout(t *testing.T) {
 		for i := range findings {
 			findings[i] = f
 		}
-		findings[len(findings)-1] = gateFinding("pam_bruteforce", checks.ProducerPAMSocket, gateControl)
+		findings[len(findings)-1] = gateFinding("pam_bruteforce", checkpolicy.ProducerPAMSocket, gateControl)
 		got := reportedBy(t, nil, findings...)
 		if reads != 1 || time.Since(started) != timeout || len(got) != 1 || got[0].IP != gateControl {
 			t.Fatalf("reads = %d, reports = %+v, want one timeout and the control", reads, got)

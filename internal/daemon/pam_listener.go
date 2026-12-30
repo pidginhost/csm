@@ -16,6 +16,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/health"
@@ -625,7 +626,7 @@ func pamObservation(pid, ts string) alert.Observation {
 		return alert.Observation{}
 	}
 	return alert.Observation{
-		Producer:   string(checks.ProducerPAMSocket),
+		Producer:   string(checkpolicy.ProducerPAMSocket),
 		Stream:     "pam:" + boot,
 		Cursor:     pid + ":" + ts,
 		ObservedAt: at,

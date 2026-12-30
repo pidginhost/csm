@@ -13,6 +13,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
@@ -289,7 +290,7 @@ func TestWebPeerWatcherDrainsForVerdicts(t *testing.T) {
 	f := alert.Finding{
 		Severity: alert.Critical, Check: "wp_login_bruteforce", SourceIP: "203.0.113.77",
 		Attribution: admission.AttributionHTTPPeer, Timestamp: time.Now(),
-		Observation: alert.Observation{Producer: string(checks.ProducerAccessLog), Stream: "f:1:2", Cursor: "0:0123456789abcdef", ObservedAt: at},
+		Observation: alert.Observation{Producer: string(checkpolicy.ProducerAccessLog), Stream: "f:1:2", Cursor: "0:0123456789abcdef", ObservedAt: at},
 	}
 	if _, _, err := checks.AdmissionEvidence(f); err != nil {
 		t.Fatalf("AdmissionEvidence = %v, want the unpolled direct line read and verified", err)
@@ -344,7 +345,7 @@ func TestWebPeerLateRetryReplacesStoppedDrain(t *testing.T) {
 	f := alert.Finding{
 		Severity: alert.Critical, Check: "wp_login_bruteforce", SourceIP: "203.0.113.92",
 		Attribution: admission.AttributionHTTPPeer, Timestamp: time.Now().Add(-time.Minute),
-		Observation: alert.Observation{Producer: string(checks.ProducerAccessLog), Stream: "f:1:2", Cursor: "0:0123456789abcdef", ObservedAt: at},
+		Observation: alert.Observation{Producer: string(checkpolicy.ProducerAccessLog), Stream: "f:1:2", Cursor: "0:0123456789abcdef", ObservedAt: at},
 	}
 	if _, _, err := checks.AdmissionEvidence(f); err != nil {
 		t.Fatalf("replacement reader: %v", err)
@@ -394,7 +395,7 @@ func TestWebPeerSuExecRevokedWhileRunning(t *testing.T) {
 	f := alert.Finding{
 		Severity: alert.Critical, Check: "wp_login_bruteforce", SourceIP: "203.0.113.80",
 		Attribution: admission.AttributionHTTPPeer, Timestamp: time.Now().Add(-time.Minute),
-		Observation: alert.Observation{Producer: string(checks.ProducerAccessLog), Stream: "f:1:2", Cursor: "0:0123456789abcdef", ObservedAt: at},
+		Observation: alert.Observation{Producer: string(checkpolicy.ProducerAccessLog), Stream: "f:1:2", Cursor: "0:0123456789abcdef", ObservedAt: at},
 	}
 	if _, _, err := checks.AdmissionEvidence(f); err != nil {
 		t.Fatalf("safe peer rejected: %v", err)

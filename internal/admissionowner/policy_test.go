@@ -487,7 +487,7 @@ func TestOwnerRejectsNonpositiveLease(t *testing.T) {
 	f := newOwnerFixture(t)
 	blocks := newFakeBlocks()
 	o, reader, _ := policyOwner(t, f, blocks, validPolicy(1))
-	checks.SetResponseAdmission(o)
+	checks.SetResponseAdmission(checks.AdmitFindings(o))
 	t.Cleanup(func() { checks.SetResponseAdmission(nil) })
 	if live, _ := o.ExecutesBlock(admission.EntryScan, 0); !live {
 		t.Fatal("fixture owner does not execute blocks")
@@ -505,7 +505,7 @@ func TestOwnerRejectsNonpositiveLease(t *testing.T) {
 			t.Fatalf("lease %s: owner executes blocks under a refused policy", lease)
 		}
 		finding := sshFinding(f.host.now(), fmt.Sprintf("offset=lease-%d", i), alert.High)
-		root, err := o.Mint(finding)
+		root, err := mintFinding(o, finding)
 		if err != nil {
 			t.Fatal(err)
 		}

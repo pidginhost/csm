@@ -19,6 +19,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/processhandle"
@@ -336,7 +337,7 @@ func SuppressionsPause(cfg *config.Config, err error, findings []alert.Finding) 
 			return false
 		}
 		return !slices.Contains(runnerFindingNames["waf_status"], f.Check) &&
-			!yaraMatchChecks[f.Check] && !IsDerivedCorrelationCheck(f.Check)
+			!yaraMatchChecks[f.Check] && !checkpolicy.IsDerivedCorrelationCheck(f.Check)
 	}) {
 		return nil
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/metrics"
 	"github.com/pidginhost/csm/internal/obs"
@@ -153,7 +154,7 @@ func DisabledCheckNames() []string {
 	}
 	out := make([]string, 0, len(seen))
 	for finding := range seen {
-		info, ok := LookupCheck(finding)
+		info, ok := checkpolicy.LookupCheck(finding)
 		if !ok || info.Internal {
 			continue
 		}
@@ -770,7 +771,7 @@ func StoreLatestScanFindingsWithCoverage(st *state.Store, purgeChecks []string, 
 		latestPurgeWithVolatile(purgeChecks),
 		latestPersistentFindings(findings),
 		coverage,
-		DerivedCorrelationChecks(),
+		checkpolicy.DerivedCorrelationChecks(),
 		func(merged []alert.Finding) []alert.Finding {
 			res := defaultCorrelator.correlate(merged, now, scanCorrelationExclusions(st, merged, findings, rules))
 			for i := range res.Derived {
@@ -798,7 +799,7 @@ func StoreLatestScanFindingsWithCoverage(st *state.Store, purgeChecks []string, 
 func clearedFindings(retired []alert.Finding) []alert.Finding {
 	var cleared []alert.Finding
 	for _, f := range retired {
-		if correlationReasonOf(f.Check) != reasonSelfHealth {
+		if checkpolicy.CorrelationReasonOf(f.Check) != checkpolicy.ReasonSelfHealth {
 			cleared = append(cleared, f)
 		}
 	}
@@ -833,7 +834,7 @@ func isLatestVolatileFinding(check string) bool {
 }
 
 func isLatestDerivedFinding(check string) bool {
-	return IsDerivedCorrelationCheck(check)
+	return checkpolicy.IsDerivedCorrelationCheck(check)
 }
 
 func checksForTier(tier Tier) []namedCheck {

@@ -17,6 +17,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/challenge"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/incident"
@@ -164,7 +165,7 @@ func TestPath6_AdmissionRefusesTheHeaderAddress(t *testing.T) {
 				feedScriptMail(t, p, "crossing", "a", path6Form, "text for 192.0.2.1, "+path6IP, now, "last@outside.example")
 				relay := path6Of(*findings, path6Check)
 				if len(relay) != 1 || relay[0].Attribution != admission.AttributionUnknown || relay[0].SourceIP != path6IP ||
-					relay[0].Observation.Producer != string(checks.ProducerPHPRelaySpool) || relay[0].Observation.Stream != "exim_spool" ||
+					relay[0].Observation.Producer != string(checkpolicy.ProducerPHPRelaySpool) || relay[0].Observation.Stream != "exim_spool" ||
 					relay[0].Observation.Cursor != "crossing" || !relay[0].Observation.ObservedAt.Equal(now) {
 					t.Fatalf("header finding lost provenance or acquired attribution: %+v", relay)
 				}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -21,7 +22,7 @@ var suppressionCheckName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,12
 // current finding. Checks from other subsystems may be missing from the
 // registry, so an unknown name is a warning, not an error.
 func (s *Server) knownCheck(name string) bool {
-	for _, known := range checks.AllCheckNames() {
+	for _, known := range checkpolicy.AllCheckNames() {
 		if known == name {
 			return true
 		}

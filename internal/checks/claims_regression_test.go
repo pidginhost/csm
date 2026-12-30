@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -34,7 +35,7 @@ func TestASNCrawlClaimsAllObservedVhosts(t *testing.T) {
 			if !slices.Equal(out[0].Claims, tc.claims) {
 				t.Fatalf("claims %+v, want %+v", out[0].Claims, tc.claims)
 			}
-			claimsDeclared(t, ProducerDomlogScan, out[0])
+			claimsDeclared(t, checkpolicy.ProducerDomlogScan, out[0])
 			inv, err := admission.NewInventory(map[string]uint64{"acct1": 1, "acct2": 2}, tc.domains)
 			if err != nil {
 				t.Fatal(err)

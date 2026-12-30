@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -45,7 +46,7 @@ func TestCpanelScanKeepsEscapedFieldRecords(t *testing.T) {
 				findings[0].Severity != alert.High || findings[0].Message != fmt.Sprintf(tc.message, "203.0.113.9", attempts) {
 				t.Fatalf("escaped client fields changed the legacy finding: %+v", findings)
 			}
-			wantScanObservation(t, findings[0], ProducerCpanelScan,
+			wantScanObservation(t, findings[0], checkpolicy.ProducerCpanelScan,
 				syslogTestRef(t, path, int64((attempts-1)*len(line)), line), time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC))
 		})
 	}

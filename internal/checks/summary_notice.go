@@ -6,12 +6,13 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/firewall"
 )
 
 var summaryChecks = sync.OnceValue(func() map[string]bool {
 	names := make(map[string]bool)
-	for _, c := range checkRegistry {
+	for _, c := range checkpolicy.All() {
 		if c.Summary {
 			names[c.Name] = true
 		}

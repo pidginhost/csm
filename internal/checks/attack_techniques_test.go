@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 // verifiedTechniques lists the identifiers checked against the public ATT&CK
@@ -54,7 +55,7 @@ var verifiedTechniques = map[string]string{
 }
 
 func TestEveryCheckHasATTACKDecision(t *testing.T) {
-	for _, check := range checkRegistry {
+	for _, check := range checkpolicy.All() {
 		mapping, listed := attackTechniqueTable[check.Name]
 		if noAttackReasons[check.CorrelationReason] {
 			if listed {
@@ -74,7 +75,7 @@ func TestEveryCheckHasATTACKDecision(t *testing.T) {
 		}
 	}
 	for name := range attackTechniqueTable {
-		if _, ok := LookupCheck(name); !ok {
+		if _, ok := checkpolicy.LookupCheck(name); !ok {
 			t.Errorf("attackTechniqueTable names %s, which is not a registered check", name)
 		}
 	}
@@ -151,7 +152,7 @@ func TestATTACKOmitsUnprovenTechniques(t *testing.T) {
 		"af_alg_socket_use", "kernel_mitigation", "unexplained_root", "kernel_module",
 		"modsec_block_escalation", "modsec_csm_block_escalation", "waf_attack_blocked",
 	} {
-		if _, ok := LookupCheck(check); !ok {
+		if _, ok := checkpolicy.LookupCheck(check); !ok {
 			t.Errorf("unknown check %s", check)
 		}
 		if got := AttackTechniques(check); got != nil {

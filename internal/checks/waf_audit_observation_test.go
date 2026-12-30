@@ -11,6 +11,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -56,7 +57,7 @@ func TestModSecAuditScanNamesItsNewestDenial(t *testing.T) {
 			if f.SourceIP != tc.client || f.Attribution != admission.AttributionHTTPPeer {
 				t.Fatalf("finding for %s read as %s, want %s as the HTTP peer", f.SourceIP, f.Attribution, tc.client)
 			}
-			wantScanObservation(t, f, ProducerModSecAuditScan, syslogTestRef(t, path, int64(strings.LastIndex(tc.content, tc.anchor)), tc.anchor), tc.at)
+			wantScanObservation(t, f, checkpolicy.ProducerModSecAuditScan, syslogTestRef(t, path, int64(strings.LastIndex(tc.content, tc.anchor)), tc.anchor), tc.at)
 			modsecAuditReader.Lock()
 			modsecAuditReader.path = ""
 			modsecAuditReader.Unlock()
@@ -76,7 +77,7 @@ func TestModSecAuditScanSkipsAFutureDenial(t *testing.T) {
 	content := strings.Repeat(denial+"\n", 25) + future + "\n"
 	path := setupSerialAuditLog(t, content)
 	f := oneScanFinding(t, CheckModSecAuditLog(context.Background(), &config.Config{}, nil), "waf_attack_blocked")
-	wantScanObservation(t, f, ProducerModSecAuditScan, syslogTestRef(t, path, int64(strings.LastIndex(content, denial+"\n")), denial), time.Date(2026, 11, 8, 8, 40, 0, 0, time.UTC))
+	wantScanObservation(t, f, checkpolicy.ProducerModSecAuditScan, syslogTestRef(t, path, int64(strings.LastIndex(content, denial+"\n")), denial), time.Date(2026, 11, 8, 8, 40, 0, 0, time.UTC))
 }
 
 // A threshold met only by denials without a recorded time is still reported,
@@ -121,10 +122,10 @@ func TestModSecAuditFutureRecordBecomesEligible(t *testing.T) {
 					return oneScanFinding(t, CheckModSecAuditLog(context.Background(), &config.Config{}, nil), "waf_attack_blocked")
 				}
 				first := read()
-				wantScanObservation(t, first, ProducerModSecAuditScan, syslogTestRef(t, path, int64(24*(len(past)+1)), past), now.Add(-time.Minute))
+				wantScanObservation(t, first, checkpolicy.ProducerModSecAuditScan, syslogTestRef(t, path, int64(24*(len(past)+1)), past), now.Add(-time.Minute))
 				time.Sleep(ahead) // Virtual time; no wall-clock deadline.
 				later := read()
-				wantScanObservation(t, later, ProducerModSecAuditScan, syslogTestRef(t, path, int64(25*(len(past)+1)), future), now.Add(ahead))
+				wantScanObservation(t, later, checkpolicy.ProducerModSecAuditScan, syslogTestRef(t, path, int64(25*(len(past)+1)), future), now.Add(ahead))
 				modsecAuditReader.Lock()
 				modsecAuditReader.path = ""
 				modsecAuditReader.Unlock()

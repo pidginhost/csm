@@ -8,6 +8,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/attackdb"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 )
@@ -36,7 +37,7 @@ func TestCpanelProxyRecordsRetainAlertsWithoutPeerEvidence(t *testing.T) {
 				t.Fatalf("proxy alert created an address history: %+v", rec)
 			}
 			f := got[0]
-			f.Observation = alert.Observation{Producer: string(checks.ProducerCpanelAccessLog), Stream: "test", Cursor: "1", ObservedAt: time.Now()}
+			f.Observation = alert.Observation{Producer: string(checkpolicy.ProducerCpanelAccessLog), Stream: "test", Cursor: "1", ObservedAt: time.Now()}
 			if _, _, err := checks.AdmissionEvidence(f); admission.CauseOf(err) != admission.CauseKindNotAllowed {
 				t.Fatalf("proxy alert attribution: %v, want unknown address refused", err)
 			}
@@ -95,7 +96,7 @@ func TestCpanelProxyHandlerCannotUseStaleSessionEvidence(t *testing.T) {
 	for _, denialFirst := range []bool{false, true} {
 		d := &Daemon{staleSession401: newStaleSession401s()}
 		now := time.Now()
-		obs := alert.Observation{Producer: string(checks.ProducerCpanelAccessLog), Stream: "test", Cursor: "1", ObservedAt: now}
+		obs := alert.Observation{Producer: string(checkpolicy.ProducerCpanelAccessLog), Stream: "test", Cursor: "1", ObservedAt: now}
 		if denialFirst {
 			d.staleSession401.observeSessionLine(staleTabDenialLine, now)
 		}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
@@ -337,7 +338,7 @@ func TestDelayedSessionBetweenMailBursts(t *testing.T) {
 			cfg := sprayTestConfig("off")
 			d, clock := newPairingDaemon(t, cfg)
 			at := clock.Now().Add(-5 * time.Minute)
-			obs := alert.Observation{Producer: string(checks.ProducerEximLog), ObservedAt: clock.Now()}
+			obs := alert.Observation{Producer: string(checkpolicy.ProducerEximLog), ObservedAt: clock.Now()}
 			const bursts = maxSprayPeriodsPerName + 5
 			for i := bursts - 1; i >= 0; i-- {
 				failed := clock.Now().Add(-time.Duration(i) * 20 * time.Minute)
@@ -414,7 +415,7 @@ func TestSessionAfterBufferedMailFailure(t *testing.T) {
 				failed := at.Add(order.offset)
 				if service == "exim" {
 					line := sessionEximFailure(ip, mailbox, failed)
-					d.handleEximLine(line, alert.Observation{Producer: string(checks.ProducerEximLog), ObservedAt: clock.Now()}, cfg)
+					d.handleEximLine(line, alert.Observation{Producer: string(checkpolicy.ProducerEximLog), ObservedAt: clock.Now()}, cfg)
 				} else {
 					obs := trustedMailObs
 					obs.ObservedAt = failed
@@ -442,7 +443,7 @@ func TestDelayedSessionAtMailNameLimit(t *testing.T) {
 			at := clock.Now().Add(-2 * time.Minute)
 			fail := func(account string, when time.Time) {
 				line := sessionEximFailure(ip, account, when)
-				d.handleEximLine(line, alert.Observation{Producer: string(checks.ProducerEximLog), ObservedAt: clock.Now()}, cfg)
+				d.handleEximLine(line, alert.Observation{Producer: string(checkpolicy.ProducerEximLog), ObservedAt: clock.Now()}, cfg)
 			}
 			for i := range maxSprayNamesPerIP + 1 {
 				fail(fmt.Sprintf("user%d@example.com", i), at.Add(time.Minute))
@@ -476,7 +477,7 @@ func TestSessionReplaySameSecondAsMailGuesses(t *testing.T) {
 			var sources []backlogSource
 			for _, spec := range d.fixedLogSpecs(platform.Info{Panel: platform.PanelCPanel}, d.handleEximLine, true) {
 				switch {
-				case spec.producer == checks.ProducerEximLog:
+				case spec.producer == checkpolicy.ProducerEximLog:
 					sources = append(sources, backlogSource{spec.path, func(next func(time.Time) bool) {
 						if next(failed) {
 							line := sessionEximFailure(ip, mailbox, failed)

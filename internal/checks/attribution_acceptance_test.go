@@ -7,6 +7,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -36,7 +37,7 @@ func TestAttributionAcceptanceRow(t *testing.T) {
 		}
 		// Refusal can precede cursor validation, so it cannot prove the
 		// scanner attached the record that actually counted.
-		wantScanObservation(t, f, ProducerDomlogScan, lineRef(t, path, lines, len(lines)-1), domlogTestTime(19))
+		wantScanObservation(t, f, checkpolicy.ProducerDomlogScan, lineRef(t, path, lines, len(lines)-1), domlogTestTime(19))
 		for _, other := range findings {
 			if other.SourceIP != "" && other.SourceIP != ip {
 				t.Fatalf("%s names unexpected address %s", other.Check, other.SourceIP)
@@ -62,7 +63,7 @@ func TestAttributionAcceptanceRow(t *testing.T) {
 
 	t.Run("untrusted_xff", func(t *testing.T) {
 		f := scanWP(t, proxied, wpLines("203.0.113.70", "POST /wp-login.php HTTP/1.1", "Mozilla/5.0", victim), "203.0.113.70", admission.AttributionHTTPPeer)
-		wantTarget(t, f, "203.0.113.70", ProducerDomlogScan)
+		wantTarget(t, f, "203.0.113.70", checkpolicy.ProducerDomlogScan)
 	})
 
 	t.Run("trusted_multi_hop_chain", func(t *testing.T) {
@@ -101,7 +102,7 @@ func TestAttributionAcceptanceRow(t *testing.T) {
 
 	t.Run("injected_victim_in_text", func(t *testing.T) {
 		f := scanWP(t, &config.Config{}, wpLines("203.0.113.73", "POST /wp-login.php?redirect_to=http://"+victim+"/ HTTP/1.1", "Mozilla/5.0 (from "+victim+")", ""), "203.0.113.73", admission.AttributionHTTPPeer)
-		wantTarget(t, f, "203.0.113.73", ProducerDomlogScan)
+		wantTarget(t, f, "203.0.113.73", checkpolicy.ProducerDomlogScan)
 	})
 
 	t.Run("outbound_destination", func(t *testing.T) {
@@ -118,9 +119,9 @@ func TestAttributionAcceptanceRow(t *testing.T) {
 		if c2[0].Observation.Stream != alert.SocketStream(testBootID) || c2[0].Observation.Cursor != "12345" {
 			t.Fatalf("socket observation %+v, want the scanned boot and inode", c2[0].Observation)
 		}
-		wantTarget(t, c2[0], "203.0.113.9", ProducerConnectionScan)
+		wantTarget(t, c2[0], "203.0.113.9", checkpolicy.ProducerConnectionScan)
 		// Central intel and incidents never take a destination as an attacker.
-		if AddressEvidence("c2_connection", alert.Critical) {
+		if checkpolicy.AddressEvidence("c2_connection", alert.Critical) {
 			t.Fatal("a destination is address evidence")
 		}
 	})

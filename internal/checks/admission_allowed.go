@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/reporting"
 )
@@ -24,7 +25,7 @@ func AutomaticResponseAllowed(cfg *config.Config, kind admission.Kind, entry adm
 		// Challenges follow challenge routing, not the block switches.
 		switch entry {
 		case admission.EntryScan:
-			return responseActionForCheck(cfg, check) == responseChallenge && !isHardBlockCheck(check) && (ResponsePolicyFor(check).Block != BlockWithCpanelLogins || cfg.AutoResponse.BlockCpanelLogins)
+			return responseActionForCheck(cfg, check) == responseChallenge && !isHardBlockCheck(check) && (checkpolicy.ResponsePolicyFor(check).Block != checkpolicy.BlockWithCpanelLogins || cfg.AutoResponse.BlockCpanelLogins)
 		case admission.EntryCentral:
 			return cfg.Challenge.Enabled && central && action != reporting.ActionOff
 		}
@@ -106,14 +107,10 @@ func RangeCollateral(cfg *config.Config, p netip.Prefix) (string, bool) {
 // holds no proxied client, so a producer's trusted-chain reading never
 // applies.
 func producerMayRelay(p admission.ProducerID) bool {
-	for _, entry := range producerTable {
-		if entry.Spec.ID != p {
-			continue
-		}
-		for _, kind := range []admission.Attribution{admission.AttributionPeer, admission.AttributionHTTPPeer, admission.AttributionDerived} {
-			if entry.Spec.Attribution.Has(kind) && mayBeProxyEdge(kind, p) {
-				return true
-			}
+	reads := checkpolicy.ProducerAttribution(p)
+	for _, kind := range []admission.Attribution{admission.AttributionPeer, admission.AttributionHTTPPeer, admission.AttributionDerived} {
+		if reads.Has(kind) && mayBeProxyEdge(kind, p) {
+			return true
 		}
 	}
 	return false

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/attackdb"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 func TestCpanelProxyReputationDoesNotUseLoggedAddress(t *testing.T) {
@@ -53,7 +54,7 @@ func TestCpanelProxyReputationPreservesDirectSightings(t *testing.T) {
 				t.Fatalf("direct sighting changed: %v, records: %v", ips, records)
 			}
 			f := reputationFindingFor(t, CheckIPReputation(context.Background(), cfg, nil), ip)
-			wantScanObservation(t, f, ProducerReputationScan, syslogTestRef(t, paths[reputationWHMAccessLog], 0, direct), at)
+			wantScanObservation(t, f, checkpolicy.ProducerReputationScan, syslogTestRef(t, paths[reputationWHMAccessLog], 0, direct), at)
 			if _, _, err := mintScanFinding(t, f); err != nil {
 				t.Fatalf("direct sighting lost admission evidence: %v", err)
 			}

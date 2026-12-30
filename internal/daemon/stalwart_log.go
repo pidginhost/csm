@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/maillog"
@@ -68,11 +68,11 @@ func (d *Daemon) startStalwartLogReader(cfg *config.Config) {
 	d.registerQueueSource("stalwart", queue)
 	newest := func() (string, error) { return stalwartlog.NewestFile(dir, prefix, time.Now()) }
 	consume := func(line maillog.Line) bool {
-		return d.dispatchLogLine(checks.ProducerStalwartLog, line, d.handleStalwartLine)
+		return d.dispatchLogLine(checkpolicy.ProducerStalwartLog, line, d.handleStalwartLine)
 	}
 	start := &readerStart{pos: d.logPositions.source(stalwartLogWatcher)}
 	if path, err := newest(); err == nil {
-		start = d.resumeMailFile(stalwartLogWatcher, path, prefix, checks.ProducerStalwartLog, consume)
+		start = d.resumeMailFile(stalwartLogWatcher, path, prefix, checkpolicy.ProducerStalwartLog, consume)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d.wg.Add(3)

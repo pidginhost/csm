@@ -41,7 +41,7 @@ func TestOwnerMintsAndAnswersAFinding(t *testing.T) {
 	f := newOwnerFixture(t)
 	o := f.start(respondOptions(f))
 	finding := sshFinding(f.host.now(), "offset=1", alert.High)
-	e, err := o.Mint(finding)
+	e, err := mintFinding(o, finding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestOwnerCountsAResponseItCannotMint(t *testing.T) {
 	o := f.start(respondOptions(f))
 	finding := sshFinding(f.host.now(), "offset=1", alert.Critical)
 	finding.Observation = alert.Observation{}
-	_, err := o.Mint(finding)
+	_, err := mintFinding(o, finding)
 	if err == nil {
 		t.Fatal("a finding without an observation was minted")
 	}
@@ -87,7 +87,7 @@ func TestOwnerAnswersARootThroughADerivedEntry(t *testing.T) {
 	withTestRegistry(t)
 	f := newOwnerFixture(t)
 	o := f.start(respondOptions(f))
-	e, err := o.Mint(sshFinding(f.host.now(), "offset=1", alert.High))
+	e, err := mintFinding(o, sshFinding(f.host.now(), "offset=1", alert.High))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestOwnerCountsADerivedRemintAfterAnInventoryChangeAsAStaleIdentity(t *test
 	o := f.start(opts)
 	finding := sshFinding(f.host.now(), "offset=1", alert.High)
 	finding.Claims = []admission.Claim{{Kind: admission.ClaimAccount, Value: "alice"}}
-	primary, err := o.Mint(finding)
+	primary, err := mintFinding(o, finding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestOwnerCountsADerivedRemintAfterAnInventoryChangeAsAStaleIdentity(t *test
 	if err = o.do(func() error { o.refreshInventory(); return o.inventoryErr }); err != nil {
 		t.Fatal(err)
 	}
-	root, err := o.Mint(finding)
+	root, err := mintFinding(o, finding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestOwnerStopIsBoundedWhileAProducerSubmits(t *testing.T) {
 				return
 			default:
 			}
-			e, err := o.Mint(sshFinding(f.host.now(), "offset="+time.Duration(i).String(), alert.High))
+			e, err := mintFinding(o, sshFinding(f.host.now(), "offset="+time.Duration(i).String(), alert.High))
 			if err == nil {
 				_ = o.Respond(admission.KindBlockIP, targetOf(e), e, 0)
 			}
@@ -191,7 +191,7 @@ func TestOwnerStopIsBoundedWhileAProducerSubmits(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("stop did not end while a producer kept submitting")
 	}
-	e, err := o.Mint(sshFinding(f.host.now(), "offset=last", alert.High))
+	e, err := mintFinding(o, sshFinding(f.host.now(), "offset=last", alert.High))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestOwnerStopRefusesWorkSubmittedDuringItsDrain(t *testing.T) {
 	withTestRegistry(t)
 	f := newOwnerFixture(t)
 	o := f.start(respondOptions(f))
-	e, err := o.Mint(sshFinding(f.host.now(), "offset=held", alert.High))
+	e, err := mintFinding(o, sshFinding(f.host.now(), "offset=held", alert.High))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestOwnerStopRefusesWorkSubmittedDuringItsDrain(t *testing.T) {
 	setOwnerHook(t, o, &drainGroupOf, func(in *admission.Ingress, l *store.AdmissionLedger, items []admission.IngressItem) (admission.DrainReport, error) {
 		if o.stopping.Load() {
 			late++
-			if e, mintErr := o.Mint(sshFinding(f.host.now(), fmt.Sprintf("offset=late-%d", late), alert.High)); mintErr == nil && o.Respond(admission.KindBlockIP, targetOf(e), e, 0) == nil {
+			if e, mintErr := mintFinding(o, sshFinding(f.host.now(), fmt.Sprintf("offset=late-%d", late), alert.High)); mintErr == nil && o.Respond(admission.KindBlockIP, targetOf(e), e, 0) == nil {
 				accepted++
 			}
 		}
@@ -245,7 +245,7 @@ func TestOwnerAnswersOnlyBlocksTheFirewallContains(t *testing.T) {
 	o := f.start(respondOptions(f))
 	finding := sshFinding(f.host.now(), "offset=1", alert.High)
 	finding.SourceIP = "2001:db8::10"
-	root, err := o.Mint(finding)
+	root, err := mintFinding(o, finding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestOwnerPreviewsAnIPv6ChallengeWithoutFirewallIPv6(t *testing.T) {
 	o := f.start(respondOptions(f))
 	finding := sshFinding(f.host.now(), "offset=1", alert.High)
 	finding.SourceIP = "2001:db8::10"
-	root, err := o.Mint(finding)
+	root, err := mintFinding(o, finding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestOwnerPreviewKeepsASelectedLifetimeAcrossRestart(t *testing.T) {
 	opts := respondOptions(f)
 	opts.ScheduleEvery = time.Hour
 	o := f.start(opts)
-	e, err := o.Mint(sshFinding(f.host.now(), "offset=selected", alert.High))
+	e, err := mintFinding(o, sshFinding(f.host.now(), "offset=selected", alert.High))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +364,7 @@ func TestOwnerPreviewKeepsASelectedLifetimeAcrossRestart(t *testing.T) {
 	}
 	finding := sshFinding(f.host.now(), "offset=default", alert.High)
 	finding.SourceIP = "192.0.2.11"
-	ordinary, err := restarted.Mint(finding)
+	ordinary, err := mintFinding(restarted, finding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +397,7 @@ func TestOwnerRefusesMalformedSelectedLifetimes(t *testing.T) {
 	withTestRegistry(t)
 	f := newOwnerFixture(t)
 	o := f.start(respondOptions(f))
-	e, err := o.Mint(sshFinding(f.host.now(), "offset=bad-ttl", alert.High))
+	e, err := mintFinding(o, sshFinding(f.host.now(), "offset=bad-ttl", alert.High))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +427,7 @@ func TestOwnerHandoffDoesNotWaitForTheOwner(t *testing.T) {
 	t.Cleanup(func() { close(release); <-ownerDone })
 	returned := make(chan error, 1)
 	go func() {
-		e, err := o.Mint(sshFinding(f.host.now(), "offset=nonblocking", alert.High))
+		e, err := mintFinding(o, sshFinding(f.host.now(), "offset=nonblocking", alert.High))
 		if err == nil {
 			err = o.Respond(admission.KindBlockIP, targetOf(e), e, 0)
 		}
@@ -457,7 +457,7 @@ func TestOwnerRefusesATargetItsEvidenceDoesNotName(t *testing.T) {
 	opts := respondOptions(f)
 	opts.WriteAudit = sink.write
 	o := f.start(opts)
-	e, err := o.Mint(sshFinding(f.host.now(), "offset=1", alert.High))
+	e, err := mintFinding(o, sshFinding(f.host.now(), "offset=1", alert.High))
 	if err != nil {
 		t.Fatal(err)
 	}

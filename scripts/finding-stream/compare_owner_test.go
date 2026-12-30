@@ -12,6 +12,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/admissionowner"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/store"
 )
@@ -71,10 +72,10 @@ func TestCompareCountsOwnerPlacementRefusals(t *testing.T) {
 			finding := alert.Finding{
 				Check: "ssh_login_unknown_ip", Severity: alert.High, Timestamp: compareTS,
 				SourceIP: "192.0.2.10", Message: "Authentication report",
-				Observation: alert.Observation{Producer: string(checks.ProducerSSHJournal), Stream: "ssh", Cursor: "offset=1", ObservedAt: compareTS},
+				Observation: alert.Observation{Producer: string(checkpolicy.ProducerSSHJournal), Stream: "ssh", Cursor: "offset=1", ObservedAt: compareTS},
 				Attribution: admission.AttributionPeer,
 			}
-			root, err := o.Mint(finding)
+			root, err := checks.AdmitFindings(o).Mint(finding)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -114,7 +115,7 @@ func TestCompareCountsOwnerPlacementRefusals(t *testing.T) {
 			}
 			finding.Timestamp, finding.Observation.ObservedAt = compareTS.Add(time.Second), compareTS.Add(time.Second)
 			finding.Observation.Cursor = "offset=2"
-			root, err = o.Mint(finding)
+			root, err = checks.AdmitFindings(o).Mint(finding)
 			if err != nil {
 				t.Fatal(err)
 			}

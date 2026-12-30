@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/reporting"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -105,10 +105,10 @@ func TestMutedLateReportsDoNotDependOnEnforcement(t *testing.T) {
 	at := time.Now().Add(-3 * time.Hour)
 	mail := smtpBruteForceFinding("192.0.2.31")
 	mail.Timestamp, mail.LogReplayAt = at, at
-	mail.Observation = alert.Observation{Producer: string(checks.ProducerEximLog), ObservedAt: at}
+	mail.Observation = alert.Observation{Producer: string(checkpolicy.ProducerEximLog), ObservedAt: at}
 	ssh := alert.Finding{Check: "pam_bruteforce", Severity: alert.Critical, SourceIP: "192.0.2.32",
 		Message: "PAM brute force", Timestamp: at, LogReplayAt: at,
-		Observation: alert.Observation{Producer: string(checks.ProducerPAMSocket), ObservedAt: at}}
+		Observation: alert.Observation{Producer: string(checkpolicy.ProducerPAMSocket), ObservedAt: at}}
 	gate := reporting.Gate{Enabled: map[reporting.Class]bool{reporting.ClassBruteforce: true}}
 	seen := make(map[string]int)
 	alert.SetReportHook(func(f alert.Finding) {

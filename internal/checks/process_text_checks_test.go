@@ -130,7 +130,7 @@ func (p *processText) spread(f *ast.File) bool {
 // So a path rule for a check that quotes them must match the program that
 // runs, or the file the finding names, and never a path in that text.
 func TestChecksQuotingProcessTextMatchOnlyTheProgram(t *testing.T) {
-	root := findRepoRoot(t)
+	root := repoRootFromSource(t)
 	fset, byDir := parseProductionSources(t, root)
 	p := &processText{newProducerSources(root, byDir), map[any]bool{}, map[string]bool{}}
 	for changed := true; changed; {

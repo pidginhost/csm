@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/netutil"
 	"github.com/pidginhost/csm/internal/platform"
@@ -96,7 +97,7 @@ func TestAdmissionEvidenceMintsOnAVerifiedNginxHost(t *testing.T) {
 	verified := HTTPRewrite{State: RewriteActive, Server: platform.WSNginx, Directive: "set_real_ip_from 198.51.100.0/24",
 		RealIP: &NginxRealIP{Headers: []string{"CF-Connecting-IP"}, From: []string{"198.51.100.0/24"}}}
 	withHTTPRewrite(t, verified)
-	if producer, in, err := AdmissionEvidence(httpPeerFinding("203.0.113.70")); err != nil || producer != ProducerAccessLog || in.Attribution != admission.AttributionHTTPPeer {
+	if producer, in, err := AdmissionEvidence(httpPeerFinding("203.0.113.70")); err != nil || producer != checkpolicy.ProducerAccessLog || in.Attribution != admission.AttributionHTTPPeer {
 		t.Fatalf("verified nginx host: %s %+v, %v; want the client minted", producer, in, err)
 	}
 	if _, _, err := AdmissionEvidence(httpPeerFinding("198.51.100.7")); admission.CauseOf(err) != admission.CauseProxyPeer {

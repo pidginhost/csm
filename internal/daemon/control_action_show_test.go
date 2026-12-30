@@ -10,6 +10,7 @@ import (
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -47,7 +48,7 @@ func TestControlActionShowAnswersDuringAuditFailure(t *testing.T) {
 		Observation: alert.Observation{Producer: "sshd_journal", Stream: "secure:dev=1,ino=2", Cursor: "offset=1", ObservedAt: clock.Wall},
 		Attribution: admission.AttributionPeer,
 	}
-	e, err := d.admission.Mint(finding)
+	e, err := checks.AdmitFindings(d.admission).Mint(finding)
 	if err != nil {
 		t.Fatal(err)
 	}

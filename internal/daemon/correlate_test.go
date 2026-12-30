@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/platform"
@@ -191,7 +192,7 @@ func TestExpandWithCorrelation_DoesNotDuplicateExistingSyntheticFindings(t *test
 	}
 	gotCounts := map[string]int{}
 	for _, f := range out {
-		if !checks.IsDerivedCorrelationCheck(f.Check) {
+		if !checkpolicy.IsDerivedCorrelationCheck(f.Check) {
 			continue
 		}
 		gotCounts[f.Check]++
@@ -230,7 +231,7 @@ func TestExpandWithCorrelation_ExactCountsAndIdempotence(t *testing.T) {
 	}
 	derived := map[string]alert.Finding{}
 	for _, f := range out[len(batch):] {
-		if !checks.IsDerivedCorrelationCheck(f.Check) {
+		if !checkpolicy.IsDerivedCorrelationCheck(f.Check) {
 			t.Fatalf("appended non-derived row %+v", f)
 		}
 		if !f.Timestamp.Equal(stamp) {

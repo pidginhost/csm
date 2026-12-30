@@ -12,8 +12,10 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/challenge"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/incident"
 	"github.com/pidginhost/csm/internal/reporting"
 )
@@ -52,6 +54,10 @@ func (a *recordingAdmission) Mint(f alert.Finding, peers ...*checks.WebPeerBatch
 		return admission.Evidence{}, &admission.Error{Reason: admission.ReasonAttribution, Detail: "finding has no observation"}
 	}
 	return mintRoot(a.t, f, peers...)
+}
+
+func (*recordingAdmission) AdmissionBlockOwnership(map[string]firewall.BlockedEntry, map[string]bool, map[string]bool) error {
+	return nil
 }
 
 func (a *recordingAdmission) ExecutesBlock(_ admission.Entry, lifetime time.Duration) (bool, bool) {
@@ -114,12 +120,12 @@ func mintedRoot(t *testing.T, f alert.Finding) admission.Evidence {
 // as the owner returns it to the funnel.
 func mintRoot(t *testing.T, f alert.Finding, peers ...*checks.WebPeerBatch) (admission.Evidence, error) {
 	t.Helper()
-	reg, err := admission.NewRegistry(checks.AdmissionPolicy)
+	reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var producer *admission.Producer
-	for _, p := range checks.ProducerTable() {
+	for _, p := range checkpolicy.ProducerTable() {
 		h, regErr := reg.Register(p.Spec)
 		if regErr != nil {
 			t.Fatal(regErr)
@@ -139,7 +145,7 @@ func observedBruteForce(ip string) alert.Finding {
 	at := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	return alert.Finding{
 		Check: "wp_login_bruteforce", Severity: alert.Critical, SourceIP: ip, Message: "brute force", Timestamp: at,
-		Observation: alert.Observation{Producer: string(checks.ProducerAccessLog), Stream: "access", Cursor: "offset=9", ObservedAt: at},
+		Observation: alert.Observation{Producer: string(checkpolicy.ProducerAccessLog), Stream: "access", Cursor: "offset=9", ObservedAt: at},
 		Attribution: admission.AttributionHTTPPeer,
 	}
 }
@@ -256,7 +262,7 @@ func TestIncidentCorrelatorHandsItsBlocksTheirRootsAndEntries(t *testing.T) {
 			at := time.Now().Add(-5 * time.Minute).UTC()
 			findings := []alert.Finding{{
 				Check: "modsec_csm_block_escalation", Severity: alert.Critical, SourceIP: "192.0.2.81", Timestamp: at,
-				Observation: alert.Observation{Producer: string(checks.ProducerModSecLog), Stream: "modsec", Cursor: "offset=1", ObservedAt: at},
+				Observation: alert.Observation{Producer: string(checkpolicy.ProducerModSecLog), Stream: "modsec", Cursor: "offset=1", ObservedAt: at},
 				Attribution: admission.AttributionHTTPPeer,
 			}}
 			if spray {
@@ -265,7 +271,7 @@ func TestIncidentCorrelatorHandsItsBlocksTheirRootsAndEntries(t *testing.T) {
 					findings = append(findings, alert.Finding{
 						Check: "pam_bruteforce", Severity: alert.Critical, SourceIP: "192.0.2.81", Mailbox: fmt.Sprintf("user%d@example.com", i),
 						Timestamp:   at.Add(time.Duration(i) * time.Minute),
-						Observation: alert.Observation{Producer: string(checks.ProducerPAMSocket), Stream: "pam:boot", Cursor: fmt.Sprintf("1:%d", i), ObservedAt: at.Add(time.Duration(i) * time.Minute)},
+						Observation: alert.Observation{Producer: string(checkpolicy.ProducerPAMSocket), Stream: "pam:boot", Cursor: fmt.Sprintf("1:%d", i), ObservedAt: at.Add(time.Duration(i) * time.Minute)},
 						Attribution: admission.AttributionPeer,
 					})
 				}

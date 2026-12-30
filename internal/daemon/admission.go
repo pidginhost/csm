@@ -13,6 +13,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/admissionowner"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/health"
@@ -81,9 +82,10 @@ func (d *Daemon) admissionOptions(db *store.DB) admissionowner.Options {
 			}
 		},
 
-		Inventory:      admissionowner.Inventory,
+		Inventory:      admissionInventory,
 		LegacySpend:    checks.LegacyBlockSpend,
 		LegacyHandover: checks.LegacyHandover,
+		ObserveBlock:   checks.ObserveAdmissionBlock,
 		WriteAudit:     actionlog.WriteDurableBatch,
 		Applied:        d.deliverAppliedBlocks,
 		Deliver:        d.deliverAdmissionNotices,
@@ -274,10 +276,10 @@ func admissionBlockPaths(cfg *config.Config, lease time.Duration) (entries []adm
 // admissionServedChecks maps each entry to the checks it serves.
 func admissionServedChecks() map[admission.Entry][]string {
 	served := map[admission.Entry][]string{}
-	for _, p := range checks.ProducerTable() {
+	for _, p := range checkpolicy.ProducerTable() {
 		served[p.Spec.Entry] = append(served[p.Spec.Entry], p.Spec.Checks...)
 	}
-	for _, spec := range checks.DerivedEntries() {
+	for _, spec := range checkpolicy.DerivedEntries() {
 		served[spec.Entry] = append(served[spec.Entry], spec.Checks...)
 	}
 	return served
@@ -312,6 +314,16 @@ func previewExpiry(cfg *config.Config, c admission.Candidate) time.Duration {
 	return parseBlockExpiry(cfg.AutoResponse.BlockExpiry)
 }
 
+// admissionInventory is one complete read of the hosting inventory as the
+// ledger observes it.
+func admissionInventory() (admission.InventoryObservation, error) {
+	s, err := checks.HostingInventory()
+	if err != nil {
+		return admission.InventoryObservation{}, err
+	}
+	return admission.InventoryObservation{Accounts: s.Accounts, Domains: s.Domains, AmbiguousDomains: s.AmbiguousDomains, Incarnations: s.Incarnations}, nil
+}
+
 func (d *Daemon) startAdmissionWith(opts admissionowner.Options) {
 	if d.admission != nil {
 		return
@@ -320,7 +332,7 @@ func (d *Daemon) startAdmissionWith(opts admissionowner.Options) {
 	d.refreshHTTPRewrite()
 	d.admission = admissionowner.Start(opts)
 	ownerKeepsDryRunExamples.Store(d.admission.OwnsDryRunExamples())
-	setResponseAdmission(d.admission)
+	setResponseAdmission(checks.AdmitFindings(d.admission))
 	d.registerQueueSource("admission", d.admission)
 	if st := d.admission.Status(); st != nil && st.Owner != nil && st.Owner.Error != "" {
 		csmlog.Warn("admission ledger unavailable; retrying", "err", st.Owner.Error)

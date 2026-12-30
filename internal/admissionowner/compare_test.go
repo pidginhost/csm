@@ -63,7 +63,7 @@ func TestOwnerWritesHourlyDecisionCounts(t *testing.T) {
 	opts.WriteAudit = sink.write
 	o := f.start(opts)
 	for _, cursor := range []string{"offset=1", "offset=2"} {
-		e, err := o.Mint(sshFinding(f.host.now(), cursor, alert.High))
+		e, err := mintFinding(o, sshFinding(f.host.now(), cursor, alert.High))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -73,7 +73,7 @@ func TestOwnerWritesHourlyDecisionCounts(t *testing.T) {
 	}
 	bad := sshFinding(f.host.now(), "offset=3", alert.Critical)
 	bad.Observation = alert.Observation{}
-	_, err := o.Mint(bad)
+	_, err := mintFinding(o, bad)
 	o.Refuse(admission.KindBlockIP, bad, admission.EntryIncident, err)
 	if err = o.do(o.drain); err != nil {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func TestOwnerKeepsDecisionCountsUntilWritten(t *testing.T) {
 	o := f.start(opts)
 	bad := sshFinding(f.host.now(), "offset=1", alert.High)
 	bad.Observation = alert.Observation{}
-	_, mintErr := o.Mint(bad)
+	_, mintErr := mintFinding(o, bad)
 	o.Refuse(admission.KindChallenge, bad, 0, mintErr)
 	f.host.advance(time.Hour)
 	if err := o.do(o.tick); err != nil {
@@ -300,7 +300,7 @@ func TestDecisionCountsIncludeLifetimeRefusals(t *testing.T) {
 	opts.WriteAudit = sink.write
 	comparisonClock(t, f.host.now)
 	o := f.start(opts)
-	root, err := o.Mint(sshFinding(f.host.now(), "offset=1", alert.High))
+	root, err := mintFinding(o, sshFinding(f.host.now(), "offset=1", alert.High))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +372,7 @@ func TestDecisionCountsIncludeContainmentRefusals(t *testing.T) {
 	o := f.start(opts)
 	v6 := sshFinding(f.host.now(), "offset=1", alert.High)
 	v6.SourceIP = "2001:db8::10"
-	root, err := o.Mint(v6)
+	root, err := mintFinding(o, v6)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,12 +399,12 @@ func TestDecisionCountsIncludeMemoryMerges(t *testing.T) {
 			o := f.start(opts)
 			finding := sshFinding(f.host.now(), "offset=one-observation", alert.High)
 			finding.SourceIP = "192.0.2.66"
-			first, err := o.Mint(finding)
+			first, err := mintFinding(o, finding)
 			if err != nil {
 				t.Fatal(err)
 			}
 			finding.Message = "Another report of the same observation"
-			second, err := o.Mint(finding)
+			second, err := mintFinding(o, finding)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -426,7 +426,7 @@ func TestDecisionCountsIncludeMemoryMerges(t *testing.T) {
 					if outcome != "same finding during commit" {
 						finding.Message = "A later report of the same observation"
 						var err error
-						third, err = o.Mint(finding)
+						third, err = mintFinding(o, finding)
 						if err != nil {
 							return admission.DrainReport{}, err
 						}
@@ -566,7 +566,7 @@ func TestOwnerHourlyRefusalsNameTheAttributionCause(t *testing.T) {
 	unvouched := sshFinding(f.host.now(), "offset=2", alert.High)
 	unvouched.Attribution = admission.AttributionUnknown
 	for _, bad := range []alert.Finding{unstamped, unvouched, unvouched} {
-		_, err := o.Mint(bad)
+		_, err := mintFinding(o, bad)
 		o.Refuse(admission.KindBlockIP, bad, 0, err)
 	}
 	o.Refuse(admission.KindBlockIP, sshFinding(f.host.now(), "offset=3", alert.High), 0, &admission.Error{Reason: admission.ReasonPolicy, Detail: "x"})

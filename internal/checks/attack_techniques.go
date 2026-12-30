@@ -1,6 +1,10 @@
 package checks
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/pidginhost/csm/internal/checkpolicy"
+)
 
 // Reasons a check carries no technique. A guess would mislead whoever filters
 // on the identifier, so a check maps only when the technique describes what it
@@ -26,10 +30,10 @@ var noTechniqueSentences = map[string]string{
 // Correlation reasons that already say the check describes no attack. A check
 // with one of these needs no entry in attackTechniqueTable.
 var noAttackReasons = map[string]bool{
-	reasonPosture:     true,
-	reasonSelfHealth:  true,
-	reasonResponse:    true,
-	reasonPerformance: true,
+	checkpolicy.ReasonPosture:     true,
+	checkpolicy.ReasonSelfHealth:  true,
+	checkpolicy.ReasonResponse:    true,
+	checkpolicy.ReasonPerformance: true,
 }
 
 // attackMapping holds either techniques or the reason there are none. A check

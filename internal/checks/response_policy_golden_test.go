@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -124,7 +125,7 @@ func goldenNames() []string {
 		"modsec_attack_detected", "spam_outbreak", "outgoing_mail_hold", "email_auth_failure_smtp",
 		"brute_force", "", "not_a_check",
 	}
-	for _, c := range checkRegistry {
+	for _, c := range checkpolicy.All() {
 		names = append(names, c.Name)
 	}
 	for _, table := range []map[string]bool{goldenAlwaysBlock, goldenCpanelFailure, goldenChallengeable, goldenNeverChallenge} {
@@ -144,7 +145,7 @@ var goldenSeverities = []alert.Severity{alert.Critical, alert.High, alert.Warnin
 func TestGoldenPolicyNamesAreRegistered(t *testing.T) {
 	for _, table := range []map[string]bool{goldenAlwaysBlock, goldenCpanelFailure, goldenChallengeable, goldenNeverChallenge} {
 		for name := range table {
-			if _, ok := LookupCheck(name); !ok {
+			if _, ok := checkpolicy.LookupCheck(name); !ok {
 				t.Errorf("golden policy check %q is not registered", name)
 			}
 		}

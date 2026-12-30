@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 func criticalAt(account, check string, at time.Time) alert.Finding {
@@ -28,7 +29,7 @@ func TestCorrelationWindowIgnoresDerivedTimestamps(t *testing.T) {
 		criticalAt("", "db_rogue_admin", at),
 	}
 	want := CorrelateFindings(rows)
-	for _, check := range DerivedCorrelationChecks() {
+	for _, check := range checkpolicy.DerivedCorrelationChecks() {
 		withDerived := append(append([]alert.Finding(nil), rows...), criticalAt("", check, time.Now()))
 		if got := CorrelateFindings(withDerived); !reflect.DeepEqual(got, want) {
 			t.Fatalf("derived %s changed correlation: got %+v, want %+v", check, got, want)

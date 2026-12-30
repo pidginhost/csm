@@ -14,6 +14,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/metrics"
 	"github.com/pidginhost/csm/internal/platform"
@@ -740,12 +741,12 @@ func CheckFTPLogins(ctx context.Context, cfg *config.Config, store *state.Store)
 			}
 			tracker.record(ip, at)
 			// The newest new failure is the observation the report names.
-			freshFailures[ip] = rec.observation(ProducerFTPScan, at)
+			freshFailures[ip] = rec.observation(checkpolicy.ProducerFTPScan, at)
 		case account != "":
 			// Any local user can write this log: the login alerts but makes
 			// no customer.
 			login := ftpLoginFinding(ip, account, line, tracker.count(ip))
-			login.Observation = rec.observation(ProducerFTPScan, login.Timestamp)
+			login.Observation = rec.observation(checkpolicy.ProducerFTPScan, login.Timestamp)
 			findings = append(findings, login)
 		}
 	}
@@ -845,7 +846,7 @@ func checkFTPLoginsLegacy(ctx context.Context, cfg *config.Config) []alert.Findi
 	}
 
 	for i := range findings {
-		findings[i].Observation = UnpositionedObservation(ProducerFTPScan)
+		findings[i].Observation = checkpolicy.UnpositionedObservation(checkpolicy.ProducerFTPScan)
 	}
 	return findings
 }
@@ -1020,7 +1021,7 @@ func stampCpanelScan(f *alert.Finding, r scanRecord, cfg *config.Config, proxied
 	if !proxied && !IsTrustedProxy(f.SourceIP, cfg) {
 		f.Attribution = admission.AttributionPeer
 	}
-	r.stamp(f, ProducerCpanelScan)
+	r.stamp(f, checkpolicy.ProducerCpanelScan)
 }
 
 // FTPLoginFinding builds the finding for a successful pure-ftpd login line,

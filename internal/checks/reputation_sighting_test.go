@@ -11,6 +11,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
 )
@@ -112,12 +113,12 @@ func TestReputationFindingNamesItsSighting(t *testing.T) {
 			f := reputationFindingFor(t, CheckIPReputation(context.Background(), cfg, nil), "203.0.113.60")
 			want := syslogTestRef(t, paths[logPathFor[kind]], 0, line)
 			o := f.Observation
-			producer, cause := ProducerReputationScan, admission.Cause(0)
+			producer, cause := checkpolicy.ProducerReputationScan, admission.Cause(0)
 			switch kind {
 			case "SSH login":
-				producer, cause = ProducerSSHLoginScan, admission.CauseWritableLog
+				producer, cause = checkpolicy.ProducerSSHLoginScan, admission.CauseWritableLog
 			case "mail login":
-				producer, cause = ProducerMailLog, admission.CauseWritableLog
+				producer, cause = checkpolicy.ProducerMailLog, admission.CauseWritableLog
 			}
 			if f.Attribution != admission.AttributionDerived || o.Producer != string(producer) ||
 				o.Stream != want.Stream || o.Cursor != want.Cursor || !o.ObservedAt.Equal(at) || o.ObservedAt.Location() != time.UTC {
@@ -154,7 +155,7 @@ func TestReputationSightingMustBeARecentParsedRecord(t *testing.T) {
 			f := reputationFindingFor(t, CheckIPReputation(context.Background(), cfg, nil), "203.0.113.61")
 			want, cause := alert.Observation{}, admission.CauseNoObservation
 			if tc.path == "/var/log/secure" {
-				want.Producer, cause = string(ProducerSSHLoginScan), admission.CauseWritableLog
+				want.Producer, cause = string(checkpolicy.ProducerSSHLoginScan), admission.CauseWritableLog
 			}
 			if f.Observation != want || f.Attribution != admission.AttributionUnknown {
 				t.Fatalf("finding named %+v read as %s, want origin %+v without a sighting", f.Observation, f.Attribution, want)
@@ -268,7 +269,7 @@ func TestReputationSightingScanTimeBoundaries(t *testing.T) {
 			continue
 		}
 		want := syslogTestRef(t, paths["/var/log/secure"], offsets[i], lines[i])
-		if o := r.observation(ProducerReputationScan); o.Stream != want.Stream || o.Cursor != want.Cursor || !o.ObservedAt.Equal(c.at) {
+		if o := r.observation(checkpolicy.ProducerReputationScan); o.Stream != want.Stream || o.Cursor != want.Cursor || !o.ObservedAt.Equal(c.at) {
 			t.Errorf("%s sighting %+v, want %+v at %v", c.ip, o, want, c.at)
 		}
 	}
@@ -330,7 +331,7 @@ func TestReputationEximSightingUsesFullServerTime(t *testing.T) {
 			continue
 		}
 		want := syslogTestRef(t, paths[reputationEximMainlog], offsets[i], lines[i])
-		if o := r.observation(ProducerReputationScan); o.Stream != want.Stream || o.Cursor != want.Cursor || !o.ObservedAt.Equal(c.at) {
+		if o := r.observation(checkpolicy.ProducerReputationScan); o.Stream != want.Stream || o.Cursor != want.Cursor || !o.ObservedAt.Equal(c.at) {
 			t.Errorf("%s: sighting %+v, want %+v at %v", c.name, o, want, c.at.UTC())
 		}
 	}
@@ -406,7 +407,7 @@ func TestReputationSightingUsesOnlyItsParsersPeerAndTime(t *testing.T) {
 			if !tc.sighting {
 				want, cause := alert.Observation{}, admission.CauseNoObservation
 				if tc.path == "/var/log/secure" {
-					want.Producer, cause = string(ProducerSSHLoginScan), admission.CauseWritableLog
+					want.Producer, cause = string(checkpolicy.ProducerSSHLoginScan), admission.CauseWritableLog
 				}
 				if f.Observation != want || f.Attribution != admission.AttributionUnknown {
 					t.Fatalf("finding named %+v read as %s, want origin %+v without a sighting", f.Observation, f.Attribution, want)
@@ -504,7 +505,7 @@ func TestReputationSightingPreservesLegacySurfaceChoice(t *testing.T) {
 	for ip, w := range wantRecords {
 		r, ok := records[ip]
 		want := syslogTestRef(t, paths[w.path], recordOffsets(w.lines)[w.i], w.lines[w.i])
-		if o := r.observation(ProducerReputationScan); !ok || o.Stream != want.Stream || o.Cursor != want.Cursor || !o.ObservedAt.Equal(w.at) {
+		if o := r.observation(checkpolicy.ProducerReputationScan); !ok || o.Stream != want.Stream || o.Cursor != want.Cursor || !o.ObservedAt.Equal(w.at) {
 			t.Errorf("%s (%s) named %+v, want %+v at %v", ip, ips[ip], o, want, w.at)
 		}
 	}
@@ -516,7 +517,7 @@ func TestReputationSightingPreservesLegacySurfaceChoice(t *testing.T) {
 	if fd := reputationFindingFor(t, findings, d); fd.Severity != alert.Critical || fd.Observation != (alert.Observation{}) {
 		t.Fatalf("finding %s named %+v, want critical with no sighting", fd.Severity, fd.Observation)
 	}
-	if fh := reputationFindingFor(t, findings, h); fh.Severity != alert.Critical || fh.Observation != (alert.Observation{Producer: string(ProducerMailLog)}) {
+	if fh := reputationFindingFor(t, findings, h); fh.Severity != alert.Critical || fh.Observation != (alert.Observation{Producer: string(checkpolicy.ProducerMailLog)}) {
 		t.Fatalf("finding %s named %+v, want critical with a writable origin and no sighting", fh.Severity, fh.Observation)
 	}
 }

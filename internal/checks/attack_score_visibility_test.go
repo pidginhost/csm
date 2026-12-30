@@ -5,6 +5,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/attackdb"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 // The attack database's scores rank addresses and feed the unified verdict,
@@ -12,7 +13,7 @@ import (
 // only and must not feed those scores; successful-login audit records are
 // stored but never scored.
 func TestVisibilityChecksNeverFeedAttackScores(t *testing.T) {
-	for _, info := range checkRegistry {
+	for _, info := range checkpolicy.All() {
 		typ, ok := attackdb.AttackTypeFor(info.Name)
 		if !ok || typ == attackdb.AttackAuthSuccess {
 			continue

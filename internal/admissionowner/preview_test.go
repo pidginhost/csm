@@ -342,7 +342,7 @@ func TestOwnerEndsAnInvalidPreviewWithoutStarvingWork(t *testing.T) {
 				}
 				finding := sshFinding(f.host.now(), addr, sev)
 				finding.SourceIP = addr
-				e, err := o.Mint(finding)
+				e, err := mintFinding(o, finding)
 				if err != nil {
 					t.Fatal(err)
 				}

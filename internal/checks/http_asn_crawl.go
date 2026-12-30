@@ -15,6 +15,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/crawlid"
 )
@@ -386,7 +387,7 @@ func (s *domlogStats) asnCrawlConstituents(scopeKey string, a *asnCrawlASN, cidr
 			if err != nil || !prefix.Contains(addr.Unmap()) {
 				continue
 			}
-			c := alert.SprayConstituent{Address: ip, LastSeen: r.at, Observation: r.observation(ProducerDomlogScan), Attribution: r.kind}
+			c := alert.SprayConstituent{Address: ip, LastSeen: r.at, Observation: r.observation(checkpolicy.ProducerDomlogScan), Attribution: r.kind}
 			if at := a.partial[ip]; at.After(c.LastSeen) && (forwarded[ip] || r.stream == "") {
 				c.LastSeen = at
 			}

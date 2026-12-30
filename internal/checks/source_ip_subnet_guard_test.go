@@ -19,7 +19,7 @@ import (
 // SourceIP.
 func TestNoProductionLiteralPutsASubnetInSourceIP(t *testing.T) {
 	subnetLike := regexp.MustCompile(`(?i)cidr|subnet|prefix|"[^"]*/[^"]*"`)
-	root := findRepoRoot(t)
+	root := repoRootFromSource(t)
 	fset := token.NewFileSet()
 	var offenders []string
 	walkErr := filepath.WalkDir(root, sourcewalk.IgnoreVanished(root, func(path string, d fs.DirEntry, err error) error {

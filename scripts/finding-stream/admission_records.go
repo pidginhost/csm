@@ -7,7 +7,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/admission"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 // The admission ledger writes two row forms under respond.block_ip: one
@@ -44,7 +44,7 @@ var (
 // Every other check belongs to the daemon's authoritative registry.
 var admissionChecks = func() map[string]bool {
 	names := map[string]bool{"unknown": true}
-	for _, name := range checks.AllCheckNames() {
+	for _, name := range checkpolicy.AllCheckNames() {
 		names[name] = true
 	}
 	return names

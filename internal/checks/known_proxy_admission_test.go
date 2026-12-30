@@ -9,6 +9,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -16,7 +17,7 @@ func httpPeerFinding(ip string) alert.Finding {
 	return alert.Finding{
 		Severity: alert.Critical, Check: "wp_login_bruteforce", SourceIP: ip,
 		Attribution: admission.AttributionHTTPPeer, Timestamp: time.Now(),
-		Observation: alert.Observation{Producer: string(ProducerAccessLog), Stream: "f:1:2", Cursor: "0:0123456789abcdef", ObservedAt: time.Now()},
+		Observation: alert.Observation{Producer: string(checkpolicy.ProducerAccessLog), Stream: "f:1:2", Cursor: "0:0123456789abcdef", ObservedAt: time.Now()},
 	}
 }
 
@@ -33,7 +34,7 @@ func TestAdmissionEvidenceRefusesAKnownProxyPeer(t *testing.T) {
 	}
 	ssh := httpPeerFinding("198.51.100.7")
 	ssh.Check, ssh.Attribution = "ssh_login_unknown_ip", admission.AttributionPeer
-	ssh.Observation.Producer = string(ProducerSSHJournal)
+	ssh.Observation.Producer = string(checkpolicy.ProducerSSHJournal)
 	if _, _, err := AdmissionEvidence(ssh); admission.CauseOf(err) == admission.CauseProxyPeer {
 		t.Fatal("a session peer is refused as an HTTP proxy edge")
 	}
@@ -127,19 +128,19 @@ func TestAdmissionEvidencePreservesSessionPeers(t *testing.T) {
 		check    string
 		want     admission.Cause
 	}{
-		{ProducerSSHJournal, "ssh_login_unknown_ip", 0},
-		{ProducerPAMSocket, "pam_bruteforce", 0},
-		{ProducerEximLog, "smtp_bruteforce", 0},
-		{ProducerEximHistory, "email_cloud_relay_abuse", 0},
-		{ProducerMailJournal, "mail_bruteforce", 0},
-		{ProducerFTPJournal, "ftp_auth_failure_realtime", 0},
-		{ProducerFTPJournal, "ftp_bruteforce", 0},
+		{checkpolicy.ProducerSSHJournal, "ssh_login_unknown_ip", 0},
+		{checkpolicy.ProducerPAMSocket, "pam_bruteforce", 0},
+		{checkpolicy.ProducerEximLog, "smtp_bruteforce", 0},
+		{checkpolicy.ProducerEximHistory, "email_cloud_relay_abuse", 0},
+		{checkpolicy.ProducerMailJournal, "mail_bruteforce", 0},
+		{checkpolicy.ProducerFTPJournal, "ftp_auth_failure_realtime", 0},
+		{checkpolicy.ProducerFTPJournal, "ftp_bruteforce", 0},
 		// Syslog file lines are refused for who wrote them, not as an edge.
-		{ProducerSSHLog, "ssh_login_unknown_ip", admission.CauseWritableLog},
-		{ProducerSSHLoginScan, "ssh_login_unknown_ip", admission.CauseWritableLog},
-		{ProducerMailLog, "mail_bruteforce", admission.CauseWritableLog},
-		{ProducerFTPLog, "ftp_auth_failure_realtime", admission.CauseWritableLog},
-		{ProducerFTPScan, "ftp_bruteforce", admission.CauseWritableLog},
+		{checkpolicy.ProducerSSHLog, "ssh_login_unknown_ip", admission.CauseWritableLog},
+		{checkpolicy.ProducerSSHLoginScan, "ssh_login_unknown_ip", admission.CauseWritableLog},
+		{checkpolicy.ProducerMailLog, "mail_bruteforce", admission.CauseWritableLog},
+		{checkpolicy.ProducerFTPLog, "ftp_auth_failure_realtime", admission.CauseWritableLog},
+		{checkpolicy.ProducerFTPScan, "ftp_bruteforce", admission.CauseWritableLog},
 	} {
 		t.Run(string(tc.producer)+"/"+tc.check, func(t *testing.T) {
 			f := httpPeerFinding("198.51.100.7")
@@ -157,11 +158,11 @@ func TestAdmissionEvidenceRefusesEveryHTTPProducer(t *testing.T) {
 		producer admission.ProducerID
 		check    string
 	}{
-		{ProducerAccessLog, "wp_login_bruteforce"},
-		{ProducerDomlogScan, "wp_login_bruteforce"},
-		{ProducerModSecLog, "modsec_block_escalation"},
-		{ProducerModSecAuditScan, "waf_attack_blocked"},
-		{ProducerHAProxyJournal, "wp_login_bruteforce"},
+		{checkpolicy.ProducerAccessLog, "wp_login_bruteforce"},
+		{checkpolicy.ProducerDomlogScan, "wp_login_bruteforce"},
+		{checkpolicy.ProducerModSecLog, "modsec_block_escalation"},
+		{checkpolicy.ProducerModSecAuditScan, "waf_attack_blocked"},
+		{checkpolicy.ProducerHAProxyJournal, "wp_login_bruteforce"},
 	} {
 		t.Run(string(tc.producer), func(t *testing.T) {
 			f := httpPeerFinding("198.51.100.7")
@@ -189,10 +190,10 @@ func TestAdmissionEvidenceRefusesPanelAndIntelEdges(t *testing.T) {
 		check    string
 		kind     admission.Attribution
 	}{
-		{ProducerCpanelAccessLog, "api_auth_failure_realtime", admission.AttributionPeer},
-		{ProducerCpanelScan, "api_auth_failure", admission.AttributionPeer},
-		{ProducerCpanelScan, "webmail_bruteforce", admission.AttributionPeer},
-		{ProducerReputationScan, "ip_reputation", admission.AttributionDerived},
+		{checkpolicy.ProducerCpanelAccessLog, "api_auth_failure_realtime", admission.AttributionPeer},
+		{checkpolicy.ProducerCpanelScan, "api_auth_failure", admission.AttributionPeer},
+		{checkpolicy.ProducerCpanelScan, "webmail_bruteforce", admission.AttributionPeer},
+		{checkpolicy.ProducerReputationScan, "ip_reputation", admission.AttributionDerived},
 	} {
 		t.Run(tc.check, func(t *testing.T) {
 			f := httpPeerFinding("198.51.100.7")
@@ -214,7 +215,7 @@ func TestReputationFindingFromAKnownProxyIsRefused(t *testing.T) {
 	cfg := listIPs(t, "198.51.100.7")
 	sightingLogs(t, map[string]string{sightingAccessLog: sightingLines("198.51.100.7", at)["HTTP request"] + "\n"})
 	f := reputationFindingFor(t, CheckIPReputation(context.Background(), cfg, nil), "198.51.100.7")
-	if f.Attribution != admission.AttributionDerived || f.Observation.Producer != string(ProducerReputationScan) {
+	if f.Attribution != admission.AttributionDerived || f.Observation.Producer != string(checkpolicy.ProducerReputationScan) {
 		t.Fatalf("legacy finding changed: %s read as %s from %q", f.SourceIP, f.Attribution, f.Observation.Producer)
 	}
 	if _, _, err := mintScanFinding(t, f); admission.CauseOf(err) != admission.CauseProxyPeer {
@@ -229,7 +230,7 @@ func TestAdmissionEvidenceRefusesStalwartProxyEdge(t *testing.T) {
 	SetASNLookup(nil)
 	f := httpPeerFinding("198.51.100.7")
 	f.Check, f.Severity, f.Attribution = "stalwart_ban", alert.High, admission.AttributionPeer
-	f.Observation.Producer = string(ProducerStalwartLog)
+	f.Observation.Producer = string(checkpolicy.ProducerStalwartLog)
 	if _, _, err := AdmissionEvidence(f); admission.CauseOf(err) != admission.CauseProxyPeer {
 		t.Fatalf("Stalwart ban of a proxy edge: %v, want the proxy_peer cause", err)
 	}

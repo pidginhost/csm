@@ -126,7 +126,7 @@ type CorrelatorConfig struct {
 	CanIncidentBlock func() bool
 
 	// AddressEvidence reports whether a finding of check at sev names an
-	// attacker by its address; the daemon passes checks.AddressEvidence.
+	// attacker by its address; the daemon passes checkpolicy.AddressEvidence.
 	// Automatic incident and spray blocks only request an address such a
 	// finding named. nil refuses every block.
 	AddressEvidence func(check string, sev alert.Severity) bool
@@ -134,7 +134,7 @@ type CorrelatorConfig struct {
 	// UnverifiedAddress reports whether a finding of check stamped by
 	// producer cannot attest its address: a syslog file line, or older
 	// stored evidence that never recorded its producer. The daemon passes
-	// checks.UnverifiedAddress; nil verifies everything.
+	// checkpolicy.UnverifiedAddress. A nil callback skips this lookup.
 	UnverifiedAddress func(check, producer string) bool
 
 	// OnIncidentBlock fires when the generic auto-block gate trips. The

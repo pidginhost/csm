@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -144,7 +145,7 @@ func TestPath6_ObserveModeReportsWithoutResponse(t *testing.T) {
 	if f := obs[0]; f.Severity != alert.High || f.SourceIP != path6IP || f.Message != want {
 		t.Fatalf("observed finding = %+v", f)
 	}
-	if p := checks.ResponsePolicyFor(path6Observed); p != (checks.ResponsePolicy{}) {
+	if p := checkpolicy.ResponsePolicyFor(path6Observed); p != (checkpolicy.ResponsePolicy{}) {
 		t.Fatalf("observed check aims a response: %+v", p)
 	}
 	if got := path6Of(*findings, path6Script); len(got) != 1 {

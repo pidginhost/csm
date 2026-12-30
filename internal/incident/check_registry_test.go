@@ -11,14 +11,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 type incidentSelectors map[string]map[string]bool
 
 func registeredIncidentChecks() map[string]bool {
 	names := make(map[string]bool)
-	for _, name := range checks.AllCheckNames() {
+	for _, name := range checkpolicy.AllCheckNames() {
 		names[name] = true
 	}
 	return names

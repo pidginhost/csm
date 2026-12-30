@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -22,7 +22,7 @@ func TestLiteSpeedNativeTwinCountsOnce(t *testing.T) {
 	resetModSecState()
 	t.Cleanup(resetModSecState)
 	installModSecRegistryForTest(t, map[int]string{9900008: "deny"})
-	w, path, ch := observingWatcher(t, checks.ProducerModSecLog)
+	w, path, ch := observingWatcher(t, checkpolicy.ProducerModSecLog)
 	w.handler = parseModSecLogLineDeduped
 	const ip = "203.0.113.90"
 	withGlobalStore(t, func(db *store.DB) {
@@ -67,7 +67,7 @@ func TestLiteSpeedNativeLinesSurviveUnrelatedApacheRecords(t *testing.T) {
 	resetModSecState()
 	t.Cleanup(resetModSecState)
 	installModSecRegistryForTest(t, map[int]string{9900008: "deny"})
-	w, path, ch := observingWatcher(t, checks.ProducerModSecLog)
+	w, path, ch := observingWatcher(t, checkpolicy.ProducerModSecLog)
 	w.handler = parseModSecLogLineDeduped
 	const ip = "203.0.113.91"
 	// An unrelated Apache record can appear before or after a native record.
@@ -110,7 +110,7 @@ func TestLiteSpeedPairsConsumeOneMatchingNotice(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			resetModSecState()
 			t.Cleanup(resetModSecState)
-			w, path, _ := observingWatcher(t, checks.ProducerModSecLog)
+			w, path, _ := observingWatcher(t, checkpolicy.ProducerModSecLog)
 			w.handler = parseModSecLogLineDeduped
 			withGlobalStore(t, func(db *store.DB) {
 				appendLog(t, path, tc.records+"\n")
@@ -129,7 +129,7 @@ func TestLiteSpeedShutdownFinishesPendingPair(t *testing.T) {
 	resetModSecState()
 	t.Cleanup(resetModSecState)
 	installModSecRegistryForTest(t, map[int]string{9900008: "deny"})
-	w, path, ch := observingWatcher(t, checks.ProducerModSecLog)
+	w, path, ch := observingWatcher(t, checkpolicy.ProducerModSecLog)
 	w.handler = parseModSecLogLineDeduped
 	appendLog(t, path, nativeMatch(0, "203.0.113.90:51081-4")+"\n")
 	w.readNewLines()
@@ -146,7 +146,7 @@ func TestLiteSpeedNativeLinesStandAloneWithoutApacheFormat(t *testing.T) {
 	resetModSecState()
 	t.Cleanup(resetModSecState)
 	installModSecRegistryForTest(t, map[int]string{9900008: "deny"})
-	w, path, ch := observingWatcher(t, checks.ProducerModSecLog)
+	w, path, ch := observingWatcher(t, checkpolicy.ProducerModSecLog)
 	w.handler = parseModSecLogLineDeduped
 	const ip = "203.0.113.91"
 	native := nativeMatch(0, ip+":5000-1")
@@ -175,7 +175,7 @@ func TestLiteSpeedNativeLinesStandAloneWithoutApacheFormat(t *testing.T) {
 func TestLiteSpeedNoticesDoNotPairAcrossRotation(t *testing.T) {
 	resetModSecState()
 	t.Cleanup(resetModSecState)
-	w, path, _ := observingWatcher(t, checks.ProducerModSecLog)
+	w, path, _ := observingWatcher(t, checkpolicy.ProducerModSecLog)
 	w.handler = parseModSecLogLineDeduped
 	const ip = "192.0.2.10"
 	withGlobalStore(t, func(db *store.DB) {
@@ -198,7 +198,7 @@ func TestLiteSpeedNoticesDoNotPairAcrossRotation(t *testing.T) {
 func TestLiteSpeedFilteredCopyKeepsUnattributedNotice(t *testing.T) {
 	resetModSecState()
 	t.Cleanup(resetModSecState)
-	w, path, ch := observingWatcher(t, checks.ProducerModSecLog)
+	w, path, ch := observingWatcher(t, checkpolicy.ProducerModSecLog)
 	w.handler = parseModSecLogLineDeduped
 	w.cfg.InfraIPs = []string{"192.0.2.1/32"}
 	native := nativeMatch(0, "203.0.113.1:5000:HTTP2-1>192.0.2.1")

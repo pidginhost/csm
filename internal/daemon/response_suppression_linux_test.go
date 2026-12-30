@@ -19,6 +19,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/attackdb"
 	"github.com/pidginhost/csm/internal/challenge"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
@@ -219,7 +220,7 @@ func TestSuppressionKeepsLoginStandingDecisions(t *testing.T) {
 			f := sprayFinding(protoSMTP, "192.0.2.61", &sprayVerdict{
 				Mailbox: mailbox, Rule: sprayRuleCompromise, Block: true,
 			}, sprayEnforce, time.Now())
-			f.Observation = alert.Observation{Producer: string(checks.ProducerMailJournal)}
+			f.Observation = alert.Observation{Producer: string(checkpolicy.ProducerMailJournal)}
 			want := 0
 			switch mode {
 			case "muted":

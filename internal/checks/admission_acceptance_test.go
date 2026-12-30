@@ -8,6 +8,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -19,7 +20,7 @@ type acceptanceProducers map[string]*admission.Producer
 
 func acceptanceProducer(t *testing.T) acceptanceProducers {
 	t.Helper()
-	reg, err := admission.NewRegistry(AdmissionPolicy)
+	reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,7 @@ func acceptanceProducer(t *testing.T) acceptanceProducers {
 
 // rowKind is the first attribution kind check's registry row accepts.
 func rowKind(check string) admission.Attribution {
-	row := ResponsePolicyFor(check).Attribution
+	row := checkpolicy.ResponsePolicyFor(check).Attribution
 	for k := admission.AttributionPeer; k.Valid(); k++ {
 		if row.Has(k) {
 			return k
@@ -150,16 +151,16 @@ func TestAdmissionAcceptanceC2ConnectionProducer(t *testing.T) {
 	}
 	// The scanner's own stamp, not a fixture observation, is minted.
 	producer, in, err := AdmissionEvidence(c2[0])
-	if err != nil || producer != ProducerConnectionScan || in.Attribution != admission.AttributionSocketDestination || in.Observation.Cursor != "12345" {
+	if err != nil || producer != checkpolicy.ProducerConnectionScan || in.Attribution != admission.AttributionSocketDestination || in.Observation.Cursor != "12345" {
 		t.Fatalf("AdmissionEvidence = %q, %+v, %v; want the connection scan's socket", producer, in, err)
 	}
-	reg, err := admission.NewRegistry(AdmissionPolicy)
+	reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var row ProducerEntry
-	for _, entry := range producerTable {
-		if entry.Spec.ID == ProducerConnectionScan {
+	var row checkpolicy.ProducerEntry
+	for _, entry := range checkpolicy.ProducerTable() {
+		if entry.Spec.ID == checkpolicy.ProducerConnectionScan {
 			row = entry
 		}
 	}

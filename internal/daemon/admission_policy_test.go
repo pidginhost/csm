@@ -13,6 +13,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/admissionowner"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
@@ -389,9 +390,9 @@ func TestExecutionPolicyDisablesQueuedCentralBlock(t *testing.T) {
 	f := alert.Finding{
 		Severity: alert.Critical, Check: "ftp_bruteforce", SourceIP: "203.0.113.71", Timestamp: now,
 		Attribution: admission.AttributionPeer,
-		Observation: alert.Observation{Producer: string(checks.ProducerFTPJournal), Stream: "f:1:2", Cursor: "0:0123456789abcdef", ObservedAt: now},
+		Observation: alert.Observation{Producer: string(checkpolicy.ProducerFTPJournal), Stream: "f:1:2", Cursor: "0:0123456789abcdef", ObservedAt: now},
 	}
-	root, err := d.admission.Mint(f)
+	root, err := checks.AdmitFindings(d.admission).Mint(f)
 	if err != nil {
 		t.Fatalf("mint: %v", err)
 	}

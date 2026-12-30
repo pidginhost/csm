@@ -8,14 +8,14 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/store"
 )
 
 // A web server writes to a renamed log until it reopens its files.
 func TestLogWatcherReadsRenamedLogUntilWriterReopens(t *testing.T) {
-	w, path, ch := observingWatcher(t, checks.ProducerAccessLog)
+	w, path, ch := observingWatcher(t, checkpolicy.ProducerAccessLog)
 	positions := openLogPositions(t.TempDir())
 	defer positions.close()
 	w.pos = positions.source(path)
@@ -177,7 +177,7 @@ func TestLiteSpeedNoticesPairInsideTheRenamedLog(t *testing.T) {
 			t.Cleanup(resetModSecState)
 			h := newLogHost(t)
 			h.write("log")
-			w, err := newObservedLogWatcher(logWatchSpec{path: h.path("log"), handler: parseModSecLogLineDeduped, producer: checks.ProducerModSecLog},
+			w, err := newObservedLogWatcher(logWatchSpec{path: h.path("log"), handler: parseModSecLogLineDeduped, producer: checkpolicy.ProducerModSecLog},
 				&config.Config{}, make(chan alert.Finding, 16))
 			h.must(err)
 			defer w.Stop()

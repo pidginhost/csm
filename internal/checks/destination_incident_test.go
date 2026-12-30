@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/incident"
 )
 
@@ -20,7 +21,7 @@ func TestC2IncidentIsNoAttackerEvidence(t *testing.T) {
 		c := incident.NewCorrelator(incident.CorrelatorConfig{
 			OpenThreshold:   1,
 			AutoBlock:       incident.IncidentAutoBlockConfig{Enabled: true, BlockAtSeverity: "critical"},
-			AddressEvidence: AddressEvidence,
+			AddressEvidence: checkpolicy.AddressEvidence,
 			OnIncidentBlock: func(ip, _ string, _ time.Duration, _ string, _ incident.PreparedRoot) incident.BlockAnswer {
 				blocked = append(blocked, ip)
 				return incident.BlockLive

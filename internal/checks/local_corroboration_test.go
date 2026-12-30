@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 // Central intel and incidents act on an address a local attack named. An
@@ -13,7 +14,7 @@ import (
 // root those entries answer.
 func TestCentralAndIncidentsWrapOnlyLocalAttacks(t *testing.T) {
 	seen := map[admission.Entry]int{}
-	for _, spec := range DerivedEntries() {
+	for _, spec := range checkpolicy.DerivedEntries() {
 		switch spec.Entry {
 		case admission.EntryCentral, admission.EntryIncident, admission.EntryIncidentSpray:
 		default:
@@ -31,7 +32,7 @@ func TestCentralAndIncidentsWrapOnlyLocalAttacks(t *testing.T) {
 			}
 		}
 		for _, check := range spec.Checks {
-			if _, pol, ok := AdmissionPolicy(check); !ok || !pol.Family.LocalAttack() {
+			if _, pol, ok := checkpolicy.AdmissionPolicy(check); !ok || !pol.Family.LocalAttack() {
 				t.Errorf("%s wraps %s, which is not local attack evidence", spec.Entry, check)
 			}
 		}

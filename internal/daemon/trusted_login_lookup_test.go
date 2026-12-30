@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/store"
 )
@@ -105,9 +105,9 @@ func TestFileFTPLoginIsNotACustomer(t *testing.T) {
 			Observation: alert.Observation{Producer: producer, Stream: "s", Cursor: "1"}}
 	}
 	d.noteFTPCustomers([]alert.Finding{
-		login("203.0.113.64", string(checks.ProducerFTPLog)),
-		login("203.0.113.65", string(checks.ProducerFTPScan)),
-		login("203.0.113.66", string(checks.ProducerFTPJournal)),
+		login("203.0.113.64", string(checkpolicy.ProducerFTPLog)),
+		login("203.0.113.65", string(checkpolicy.ProducerFTPScan)),
+		login("203.0.113.66", string(checkpolicy.ProducerFTPJournal)),
 	})
 	for ip, want := range map[string]bool{"203.0.113.64": false, "203.0.113.65": false, "203.0.113.66": true} {
 		if _, got := d.knownCustomers.Lookup(ip); got != want {

@@ -29,6 +29,7 @@ import (
 	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/broadcast"
 	"github.com/pidginhost/csm/internal/challenge"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/crashsample"
@@ -2319,7 +2320,7 @@ func (d *Daemon) deliveryCandidates(observed, newFindings []alert.Finding, suppr
 		for _, f := range batch {
 			// Scan summaries precede source policy; history summaries may
 			// cover only a subset. Rebuild both from eligible observations.
-			if !checks.IsDerivedCorrelationCheck(f.Check) {
+			if !checkpolicy.IsDerivedCorrelationCheck(f.Check) {
 				candidates = append(candidates, f)
 			}
 		}
@@ -2906,7 +2907,7 @@ func (d *Daemon) startLogWatchers() {
 
 	// ModSecurity error log - auto-discover path based on detected web server.
 	if modsecPath := discoverModSecLogPath(d.cfg); modsecPath != "" {
-		logFiles = append(logFiles, logWatchSpec{name: "modsec", path: modsecPath, handler: parseModSecLogLineDeduped, producer: checks.ProducerModSecLog})
+		logFiles = append(logFiles, logWatchSpec{name: "modsec", path: modsecPath, handler: parseModSecLogLineDeduped, producer: checkpolicy.ProducerModSecLog})
 	} else if hostInfo.WebServer != platform.WSNone {
 		// Only bother with the retry loop if a web server is actually
 		// present. Headless hosts don't need this.
@@ -2926,7 +2927,7 @@ func (d *Daemon) startLogWatchers() {
 					if path == "" {
 						continue
 					}
-					w, err := newObservedLogWatcher(logWatchSpec{path: path, handler: parseModSecLogLineDeduped, producer: checks.ProducerModSecLog}, d.cfg, d.alertCh)
+					w, err := newObservedLogWatcher(logWatchSpec{path: path, handler: parseModSecLogLineDeduped, producer: checkpolicy.ProducerModSecLog}, d.cfg, d.alertCh)
 					if err != nil {
 						continue
 					}
@@ -2952,12 +2953,12 @@ func (d *Daemon) startLogWatchers() {
 	// Real-time access log watcher for wp-login/xmlrpc brute force detection.
 	// Auto-discover path from platform info (Apache/Nginx/cPanel aware).
 	if accessLogPath := discoverAccessLogPath(); accessLogPath != "" {
-		logFiles = append(logFiles, logWatchSpec{path: accessLogPath, handler: parseAccessLogBruteForce, handlerForPath: accessLogHandlerForPath, producer: checks.ProducerAccessLog})
+		logFiles = append(logFiles, logWatchSpec{path: accessLogPath, handler: parseAccessLogBruteForce, handlerForPath: accessLogHandlerForPath, producer: checkpolicy.ProducerAccessLog})
 	} else if hostInfo.WebServer != platform.WSNone && len(hostInfo.AccessLogPaths) > 0 {
 		csmlog.Warn("access log not found, will retry every 60s", "candidates", fmt.Sprintf("%v", hostInfo.AccessLogPaths))
 		d.wg.Add(1)
 		obs.Go("logwatch-access-retry", func() {
-			d.retryLogWatcherCandidates(hostInfo.AccessLogPaths, logWatchSpec{handler: parseAccessLogBruteForce, handlerForPath: accessLogHandlerForPath, producer: checks.ProducerAccessLog})
+			d.retryLogWatcherCandidates(hostInfo.AccessLogPaths, logWatchSpec{handler: parseAccessLogBruteForce, handlerForPath: accessLogHandlerForPath, producer: checkpolicy.ProducerAccessLog})
 		})
 	}
 
@@ -3469,11 +3470,11 @@ func (d *Daemon) handleSMTPAuthPairing(t *smtpAuthTracker, line string, obs aler
 // file, which any local user can write: a journal entry a mail service
 // wrote (dispatch dropped every other one) or a service's own log.
 func trustedMailLogin(obs alert.Observation) bool {
-	return !checks.ProducerWritableLog(admission.ProducerID(obs.Producer))
+	return !checkpolicy.ProducerWritableLog(admission.ProducerID(obs.Producer))
 }
 
 func (d *Daemon) dispatchMailLogLine(line maillog.Line, handler ObservedLineHandler) bool {
-	producer := checks.ProducerMailLog
+	producer := checkpolicy.ProducerMailLog
 	if line.Source == "journal" {
 		// journald recorded the sender's unit and uid itself. A line a mail
 		// service did not write, such as a user's command a service ran,
@@ -3481,7 +3482,7 @@ func (d *Daemon) dispatchMailLogLine(line maillog.Line, handler ObservedLineHand
 		if !maillog.TrustedLine(line, d.mailSenderRules()) {
 			return true
 		}
-		producer = checks.ProducerMailJournal
+		producer = checkpolicy.ProducerMailJournal
 	}
 	return d.dispatchLogLine(producer, line, handler)
 }
@@ -3507,7 +3508,7 @@ func (d *Daemon) mailSenderRules() []maillog.SenderRule {
 // dispatchLogLine runs handler on one positioned line and enqueues its
 // findings, each stamped with producer and the line's position.
 func (d *Daemon) dispatchLogLine(producer admission.ProducerID, line maillog.Line, handler ObservedLineHandler) bool {
-	obs := checks.UnpositionedObservation(producer)
+	obs := checkpolicy.UnpositionedObservation(producer)
 	if line.Position.Stream != "" {
 		obs = alert.Observation{Producer: string(producer), Stream: line.Position.Stream, Cursor: line.Position.Cursor, ObservedAt: line.Position.ObservedAt}
 	}
@@ -3518,7 +3519,7 @@ func (d *Daemon) dispatchLogLine(producer admission.ProducerID, line maillog.Lin
 		if logReplaying() {
 			f.Timestamp = at
 		}
-		if producer == checks.ProducerMailLog {
+		if producer == checkpolicy.ProducerMailLog {
 			// File mail alerts must not consume a trusted finding's identity in
 			// batch deduplication or the persisted notification history.
 			f.DedupKey = "writable-log:" + f.Key()
@@ -3550,7 +3551,7 @@ func (d *Daemon) fixedLogSpecs(hostInfo platform.Info, exim ObservedLineHandler,
 	if !d.syslogFromJournal {
 		// The scheduled scan follows this log from a position of its own and
 		// reports the same logins.
-		auth := logWatchSpec{path: "/var/log/secure", handler: parseSecureLogLine, producer: checks.ProducerSSHLog, liveOnly: true}
+		auth := logWatchSpec{path: "/var/log/secure", handler: parseSecureLogLine, producer: checkpolicy.ProducerSSHLog, liveOnly: true}
 		if hostInfo.IsDebianFamily() {
 			auth.path = "/var/log/auth.log"
 		}
@@ -3563,17 +3564,17 @@ func (d *Daemon) fixedLogSpecs(hostInfo platform.Info, exim ObservedLineHandler,
 		specs = append(specs,
 			logWatchSpec{path: cpanelSessionLogPath, handler: d.cpanelSessionLogHandler},
 			logWatchSpec{path: "/usr/local/cpanel/logs/access_log", handler: d.cpanelAccessLogHandler,
-				observed: d.cpanelAccessLogObservedHandler, producer: checks.ProducerCpanelAccessLog},
+				observed: d.cpanelAccessLogObservedHandler, producer: checkpolicy.ProducerCpanelAccessLog},
 		)
 		// Where syslog goes through journald, pure-ftpd's own entries are
 		// read from the journal instead.
 		if !d.syslogFromJournal {
-			specs = append(specs, logWatchSpec{path: "/var/log/messages", handler: parseFTPLogLine, producer: checks.ProducerFTPLog})
+			specs = append(specs, logWatchSpec{path: "/var/log/messages", handler: parseFTPLogLine, producer: checkpolicy.ProducerFTPLog})
 		}
 	}
 	if watchExim {
 		// Observed: the SMTP tracker records which line named each address.
-		specs = append(specs, logWatchSpec{path: eximMainlogPath, producer: checks.ProducerEximLog, observed: exim,
+		specs = append(specs, logWatchSpec{path: eximMainlogPath, producer: checkpolicy.ProducerEximLog, observed: exim,
 			handler: func(line string, cfg *config.Config) []alert.Finding { return exim(line, alert.Observation{}, cfg) }})
 	}
 	// Apache and cPanel LiteSpeed write the peer log through the CSM snippet;

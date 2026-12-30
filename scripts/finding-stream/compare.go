@@ -19,6 +19,7 @@ import (
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 )
 
@@ -219,7 +220,7 @@ func listedRule(o anonAction, check, reason string, judged []string) (string, bo
 		return "", false
 	}
 	scanPass := false
-	for _, producer := range checks.ProducerTable() {
+	for _, producer := range checkpolicy.ProducerTable() {
 		if slices.Contains(producer.Spec.Checks, check) {
 			scanPass = scanPass || producer.Spec.Observation == admission.ObservationScanPass
 		}
@@ -228,7 +229,7 @@ func listedRule(o anonAction, check, reason string, judged []string) (string, bo
 		if entry == "scan" {
 			return check, true
 		}
-		for _, derived := range checks.DerivedEntries() {
+		for _, derived := range checkpolicy.DerivedEntries() {
 			if derived.Entry.String() == entry && slices.Contains(derived.Checks, check) &&
 				(entry == "challenge_timeout" || entry == "central" || entry == "incident" || entry == "incident_spray" || entry == "asn_crawl" || entry == "mail_subnet") {
 				return check, true

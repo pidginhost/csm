@@ -11,6 +11,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -113,7 +114,7 @@ func TestAPIAuthFailureScanNamesItsNewestFailure(t *testing.T) {
 	if f.Attribution != admission.AttributionPeer {
 		t.Fatalf("attribution %s, want peer", f.Attribution)
 	}
-	wantScanObservation(t, f, ProducerCpanelScan, lineRef(t, path, access, apiFailThreshold-1), cpanelTime(apiFailThreshold-1))
+	wantScanObservation(t, f, checkpolicy.ProducerCpanelScan, lineRef(t, path, access, apiFailThreshold-1), cpanelTime(apiFailThreshold-1))
 	again := oneScanFinding(t, CheckAPIAuthFailures(context.Background(), &config.Config{}, nil), "api_auth_failure")
 	if again.Observation != f.Observation {
 		t.Fatalf("a re-read named %+v, then %+v", f.Observation, again.Observation)
@@ -132,7 +133,7 @@ func TestWebmailScanNamesItsNewestAttempt(t *testing.T) {
 	if f.Attribution != admission.AttributionPeer {
 		t.Fatalf("attribution %s, want peer", f.Attribution)
 	}
-	wantScanObservation(t, f, ProducerCpanelScan, lineRef(t, path, access, webmailThreshold), cpanelTime(webmailThreshold))
+	wantScanObservation(t, f, checkpolicy.ProducerCpanelScan, lineRef(t, path, access, webmailThreshold), cpanelTime(webmailThreshold))
 }
 
 // A threshold met only by records without a log time is still reported, but
@@ -219,17 +220,17 @@ func TestCpanelScanCannotRefreshOldEvidenceWithUserTime(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	old := now.Add(-admission.RootFreshness - time.Hour)
 	forgedUser := "198.51.100.7 x [" + cpanelUTCStamp(now) + ` -0000] "GET /execute/Themes/list HTTP/1.1" 401 0 "-" "-" "-" "-" 2083 y`
-	reg, err := admission.NewRegistry(AdmissionPolicy)
+	reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var producer *admission.Producer
-	for _, p := range ProducerTable() {
+	for _, p := range checkpolicy.ProducerTable() {
 		registered, regErr := reg.Register(p.Spec)
 		if regErr != nil {
 			t.Fatal(regErr)
 		}
-		if p.Spec.ID == ProducerCpanelScan {
+		if p.Spec.ID == checkpolicy.ProducerCpanelScan {
 			producer = registered
 		}
 	}
@@ -258,7 +259,7 @@ func TestCpanelScanCannotRefreshOldEvidenceWithUserTime(t *testing.T) {
 			mint := func(f alert.Finding) (admission.Evidence, admission.Target) {
 				t.Helper()
 				id, in, err := AdmissionEvidence(f)
-				if err != nil || id != ProducerCpanelScan {
+				if err != nil || id != checkpolicy.ProducerCpanelScan {
 					t.Fatalf("evidence from %+v: producer %s, error %v", f, id, err)
 				}
 				e, err := producer.Mint(in)
@@ -345,7 +346,7 @@ func TestCpanelScansCountOnlyFailuresCloseTogether(t *testing.T) {
 					t.Errorf("message = %q, want %d attempts", f.Message, tc.want)
 				}
 				at, _ := CPanelAccessLogTime(tc.lines[tc.newest])
-				wantScanObservation(t, f, ProducerCpanelScan, lineRef(t, path, tc.lines, tc.newest), at)
+				wantScanObservation(t, f, checkpolicy.ProducerCpanelScan, lineRef(t, path, tc.lines, tc.newest), at)
 			})
 		}
 	}

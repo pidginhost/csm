@@ -15,7 +15,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/processctx"
 )
 
@@ -660,7 +660,7 @@ func (a *Anonymizer) Verify(events []alert.AuditEvent) []string {
 		found := a.leaksIn(eventText(e))
 		found = append(found, a.rawIDLeaks(e.Check+"\n"+e.Severity+"\n"+e.Producer)...)
 		if e.Producer != "" {
-			if _, ok := checks.ProducerParser(admission.ProducerID(e.Producer)); !ok {
+			if _, ok := checkpolicy.ProducerParser(admission.ProducerID(e.Producer)); !ok {
 				found = append(found, "unrecognized producer")
 			}
 		}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/threatintel"
 )
@@ -622,7 +623,7 @@ func TestASNCrawlFindingCarriesConstituents(t *testing.T) {
 			t.Fatalf("constituent %+v, want line %d read as %s", c, w.line, w.kind)
 		}
 		root := alert.Finding{Check: crawl.Check, Severity: crawl.Severity, SourceIP: c.Address, Observation: c.Observation, Attribution: c.Attribution}
-		wantScanObservation(t, root, ProducerDomlogScan, lineRef(t, path, lines, w.line), domlogTestTime(w.line))
+		wantScanObservation(t, root, checkpolicy.ProducerDomlogScan, lineRef(t, path, lines, w.line), domlogTestTime(w.line))
 		if w.kind == admission.AttributionHTTPPeer {
 			wantPeerMints(t, root)
 		} else {
@@ -697,7 +698,7 @@ func TestASNCrawlConstituentsBoundPerCIDR(t *testing.T) {
 		if c.SourceIP == "198.51.100.100" {
 			wantKind = admission.AttributionTrustedHTTPChain
 		}
-		if c.Attribution != wantKind || c.Observation.Cursor != "c-"+c.SourceIP || c.Observation.Producer != string(ProducerDomlogScan) {
+		if c.Attribution != wantKind || c.Observation.Cursor != "c-"+c.SourceIP || c.Observation.Producer != string(checkpolicy.ProducerDomlogScan) {
 			t.Fatalf("constituent %+v, want its own line read as %s", c, wantKind)
 		}
 	}

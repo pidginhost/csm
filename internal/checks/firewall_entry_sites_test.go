@@ -151,7 +151,7 @@ func TestFirewallCallSitesNameTheirEntry(t *testing.T) {
 	for e := admission.EntryScan; e.Valid(); e++ {
 		entries[e.String()] = true
 	}
-	root := findRepoRoot(t)
+	root := repoRootFromSource(t)
 	calls := firewallCallers(t, root)
 	sites := firewallMutationSites(calls, firewallSites, nonFirewallReferences)
 	for site, refs := range nonFirewallReferences {

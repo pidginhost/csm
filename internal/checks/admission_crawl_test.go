@@ -9,6 +9,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -70,7 +71,7 @@ func TestCrawlPeerLogVetoBeyondMintLimit(t *testing.T) {
 				}
 			}
 			for ip, r := range asn.ips {
-				f.SprayConstituents = append(f.SprayConstituents, alert.SprayConstituent{Address: ip, LastSeen: r.at, Observation: r.observation(ProducerDomlogScan), Attribution: r.kind})
+				f.SprayConstituents = append(f.SprayConstituents, alert.SprayConstituent{Address: ip, LastSeen: r.at, Observation: r.observation(checkpolicy.ProducerDomlogScan), Attribution: r.kind})
 			}
 			withHTTPRewrite(t, activeRewrite)
 			drains := 0

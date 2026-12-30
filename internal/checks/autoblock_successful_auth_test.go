@@ -10,6 +10,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/attackdb"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -83,7 +84,7 @@ func TestSeveralLoginAddressesNeverBlockOne(t *testing.T) {
 		if got := CorrelateBatchFindings(findings).CriticalAccounts; got != 1 {
 			t.Errorf("got %d accounts in cross-account correlation, want 1", got)
 		}
-		if AddressEvidence(login.Check, login.Severity) {
+		if checkpolicy.AddressEvidence(login.Check, login.Severity) {
 			t.Error("successful logins supplied attack evidence to incidents or central intelligence")
 		}
 		// Even a retained finding with an address must be harmless.

@@ -5,11 +5,12 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 )
 
 func TestOwnerImplementsTheResponseFunnel(t *testing.T) {
-	if _, ok := any((*Owner)(nil)).(checks.ResponseAdmission); !ok {
+	if _, ok := any((*Owner)(nil)).(checks.EvidenceAdmission); !ok {
 		t.Fatal("the admission owner cannot receive the response funnel's handoffs")
 	}
 }
@@ -25,7 +26,7 @@ func TestRegistryCoversTheProducerTable(t *testing.T) {
 	if !reg.Sealed() {
 		t.Fatal("the registry is not sealed")
 	}
-	table := checks.ProducerTable()
+	table := checkpolicy.ProducerTable()
 	if len(table) == 0 {
 		t.Fatal("the producer table is empty")
 	}
@@ -43,7 +44,7 @@ func TestRegistryCoversTheProducerTable(t *testing.T) {
 	if len(producers) != len(table) {
 		t.Errorf("%d handles for %d producers", len(producers), len(table))
 	}
-	for _, spec := range checks.DerivedEntries() {
+	for _, spec := range checkpolicy.DerivedEntries() {
 		if got, ok := reg.Spec(spec.ID); !ok || got.Entry != spec.Entry {
 			t.Errorf("derived entry %s registered as %+v (%v)", spec.ID, got, ok)
 		}

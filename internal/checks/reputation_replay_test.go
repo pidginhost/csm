@@ -14,6 +14,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/store"
 	"github.com/pidginhost/csm/internal/threatintel"
@@ -163,7 +164,7 @@ func TestReputationConcurrentPinsAgree(t *testing.T) {
 			dir := t.TempDir()
 			first := alert.Finding{
 				Check: "ip_reputation", SourceIP: "203.0.113.1", Severity: alert.High,
-				Observation: alert.Observation{Producer: string(ProducerReputationScan), Stream: "log", Cursor: "record", ObservedAt: at},
+				Observation: alert.Observation{Producer: string(checkpolicy.ProducerReputationScan), Stream: "log", Cursor: "record", ObservedAt: at},
 				Attribution: admission.AttributionDerived,
 			}
 			results := make(chan alert.Finding, 2)

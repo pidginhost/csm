@@ -8,6 +8,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/maillog"
@@ -68,11 +69,11 @@ func TestHAProxyJournalReportsLoginBruteForce(t *testing.T) {
 		}
 		got := haproxyFindings(t, cfg, line, 2)
 		if len(got) != 1 || got[0].Check != check || got[0].SourceIP != "203.0.113.5" ||
-			got[0].Observation.Producer != string(checks.ProducerHAProxyJournal) {
+			got[0].Observation.Producer != string(checkpolicy.ProducerHAProxyJournal) {
 			t.Fatalf("%s: findings %+v, want one %s", path, got, check)
 		}
 		producer, in, err := checks.AdmissionEvidence(got[0])
-		if err != nil || producer != checks.ProducerHAProxyJournal || in.Attribution != admission.AttributionHTTPPeer {
+		if err != nil || producer != checkpolicy.ProducerHAProxyJournal || in.Attribution != admission.AttributionHTTPPeer {
 			t.Fatalf("%s: evidence %s %+v, %v", path, producer, in, err)
 		}
 	}
@@ -125,7 +126,7 @@ func TestHAProxyRewrittenAddressOnlyAlerts(t *testing.T) {
 	line := haproxyEntry("haproxy.service", "0", "syslog", "203.0.113.8", "POST /wp-login.php")
 	setHAProxyRewrite(t, "accept-proxy in /etc/haproxy/haproxy.cfg:12")
 	rewritten := haproxyFindings(t, &config.Config{}, line, accessLogWPLoginThreshold)
-	if len(rewritten) != 1 || rewritten[0].Observation.Producer != string(checks.ProducerHAProxyRewritten) ||
+	if len(rewritten) != 1 || rewritten[0].Observation.Producer != string(checkpolicy.ProducerHAProxyRewritten) ||
 		!strings.Contains(rewritten[0].Details, "accept-proxy in /etc/haproxy/haproxy.cfg:12") {
 		t.Fatalf("rewritten: %+v", rewritten)
 	}

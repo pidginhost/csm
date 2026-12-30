@@ -9,6 +9,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/firewall"
 )
 
@@ -110,12 +111,12 @@ func TestFormRelayObservedReplayAimsNoResponse(t *testing.T) {
 	if len(step.live) != 0 || len(step.model.BlockedIPs) != 0 || step.model.ChallengeSkipped != 1 || !slices.Equal(step.challenged, []string{"203.0.113.11"}) {
 		t.Fatalf("replay response = %+v, want only the enforce client challenged", step)
 	}
-	for _, producer := range ProducerTable() {
+	for _, producer := range checkpolicy.ProducerTable() {
 		if slices.Contains(producer.Spec.Checks, "email_php_form_relay_observed") {
 			t.Fatalf("observed check can mint evidence through %s", producer.Spec.ID)
 		}
 	}
-	for _, entry := range DerivedEntries() {
+	for _, entry := range checkpolicy.DerivedEntries() {
 		if slices.Contains(entry.Checks, "email_php_form_relay_observed") {
 			t.Fatalf("observed check can reach derived response %s", entry.ID)
 		}

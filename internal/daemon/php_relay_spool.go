@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/emailspool"
 )
@@ -358,7 +359,7 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 		if f.Check == "email_php_form_relay" {
 			// Exim's message ID keeps retries tied to the same observation.
 			f.Observation = alert.Observation{
-				Producer:   string(checks.ProducerPHPRelaySpool),
+				Producer:   string(checkpolicy.ProducerPHPRelaySpool),
 				Stream:     "exim_spool",
 				Cursor:     msgID,
 				ObservedAt: now,

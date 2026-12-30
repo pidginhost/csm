@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/platform"
 )
@@ -56,7 +57,7 @@ func expandWithCorrelation(findings []alert.Finding, now time.Time) []alert.Find
 	platform.Detect()
 	seen := make(map[string]struct{})
 	for i := range findings {
-		if !checks.IsDerivedCorrelationCheck(findings[i].Check) {
+		if !checkpolicy.IsDerivedCorrelationCheck(findings[i].Check) {
 			continue
 		}
 		if findings[i].Timestamp.IsZero() {

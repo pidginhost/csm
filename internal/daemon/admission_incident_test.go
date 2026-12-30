@@ -12,6 +12,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/admissionowner"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -174,7 +175,7 @@ func TestIncidentLadderFollowsTheAdmissionOutcome(t *testing.T) {
 			at := time.Now().UTC()
 			id, _, err := c.OnFinding(alert.Finding{
 				Check: "modsec_csm_block_escalation", Severity: alert.Critical, SourceIP: "203.0.113.82", Timestamp: at,
-				Observation: alert.Observation{Producer: string(checks.ProducerModSecLog), Stream: "modsec", Cursor: "offset=1", ObservedAt: at},
+				Observation: alert.Observation{Producer: string(checkpolicy.ProducerModSecLog), Stream: "modsec", Cursor: "offset=1", ObservedAt: at},
 				Attribution: admission.AttributionHTTPPeer,
 			})
 			if err != nil {
@@ -235,7 +236,7 @@ func TestRefusedWeekBlockIsRetriedAtTheSameStep(t *testing.T) {
 		at := time.Now().UTC()
 		id, _, err := c.OnFinding(alert.Finding{
 			Check: "modsec_csm_block_escalation", Severity: alert.Critical, SourceIP: ip, Timestamp: at,
-			Observation: alert.Observation{Producer: string(checks.ProducerModSecLog), Stream: "modsec", Cursor: cursor, ObservedAt: at},
+			Observation: alert.Observation{Producer: string(checkpolicy.ProducerModSecLog), Stream: "modsec", Cursor: cursor, ObservedAt: at},
 			Attribution: admission.AttributionHTTPPeer,
 		})
 		if err != nil {
@@ -306,7 +307,7 @@ func TestWeekStepRunsUnderADayLease(t *testing.T) {
 	at := time.Now().UTC()
 	id, _, err := c.OnFinding(alert.Finding{
 		Check: "modsec_csm_block_escalation", Severity: alert.Critical, SourceIP: ip, Timestamp: at,
-		Observation: alert.Observation{Producer: string(checks.ProducerModSecLog), Stream: "modsec", Cursor: "offset=1", ObservedAt: at},
+		Observation: alert.Observation{Producer: string(checkpolicy.ProducerModSecLog), Stream: "modsec", Cursor: "offset=1", ObservedAt: at},
 		Attribution: admission.AttributionHTTPPeer,
 	})
 	if err != nil || id != "inc_day_lease" {
@@ -355,7 +356,7 @@ func TestCustomerIncidentExpirySurvivesDelivery(t *testing.T) {
 	}})
 	id, _, err := c.OnFinding(alert.Finding{
 		Check: "modsec_csm_block_escalation", Severity: alert.Critical, SourceIP: ip, Timestamp: at,
-		Observation: alert.Observation{Producer: string(checks.ProducerModSecLog), Stream: "modsec", Cursor: "offset=1", ObservedAt: at},
+		Observation: alert.Observation{Producer: string(checkpolicy.ProducerModSecLog), Stream: "modsec", Cursor: "offset=1", ObservedAt: at},
 		Attribution: admission.AttributionHTTPPeer,
 	})
 	if err != nil || id != "inc_customer" {
@@ -471,7 +472,7 @@ func TestCustomerLoginInsideIncidentHandoff(t *testing.T) {
 			}})
 			id, _, err := c.OnFinding(alert.Finding{
 				Check: "modsec_csm_block_escalation", Severity: alert.Critical, SourceIP: ip, Timestamp: at,
-				Observation: alert.Observation{Producer: string(checks.ProducerModSecLog), Stream: "modsec", Cursor: "offset=1", ObservedAt: at},
+				Observation: alert.Observation{Producer: string(checkpolicy.ProducerModSecLog), Stream: "modsec", Cursor: "offset=1", ObservedAt: at},
 				Attribution: admission.AttributionHTTPPeer,
 			})
 			if err != nil || id != "inc_login" || first {

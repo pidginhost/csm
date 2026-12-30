@@ -3,6 +3,7 @@ package daemon
 import (
 	"testing"
 
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/maillog"
@@ -20,8 +21,8 @@ func TestSSHSourceFollowsJournal(t *testing.T) {
 		for _, s := range d.fixedLogSpecs(platform.Info{OS: platform.OSAlma}, nil, false) {
 			if s.path == "/var/log/secure" {
 				auth = true
-				if s.producer != checks.ProducerSSHLog {
-					t.Errorf("auth log producer %s, want %s", s.producer, checks.ProducerSSHLog)
+				if s.producer != checkpolicy.ProducerSSHLog {
+					t.Errorf("auth log producer %s, want %s", s.producer, checkpolicy.ProducerSSHLog)
 				}
 			}
 		}
@@ -29,7 +30,7 @@ func TestSSHSourceFollowsJournal(t *testing.T) {
 			t.Errorf("journal=%v: auth log watched %v", journal, auth)
 		}
 	}
-	if sshJournal.producer != checks.ProducerSSHJournal || len(sshJournal.units) == 0 {
+	if sshJournal.producer != checkpolicy.ProducerSSHJournal || len(sshJournal.units) == 0 {
 		t.Fatalf("ssh journal source = %+v", sshJournal)
 	}
 }
@@ -57,7 +58,7 @@ func TestSSHJournalLineParses(t *testing.T) {
 			t.Fatal("delivery stopped")
 		}
 		f := <-d.alertCh
-		if f.Check != "ssh_login_unknown_ip" || f.SourceIP != "198.51.100.9" || f.Observation.Producer != string(checks.ProducerSSHJournal) {
+		if f.Check != "ssh_login_unknown_ip" || f.SourceIP != "198.51.100.9" || f.Observation.Producer != string(checkpolicy.ProducerSSHJournal) {
 			t.Fatalf("%s: finding %s %s stamped %q", unit, f.Check, f.SourceIP, f.Observation.Producer)
 		}
 	}

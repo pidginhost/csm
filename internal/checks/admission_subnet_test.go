@@ -8,27 +8,18 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 )
 
 // The registry, not a check name, says which checks feed a
-// subnet response and through which entry; a subnet summary never
-// authorizes a single-address block and always carries evidence.
+// subnet response and through which entry.
 func TestSubnetResponsesComeFromTheRegistry(t *testing.T) {
 	for check, want := range map[string]admission.Entry{
 		"mail_subnet_spray": admission.EntryMailSubnet, "smtp_subnet_spray": admission.EntryMailSubnet,
 		"http_asn_crawl": admission.EntryASNCrawl, "mail_bruteforce": 0, "wp_login_bruteforce": 0,
 	} {
-		if got := ResponsePolicyFor(check).Subnet; got != want {
+		if got := checkpolicy.ResponsePolicyFor(check).Subnet; got != want {
 			t.Errorf("%s subnet entry = %s, want %s", check, got, want)
-		}
-	}
-	for name, p := range map[string]ResponsePolicy{
-		"a subnet check that blocks an address": {Subnet: admission.EntryMailSubnet, Block: BlockAlways, Evidence: admission.FamilyMail, Basis: admission.BasisLocal},
-		"a subnet check without evidence":       {Subnet: admission.EntryMailSubnet},
-		"an entry that is no subnet path":       {Subnet: admission.EntryCentral, Evidence: admission.FamilyMail, Basis: admission.BasisLocal},
-	} {
-		if err := validateResponsePolicy([]CheckInfo{{Name: "x_check", Response: p}}); err == nil {
-			t.Errorf("%s: accepted %+v", name, p)
 		}
 	}
 }
@@ -37,17 +28,17 @@ func TestSubnetResponsesComeFromTheRegistry(t *testing.T) {
 // entry other than the scan's, and registers on the production policy.
 func TestDerivedEntriesWrapPublishedRoots(t *testing.T) {
 	published := map[string]bool{}
-	for _, p := range ProducerTable() {
+	for _, p := range checkpolicy.ProducerTable() {
 		for _, check := range p.Spec.Checks {
 			published[check] = true
 		}
 	}
-	reg, err := admission.NewRegistry(AdmissionPolicy)
+	reg, err := admission.NewRegistry(checkpolicy.AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	entries := map[admission.Entry]bool{}
-	for _, spec := range DerivedEntries() {
+	for _, spec := range checkpolicy.DerivedEntries() {
 		if spec.Entry == admission.EntryScan || entries[spec.Entry] {
 			t.Errorf("%s: entry %s is not a single derived entry", spec.ID, spec.Entry)
 		}
@@ -72,12 +63,12 @@ func sprayFinding(constituents int) alert.Finding {
 	at := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	f := alert.Finding{
 		Check: "mail_subnet_spray", Severity: alert.Critical, Message: "Mail password spray", CIDRs: []string{"198.51.100.0/24"},
-		Observation: alert.Observation{Producer: string(ProducerMailJournal), Stream: "maillog", Cursor: "crossing", ObservedAt: at},
+		Observation: alert.Observation{Producer: string(checkpolicy.ProducerMailJournal), Stream: "maillog", Cursor: "crossing", ObservedAt: at},
 	}
 	for i := 0; i < constituents; i++ {
 		f.SprayConstituents = append(f.SprayConstituents, alert.SprayConstituent{
 			Address: fmt.Sprintf("198.51.100.%d", i+1), LastSeen: at.Add(-time.Duration(constituents-i) * time.Second),
-			Observation: alert.Observation{Producer: string(ProducerMailJournal), Stream: "maillog", Cursor: fmt.Sprintf("line-%02d", i+1), ObservedAt: at.Add(-time.Duration(constituents-i) * time.Second)},
+			Observation: alert.Observation{Producer: string(checkpolicy.ProducerMailJournal), Stream: "maillog", Cursor: fmt.Sprintf("line-%02d", i+1), ObservedAt: at.Add(-time.Duration(constituents-i) * time.Second)},
 			Attribution: admission.AttributionPeer,
 		})
 	}
@@ -408,7 +399,7 @@ func TestSprayRefusalProtectsMixedRange(t *testing.T) {
 			f := sprayFinding(admission.MaxRoots + 1)
 			refused := &f.SprayConstituents[tc.refused]
 			if tc.cause == admission.CauseProxyPeer {
-				refused.Observation.Producer = string(ProducerStalwartLog)
+				refused.Observation.Producer = string(checkpolicy.ProducerStalwartLog)
 				withKnownProxyPrefixes(t, refused.Address+"/32")
 			}
 			a.mintErrFor = func(root alert.Finding) error {

@@ -155,7 +155,7 @@ func TestDisabledEntryBlockIsTakenAndRefused(t *testing.T) {
 	}
 	o, _, _ := policyOwner(t, f, blocks, p)
 	turn(t, o)
-	checks.SetResponseAdmission(o)
+	checks.SetResponseAdmission(checks.AdmitFindings(o))
 	t.Cleanup(func() { checks.SetResponseAdmission(nil) })
 	blocker := &funnelBlocker{}
 	checks.SetIPBlocker(blocker)
@@ -164,7 +164,7 @@ func TestDisabledEntryBlockIsTakenAndRefused(t *testing.T) {
 
 	finding := sshFinding(f.host.now(), "offset=incident", alert.High)
 	finding.SourceIP = "192.0.2.40"
-	root, err := o.Mint(finding)
+	root, err := mintFinding(o, finding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestRespondPreviewQueuesStampedPreview(t *testing.T) {
 	turn(t, o)
 	finding := sshFinding(f.host.now(), "offset=preview", alert.High)
 	finding.SourceIP = "192.0.2.41"
-	root, err := o.Mint(finding)
+	root, err := mintFinding(o, finding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestRespondPreviewStampsRange(t *testing.T) {
 	turn(t, o)
 	finding := sshFinding(f.host.now(), "offset=range-preview", alert.High)
 	finding.SourceIP = "198.51.100.7"
-	root, err := o.Mint(finding)
+	root, err := mintFinding(o, finding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,12 +282,12 @@ func TestEntryOutsideRolloutStaysPreview(t *testing.T) {
 	policy := validPolicy(1)
 	policy.ExecutableEntries = []admission.Entry{admission.EntryIncident}
 	o, r, _ := policyOwner(t, f, blocks, policy)
-	checks.SetResponseAdmission(o)
+	checks.SetResponseAdmission(checks.AdmitFindings(o))
 	t.Cleanup(func() { checks.SetResponseAdmission(nil) })
 	turn(t, o)
 	finding := sshFinding(f.host.now(), "offset=preview", alert.High)
 	finding.SourceIP = "192.0.2.41"
-	root, err := o.Mint(finding)
+	root, err := mintFinding(o, finding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,9 +337,9 @@ func TestApplyBlockUsesImplicitScanEntry(t *testing.T) {
 	withTestRegistry(t)
 	f := newOwnerFixture(t)
 	o, _, _ := policyOwner(t, f, newFakeBlocks(), validPolicy(1))
-	checks.SetResponseAdmission(o)
+	checks.SetResponseAdmission(checks.AdmitFindings(o))
 	t.Cleanup(func() { checks.SetResponseAdmission(nil) })
-	root, err := o.Mint(sshFinding(f.host.now(), "offset=implicit", alert.High))
+	root, err := mintFinding(o, sshFinding(f.host.now(), "offset=implicit", alert.High))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,9 +356,9 @@ func TestDryRunForecastsBlockLeftToLegacy(t *testing.T) {
 	withTestRegistry(t)
 	f := newOwnerFixture(t)
 	o, _, _ := policyOwner(t, f, newFakeBlocks(), dryPolicy(1))
-	checks.SetResponseAdmission(o)
+	checks.SetResponseAdmission(checks.AdmitFindings(o))
 	t.Cleanup(func() { checks.SetResponseAdmission(nil) })
-	root, err := o.Mint(sshFinding(f.host.now(), "offset=forecast", alert.High))
+	root, err := mintFinding(o, sshFinding(f.host.now(), "offset=forecast", alert.High))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,10 +382,10 @@ func TestScanBlockRunsAfterIncidentPreview(t *testing.T) {
 	blocks := newFakeBlocks()
 	p := validPolicy(1)
 	o, r, _ := policyOwner(t, f, blocks, p)
-	checks.SetResponseAdmission(o)
+	checks.SetResponseAdmission(checks.AdmitFindings(o))
 	t.Cleanup(func() { checks.SetResponseAdmission(nil) })
 	turn(t, o)
-	root, err := o.Mint(sshFinding(f.host.now(), "offset=shared", alert.High))
+	root, err := mintFinding(o, sshFinding(f.host.now(), "offset=shared", alert.High))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,10 +426,10 @@ func TestWeekIncidentBlockOutlastsItsScanBlock(t *testing.T) {
 			f := newOwnerFixture(t)
 			blocks := newFakeBlocks()
 			o, _, _ := policyOwner(t, f, blocks, validPolicy(1))
-			checks.SetResponseAdmission(o)
+			checks.SetResponseAdmission(checks.AdmitFindings(o))
 			t.Cleanup(func() { checks.SetResponseAdmission(nil) })
 			turn(t, o)
-			root, err := o.Mint(sshFinding(f.host.now(), "offset=week", alert.High))
+			root, err := mintFinding(o, sshFinding(f.host.now(), "offset=week", alert.High))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -472,11 +472,11 @@ func TestScanBlockRunsAfterServedPreview(t *testing.T) {
 			f := newOwnerFixture(t)
 			blocks := newFakeBlocks()
 			o, _, _ := policyOwner(t, f, blocks, validPolicy(1))
-			checks.SetResponseAdmission(o)
+			checks.SetResponseAdmission(checks.AdmitFindings(o))
 			t.Cleanup(func() { checks.SetResponseAdmission(nil) })
 			turn(t, o)
 			at := f.host.now()
-			spray, err := o.Mint(sshFinding(at, "offset=spray", alert.High))
+			spray, err := mintFinding(o, sshFinding(at, "offset=spray", alert.High))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -498,7 +498,7 @@ func TestScanBlockRunsAfterServedPreview(t *testing.T) {
 			if c := candidate(t, o, id); c.State != admission.StateDryRun {
 				t.Fatalf("preview = %+v, want it served as a dry run", c)
 			}
-			root, err := o.Mint(sshFinding(at.Add(-tc.earlier), "offset=brute", alert.High))
+			root, err := mintFinding(o, sshFinding(at.Add(-tc.earlier), "offset=brute", alert.High))
 			if err != nil {
 				t.Fatal(err)
 			}

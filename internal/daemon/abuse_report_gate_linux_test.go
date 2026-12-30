@@ -17,6 +17,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/challenge"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -104,45 +105,45 @@ func TestAbuseReportNeedsASourceLocalAccountsCannotWrite(t *testing.T) {
 		producer admission.ProducerID
 		want     bool
 	}{
-		{"pam_bruteforce", checks.ProducerSSHLog, false},
-		{"pam_bruteforce", checks.ProducerSSHLoginScan, false},
-		{"mail_bruteforce", checks.ProducerMailLog, false},
-		{"smtp_bruteforce", checks.ProducerMailLog, false},
-		{"ftp_bruteforce", checks.ProducerFTPLog, false},
-		{"ftp_bruteforce", checks.ProducerFTPScan, false},
-		{"wp_login_bruteforce", checks.ProducerHAProxyRewritten, false},
-		{"xmlrpc_abuse", checks.ProducerHAProxyRewritten, false},
-		{"admin_panel_bruteforce", checks.ProducerHAProxyRewritten, false},
+		{"pam_bruteforce", checkpolicy.ProducerSSHLog, false},
+		{"pam_bruteforce", checkpolicy.ProducerSSHLoginScan, false},
+		{"mail_bruteforce", checkpolicy.ProducerMailLog, false},
+		{"smtp_bruteforce", checkpolicy.ProducerMailLog, false},
+		{"ftp_bruteforce", checkpolicy.ProducerFTPLog, false},
+		{"ftp_bruteforce", checkpolicy.ProducerFTPScan, false},
+		{"wp_login_bruteforce", checkpolicy.ProducerHAProxyRewritten, false},
+		{"xmlrpc_abuse", checkpolicy.ProducerHAProxyRewritten, false},
+		{"admin_panel_bruteforce", checkpolicy.ProducerHAProxyRewritten, false},
 		{"email_php_relay_abuse", "", false},
-		{"email_php_relay_abuse", checks.ProducerPHPRelaySpool, false},
-		{"email_php_form_relay", checks.ProducerPHPRelaySpool, false},
+		{"email_php_relay_abuse", checkpolicy.ProducerPHPRelaySpool, false},
+		{"email_php_form_relay", checkpolicy.ProducerPHPRelaySpool, false},
 		{"email_php_form_relay", "", false},
 		{"mail_bruteforce", "", false},
 		{"smtp_bruteforce", "", false},
 		{"ftp_bruteforce", "", false},
-		{"mail_account_compromised", checks.ProducerMailLog, false},
+		{"mail_account_compromised", checkpolicy.ProducerMailLog, false},
 		{"mail_account_compromised", "", false},
 		{"modsec_block_escalation", "", false},
 		{"modsec_csm_block_escalation", "", false},
 		{"waf_attack_blocked", "", false},
 
-		{"mail_bruteforce", checks.ProducerMailJournal, true},
-		{"mail_bruteforce", checks.ProducerStalwartLog, true},
-		{"smtp_bruteforce", checks.ProducerMailJournal, true},
-		{"smtp_bruteforce", checks.ProducerEximLog, true},
-		{"ftp_bruteforce", checks.ProducerFTPJournal, true},
-		{"wp_login_bruteforce", checks.ProducerAccessLog, true},
-		{"wp_login_bruteforce", checks.ProducerHAProxyJournal, true},
-		{"pam_bruteforce", checks.ProducerPAMSocket, true},
-		{"credential_stuffing", checks.ProducerPAMSocket, true},
-		{"mail_account_compromised", checks.ProducerMailJournal, true},
-		{"mail_account_compromised", checks.ProducerStalwartLog, true},
-		{"stalwart_ban", checks.ProducerStalwartLog, true},
-		{"webmail_bruteforce", checks.ProducerCpanelScan, true},
+		{"mail_bruteforce", checkpolicy.ProducerMailJournal, true},
+		{"mail_bruteforce", checkpolicy.ProducerStalwartLog, true},
+		{"smtp_bruteforce", checkpolicy.ProducerMailJournal, true},
+		{"smtp_bruteforce", checkpolicy.ProducerEximLog, true},
+		{"ftp_bruteforce", checkpolicy.ProducerFTPJournal, true},
+		{"wp_login_bruteforce", checkpolicy.ProducerAccessLog, true},
+		{"wp_login_bruteforce", checkpolicy.ProducerHAProxyJournal, true},
+		{"pam_bruteforce", checkpolicy.ProducerPAMSocket, true},
+		{"credential_stuffing", checkpolicy.ProducerPAMSocket, true},
+		{"mail_account_compromised", checkpolicy.ProducerMailJournal, true},
+		{"mail_account_compromised", checkpolicy.ProducerStalwartLog, true},
+		{"stalwart_ban", checkpolicy.ProducerStalwartLog, true},
+		{"webmail_bruteforce", checkpolicy.ProducerCpanelScan, true},
 		{"bad_asn_outbound", "", true},
-		{"modsec_block_escalation", checks.ProducerModSecLog, true},
-		{"modsec_csm_block_escalation", checks.ProducerModSecLog, true},
-		{"waf_attack_blocked", checks.ProducerModSecAuditScan, true},
+		{"modsec_block_escalation", checkpolicy.ProducerModSecLog, true},
+		{"modsec_csm_block_escalation", checkpolicy.ProducerModSecLog, true},
+		{"waf_attack_blocked", checkpolicy.ProducerModSecAuditScan, true},
 	} {
 		t.Run(tc.check+"/"+string(tc.producer), func(t *testing.T) {
 			got := reportedBy(t, nil, gateFinding(tc.check, tc.producer, gateIP))
@@ -156,7 +157,7 @@ func TestAbuseReportNeedsASourceLocalAccountsCannotWrite(t *testing.T) {
 // A line in a syslog file also names its own time. One that cannot be saved
 // must not cost the finding its source, or a restart would let it pass.
 func TestWritableSourceSurvivesRestart(t *testing.T) {
-	f := gateFinding("mail_bruteforce", checks.ProducerMailLog, gateIP)
+	f := gateFinding("mail_bruteforce", checkpolicy.ProducerMailLog, gateIP)
 	f.Observation.ObservedAt = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
 	st, err := state.Open(t.TempDir())
 	if err != nil {
@@ -170,7 +171,7 @@ func TestWritableSourceSurvivesRestart(t *testing.T) {
 	if err != nil || len(back) != 1 {
 		t.Fatalf("got %+v, error %v, want one finding", back, err)
 	}
-	if got := reportedBy(t, nil, back[0], gateFinding("pam_bruteforce", checks.ProducerPAMSocket, gateControl)); len(got) != 1 || got[0].IP != gateControl {
+	if got := reportedBy(t, nil, back[0], gateFinding("pam_bruteforce", checkpolicy.ProducerPAMSocket, gateControl)); len(got) != 1 || got[0].IP != gateControl {
 		t.Errorf("reports = %+v, want only the control", got)
 	}
 	central := centralStoreWith(t, []reporting.ScoredEntry{
@@ -284,8 +285,8 @@ func TestAbuseReportSkipsListedAndOwnAddresses(t *testing.T) {
 		for _, spelling := range []string{gateIP, "::ffff:" + gateIP} {
 			t.Run(tc.name+"/"+spelling, func(t *testing.T) {
 				reports := reportedBy(t, func(d *Daemon) { tc.change(t, d) },
-					gateFinding("pam_bruteforce", checks.ProducerPAMSocket, spelling),
-					gateFinding("pam_bruteforce", checks.ProducerPAMSocket, gateControl))
+					gateFinding("pam_bruteforce", checkpolicy.ProducerPAMSocket, spelling),
+					gateFinding("pam_bruteforce", checkpolicy.ProducerPAMSocket, gateControl))
 				var got []string
 				for _, r := range reports {
 					got = append(got, r.IP)
@@ -350,23 +351,23 @@ func TestCentralNeedsConfirmationLocalAccountsCannotWrite(t *testing.T) {
 		producer admission.ProducerID
 		want     bool
 	}{
-		{"pam_bruteforce", checks.ProducerSSHLog, false},
-		{"pam_bruteforce", checks.ProducerSSHLoginScan, false},
-		{"mail_bruteforce", checks.ProducerMailLog, false},
-		{"smtp_bruteforce", checks.ProducerMailLog, false},
-		{"mail_account_compromised", checks.ProducerMailLog, false},
-		{"ftp_bruteforce", checks.ProducerFTPScan, false},
-		{"ftp_auth_failure_realtime", checks.ProducerFTPLog, false},
-		{"wp_login_bruteforce", checks.ProducerHAProxyRewritten, false},
+		{"pam_bruteforce", checkpolicy.ProducerSSHLog, false},
+		{"pam_bruteforce", checkpolicy.ProducerSSHLoginScan, false},
+		{"mail_bruteforce", checkpolicy.ProducerMailLog, false},
+		{"smtp_bruteforce", checkpolicy.ProducerMailLog, false},
+		{"mail_account_compromised", checkpolicy.ProducerMailLog, false},
+		{"ftp_bruteforce", checkpolicy.ProducerFTPScan, false},
+		{"ftp_auth_failure_realtime", checkpolicy.ProducerFTPLog, false},
+		{"wp_login_bruteforce", checkpolicy.ProducerHAProxyRewritten, false},
 		{"email_php_relay_abuse", "", false},
-		{"email_php_form_relay", checks.ProducerPHPRelaySpool, false},
+		{"email_php_form_relay", checkpolicy.ProducerPHPRelaySpool, false},
 		{"email_php_form_relay", "", false},
 
-		{"mail_bruteforce", checks.ProducerMailJournal, true},
-		{"smtp_bruteforce", checks.ProducerEximLog, true},
-		{"ftp_bruteforce", checks.ProducerFTPJournal, true},
-		{"wp_login_bruteforce", checks.ProducerAccessLog, true},
-		{"pam_bruteforce", checks.ProducerPAMSocket, true},
+		{"mail_bruteforce", checkpolicy.ProducerMailJournal, true},
+		{"smtp_bruteforce", checkpolicy.ProducerEximLog, true},
+		{"ftp_bruteforce", checkpolicy.ProducerFTPJournal, true},
+		{"wp_login_bruteforce", checkpolicy.ProducerAccessLog, true},
+		{"pam_bruteforce", checkpolicy.ProducerPAMSocket, true},
 	} {
 		t.Run(tc.check+"/"+string(tc.producer), func(t *testing.T) {
 			d := New(cfg, nil, nil, "")
@@ -475,8 +476,8 @@ func TestAbuseReportReloadDuringLookup(t *testing.T) {
 					return false
 				})
 				close(d.stopCh)
-			}, gateFinding("pam_bruteforce", checks.ProducerPAMSocket, gateIP),
-				gateFinding("pam_bruteforce", checks.ProducerPAMSocket, gateControl))
+			}, gateFinding("pam_bruteforce", checkpolicy.ProducerPAMSocket, gateIP),
+				gateFinding("pam_bruteforce", checkpolicy.ProducerPAMSocket, gateControl))
 			if len(got) != 1 || got[0].IP != gateControl {
 				t.Fatalf("queued %+v, want only the control", got)
 			}
@@ -491,11 +492,11 @@ func TestAbuseReportLeavesOutWebAttacksByCustomers(t *testing.T) {
 		checks.SetCustomerStanding(func(ip string) bool { return ip == gateIP })
 	}
 	got := reportedBy(t, customer,
-		gateFinding("modsec_block_escalation", checks.ProducerModSecLog, gateIP),
-		gateFinding("modsec_csm_block_escalation", checks.ProducerModSecLog, gateIP),
-		gateFinding("waf_attack_blocked", checks.ProducerModSecAuditScan, gateIP),
-		gateFinding("pam_bruteforce", checks.ProducerPAMSocket, gateIP),
-		gateFinding("modsec_block_escalation", checks.ProducerModSecLog, gateControl))
+		gateFinding("modsec_block_escalation", checkpolicy.ProducerModSecLog, gateIP),
+		gateFinding("modsec_csm_block_escalation", checkpolicy.ProducerModSecLog, gateIP),
+		gateFinding("waf_attack_blocked", checkpolicy.ProducerModSecAuditScan, gateIP),
+		gateFinding("pam_bruteforce", checkpolicy.ProducerPAMSocket, gateIP),
+		gateFinding("modsec_block_escalation", checkpolicy.ProducerModSecLog, gateControl))
 	if len(got) != 2 || got[0].IP != gateIP || got[0].Class != reporting.ClassBruteforce ||
 		got[1].IP != gateControl || got[1].Class != reporting.ClassWebAttack {
 		t.Fatalf("reports = %+v, want the customer's brute force and the other address's web attack", got)
@@ -506,10 +507,10 @@ func TestAbuseReportLeavesOutWebAttacksByCustomers(t *testing.T) {
 // finding if the standing expires before the worker gets to it.
 func TestAbuseReportCustomerAtIntake(t *testing.T) {
 	const ip = "2001:db8:1::20"
-	after := gateFinding("waf_attack_blocked", checks.ProducerModSecAuditScan, ip)
+	after := gateFinding("waf_attack_blocked", checkpolicy.ProducerModSecAuditScan, ip)
 	got := reportedBy(t, func(d *Daemon) {
 		d.knownCustomers.NoteTrusted("2001:db8:1::1", knownCustomerCpanel, "owner", time.Now(), serviceLog)
-		before := gateFinding("modsec_csm_block_escalation", checks.ProducerModSecLog, ip)
+		before := gateFinding("modsec_csm_block_escalation", checkpolicy.ProducerModSecLog, ip)
 		before.Timestamp = after.Timestamp.Add(-time.Minute)
 		alert.ReportHook(before)
 		if d.knownCustomers.Revoke("owner") != 1 {
@@ -531,7 +532,7 @@ func TestAbuseReportWebAttackNeedsACompleteRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	ch := make(chan alert.Finding, 16)
-	spec := logWatchSpec{path: path, handler: parseModSecLogLineDeduped, producer: checks.ProducerModSecLog}
+	spec := logWatchSpec{path: path, handler: parseModSecLogLineDeduped, producer: checkpolicy.ProducerModSecLog}
 	w, err := newObservedLogWatcher(spec, &config.Config{}, ch)
 	if err != nil {
 		t.Fatal(err)
@@ -559,8 +560,8 @@ func TestAbuseReportCustomerDuringFirewallLookup(t *testing.T) {
 			return false
 		})
 		close(d.stopCh)
-	}, gateFinding("modsec_block_escalation", checks.ProducerModSecLog, "::ffff:"+gateIP),
-		gateFinding("pam_bruteforce", checks.ProducerPAMSocket, gateIP))
+	}, gateFinding("modsec_block_escalation", checkpolicy.ProducerModSecLog, "::ffff:"+gateIP),
+		gateFinding("pam_bruteforce", checkpolicy.ProducerPAMSocket, gateIP))
 	if len(got) != 1 || got[0].IP != gateIP || got[0].Class != reporting.ClassBruteforce {
 		t.Fatalf("queued %+v during shutdown, want only the customer's brute force", got)
 	}

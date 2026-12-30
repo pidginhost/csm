@@ -239,3 +239,12 @@ func ParseTargetKey(key string, caps Caps) (Target, error) {
 	}
 	return t, nil
 }
+
+// CanonicalTarget is the canonical target of a response: an address, or a
+// prefix when the funnel acts on a subnet.
+func CanonicalTarget(raw string, caps Caps) (Target, error) {
+	if strings.Contains(raw, "/") {
+		return CanonicalPrefix(raw, caps)
+	}
+	return CanonicalAddress(raw, caps)
+}

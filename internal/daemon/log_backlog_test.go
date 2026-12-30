@@ -13,7 +13,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/antispam"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/maillog"
 	"github.com/pidginhost/csm/internal/platform"
@@ -58,7 +58,7 @@ func (h *logHost) write(name string, lines ...string) {
 
 // spec watches name and records every line its handler gets.
 func (h *logHost) spec(name string) logWatchSpec {
-	return logWatchSpec{path: h.path(name), producer: checks.ProducerEximLog,
+	return logWatchSpec{path: h.path(name), producer: checkpolicy.ProducerEximLog,
 		observed: func(line string, obs alert.Observation, _ *config.Config) []alert.Finding {
 			h.lines = append(h.lines, handledLine{line, logNow(), obs})
 			return []alert.Finding{{Check: "test", Message: line}}
@@ -455,7 +455,7 @@ func resetAccessLogTrackers(t *testing.T) {
 // after the restart is reported again so that it can.
 func TestWebLoginBacklogIsCountedInItsOwnTime(t *testing.T) {
 	spec := func(h *logHost) logWatchSpec {
-		return logWatchSpec{path: h.path("log"), handler: parseAccessLogBruteForce, producer: checks.ProducerAccessLog}
+		return logWatchSpec{path: h.path("log"), handler: parseAccessLogBruteForce, producer: checkpolicy.ProducerAccessLog}
 	}
 	drain := func(d *Daemon) (out []alert.Finding) {
 		for {
@@ -704,7 +704,7 @@ func TestReplayedFTPEntryOnlyAlerts(t *testing.T) {
 	}
 	select {
 	case f := <-d.alertCh:
-		if f.Check != "ftp_auth_failure_realtime" || f.Observation.Producer != string(checks.ProducerFTPLog) || !f.Timestamp.Equal(at) {
+		if f.Check != "ftp_auth_failure_realtime" || f.Observation.Producer != string(checkpolicy.ProducerFTPLog) || !f.Timestamp.Equal(at) {
 			t.Fatalf("finding %+v", f)
 		}
 	default:
@@ -797,7 +797,7 @@ func TestSSHLogFileIsNotContinued(t *testing.T) {
 	d := New(&config.Config{}, nil, nil, "")
 	for _, info := range []platform.Info{{OS: platform.OSUbuntu}, {OS: platform.OSAlma}} {
 		for _, spec := range d.fixedLogSpecs(info, nil, false) {
-			if spec.producer == checks.ProducerSSHLog && !spec.liveOnly {
+			if spec.producer == checkpolicy.ProducerSSHLog && !spec.liveOnly {
 				t.Errorf("%s is continued after a restart", spec.path)
 			}
 		}

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/maillog"
 )
 
@@ -75,10 +75,10 @@ func TestWritableMailSuccessIsNotALogin(t *testing.T) {
 
 // trustedMailObs stamps a mail line as the journal entry a mail service
 // wrote, for tests about parsing and tracking rather than log trust.
-var trustedMailObs = alert.Observation{Producer: string(checks.ProducerMailJournal)}
+var trustedMailObs = alert.Observation{Producer: string(checkpolicy.ProducerMailJournal)}
 
 // fileMailObs stamps a line as read from the mail log file.
-var fileMailObs = alert.Observation{Producer: string(checks.ProducerMailLog), Stream: "m:1:2", Cursor: "1"}
+var fileMailObs = alert.Observation{Producer: string(checkpolicy.ProducerMailLog), Stream: "m:1:2", Cursor: "1"}
 
 // The spray memory the SMTP and IMAP trackers share holds only lines a
 // service wrote. Lines read from a mail log file, which any local user can
@@ -170,7 +170,7 @@ func TestFileLoginDoesNotSuppressATrustedCompromise(t *testing.T) {
 	const ip, account = "203.0.113.152", "alice@example.net"
 	for _, other := range []string{"bob@example.net", "carol@example.net"} {
 		clock.advance(time.Second)
-		d.smtpAuthTracker.RecordFailure(ip, other, mailboxExists, alert.Observation{Producer: string(checks.ProducerEximLog)})
+		d.smtpAuthTracker.RecordFailure(ip, other, mailboxExists, alert.Observation{Producer: string(checkpolicy.ProducerEximLog)})
 	}
 	clock.advance(time.Second)
 	d.handleMailLine("postfix/smtpd[7]: A123: client=mx.example.net["+ip+"], sasl_method=PLAIN, sasl_username="+account, fileMailObs, d.currentCfg())

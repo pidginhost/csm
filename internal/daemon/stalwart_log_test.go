@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/maillog"
 	"github.com/pidginhost/csm/internal/platform"
@@ -45,11 +45,11 @@ func TestDispatchLogLineStampsProducer(t *testing.T) {
 	d := New(&config.Config{}, nil, nil, "")
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	line := maillog.Line{Source: "file", Message: "x", Position: maillog.Position{Stream: "file:1:2", Cursor: "10", ObservedAt: at}}
-	want := alert.Observation{Producer: string(checks.ProducerStalwartLog), Stream: "file:1:2", Cursor: "10", ObservedAt: at}
+	want := alert.Observation{Producer: string(checkpolicy.ProducerStalwartLog), Stream: "file:1:2", Cursor: "10", ObservedAt: at}
 	handler := func(string, alert.Observation, *config.Config) []alert.Finding {
 		return []alert.Finding{{Check: "smtp_bruteforce", SourceIP: "203.0.113.5"}}
 	}
-	if !d.dispatchLogLine(checks.ProducerStalwartLog, line, handler) {
+	if !d.dispatchLogLine(checkpolicy.ProducerStalwartLog, line, handler) {
 		t.Fatal("dispatch failed")
 	}
 	select {

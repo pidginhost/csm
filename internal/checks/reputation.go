@@ -19,6 +19,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/eximlog"
 	csmlog "github.com/pidginhost/csm/internal/log"
@@ -989,7 +990,7 @@ func stampReputationSightings(findings []alert.Finding, records map[string]scanR
 		}
 		if r, ok := records[findings[i].SourceIP]; ok {
 			r.kind = admission.AttributionDerived
-			r.stamp(&findings[i], ProducerReputationScan)
+			r.stamp(&findings[i], checkpolicy.ProducerReputationScan)
 			// The claim lasts one cache period past the sighting, not past
 			// this scan: a rescan of the record must mint the same evidence.
 			if intel := findings[i].Intel; intel != nil {
@@ -1007,9 +1008,9 @@ func stampReputationSightings(findings []alert.Finding, records map[string]scanR
 		// so legacy responses also refuse it.
 		switch sources[findings[i].SourceIP] {
 		case "SSH login":
-			findings[i].Observation.Producer = string(ProducerSSHLoginScan)
+			findings[i].Observation.Producer = string(checkpolicy.ProducerSSHLoginScan)
 		case reputationViaMailLogin:
-			findings[i].Observation.Producer = string(ProducerMailLog)
+			findings[i].Observation.Producer = string(checkpolicy.ProducerMailLog)
 		}
 	}
 }

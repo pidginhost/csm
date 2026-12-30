@@ -7,6 +7,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/attackdb"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/maillog"
@@ -75,7 +76,7 @@ func TestFTPSourceFollowsJournal(t *testing.T) {
 			t.Errorf("journal=%v: system log file watched %v", journal, messages)
 		}
 	}
-	if src := d.ftpJournalSource(); src.producer != checks.ProducerFTPJournal || src.handler == nil {
+	if src := d.ftpJournalSource(); src.producer != checkpolicy.ProducerFTPJournal || src.handler == nil {
 		t.Fatalf("ftp journal source = %+v", src)
 	}
 }
@@ -104,7 +105,7 @@ func TestFTPJournalBruteforceBlocks(t *testing.T) {
 		d.dispatchJournalLine(src, entry("0", "/usr/sbin/pure-ftpd"))
 		for len(d.alertCh) > 0 {
 			f := <-d.alertCh
-			if f.Observation.Producer != string(checks.ProducerFTPJournal) {
+			if f.Observation.Producer != string(checkpolicy.ProducerFTPJournal) {
 				t.Fatalf("%s stamped %q", f.Check, f.Observation.Producer)
 			}
 			switch f.Check {
@@ -147,7 +148,7 @@ func TestFTPJournalLoginAfterBruteforce(t *testing.T) {
 		t.Fatalf("login findings=%d, want one", len(d.alertCh))
 	}
 	got := <-d.alertCh
-	if got.Check != "ftp_login_after_bruteforce" || got.Severity != alert.Critical || got.LoginAccount != "alice" || got.Observation.Producer != string(checks.ProducerFTPLog) || !got.Timestamp.Equal(at) {
+	if got.Check != "ftp_login_after_bruteforce" || got.Severity != alert.Critical || got.LoginAccount != "alice" || got.Observation.Producer != string(checkpolicy.ProducerFTPLog) || !got.Timestamp.Equal(at) {
 		t.Fatalf("login after brute force = %+v", got)
 	}
 }
@@ -205,7 +206,7 @@ func TestFTPJournalUserEntriesOnlyAlert(t *testing.T) {
 		t.Fatalf("%d findings, want one per entry", len(findings))
 	}
 	for _, f := range findings {
-		if f.Check == "ftp_bruteforce" || !checks.ProducerWritableLog(admission.ProducerID(f.Observation.Producer)) {
+		if f.Check == "ftp_bruteforce" || !checkpolicy.ProducerWritableLog(admission.ProducerID(f.Observation.Producer)) {
 			t.Fatalf("user-uid entry gave %s stamped %q", f.Check, f.Observation.Producer)
 		}
 	}
@@ -258,10 +259,10 @@ func TestFTPJournalHostNamesOnlyAlert(t *testing.T) {
 		if _, _, err := checks.AdmissionEvidence(f); admission.CauseOf(err) != admission.CauseWritableLog {
 			t.Fatalf("resolving FTP admitted evidence: %v", err)
 		}
-		if !checks.UnverifiedAddress(f.Check, f.Observation.Producer) {
+		if !checkpolicy.UnverifiedAddress(f.Check, f.Observation.Producer) {
 			t.Fatal("resolving FTP can attest an incident address")
 		}
-		if f.Check == "ftp_bruteforce" || !checks.ProducerWritableLog(admission.ProducerID(f.Observation.Producer)) {
+		if f.Check == "ftp_bruteforce" || !checkpolicy.ProducerWritableLog(admission.ProducerID(f.Observation.Producer)) {
 			t.Fatalf("root entry while pure-ftpd resolves names gave %s stamped %q", f.Check, f.Observation.Producer)
 		}
 	}
@@ -323,7 +324,7 @@ func TestFTPResolvingLoginDoesNotBorrowFailureHistory(t *testing.T) {
 			t.Fatal("expected one login alert")
 		}
 		f := <-d.alertCh
-		if f.Check != "ftp_login" || f.Severity != alert.Warning || f.Observation.Producer != string(checks.ProducerFTPLog) {
+		if f.Check != "ftp_login" || f.Severity != alert.Warning || f.Observation.Producer != string(checkpolicy.ProducerFTPLog) {
 			t.Fatalf("PTR login borrowed trusted failure history: %+v", f)
 		}
 		d.noteFTPCustomers([]alert.Finding{f})

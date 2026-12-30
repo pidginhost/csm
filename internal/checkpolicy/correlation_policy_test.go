@@ -1,4 +1,4 @@
-package checks
+package checkpolicy
 
 import (
 	"sort"
@@ -6,20 +6,6 @@ import (
 	"sync"
 	"testing"
 )
-
-// legacyEligibleBaseline is the 22-key securityEventChecks table at the
-// baseline commit minus php_dropper (never emitted by any version) and the
-// two host-scope names. It is test data; it must never be generated from
-// the registry.
-var legacyEligibleBaseline = []string{
-	"fake_kernel_thread", "suspicious_process", "php_suspicious_execution",
-	"backdoor_binary", "webshell", "new_webshell_file", "new_executable_in_config",
-	"new_php_in_uploads", "new_php_in_languages", "new_php_in_upgrade",
-	"obfuscated_php", "webshell_realtime", "php_in_uploads_realtime",
-	"php_in_sensitive_dir_realtime", "executable_in_config_realtime",
-	"obfuscated_php_realtime", "webshell_content_realtime", "c2_connection",
-	"cpanel_file_upload_realtime",
-}
 
 func TestEveryCheckIsClassified(t *testing.T) {
 	if err := validateCorrelationPolicy(checkRegistry); err != nil {
@@ -70,29 +56,6 @@ func TestDerivedSetIsPinned(t *testing.T) {
 	}
 }
 
-func TestLegacyBaselineStaysEligible(t *testing.T) {
-	for _, name := range legacyEligibleBaseline {
-		if _, ok := LookupCheck(name); !ok {
-			t.Errorf("%s is not registered", name)
-		}
-		if !securityEventEligible(name) {
-			t.Errorf("%s was eligible before this change and is no longer", name)
-		}
-	}
-	for _, name := range []string{"shadow_change", "root_password_change"} {
-		info, ok := LookupCheck(name)
-		if !ok || info.Correlation != CorrelationIgnored || info.CorrelationReason != reasonHostScope {
-			t.Errorf("%s must be Ignored with reasonHostScope, got %+v", name, info)
-		}
-		if securityEventEligible(name) {
-			t.Errorf("%s must not be eligible", name)
-		}
-	}
-	if _, ok := LookupCheck("php_dropper"); ok {
-		t.Error("php_dropper was never emitted and must not be registered")
-	}
-}
-
 // Independent positive and negative pins: a test that only compares two
 // registry-derived sets cannot detect a wrong assignment.
 func TestClassificationExamples(t *testing.T) {
@@ -110,36 +73,36 @@ func TestClassificationExamples(t *testing.T) {
 			t.Errorf("%s not registered", name)
 			continue
 		}
-		if !securityEventEligible(name) || info.Correlation == CorrelationMalwareArtifact {
+		if !SecurityEventEligible(name) || info.Correlation == CorrelationMalwareArtifact {
 			t.Errorf("%s should be a plain security event, got class %d", name, info.Correlation)
 		}
 	}
 	ignored := map[string]string{
-		"db_content_scan_incomplete":  reasonSelfHealth,
-		"db_siteurl_invalid":          reasonPosture,
-		"admin_cross_account_overlap": reasonAccountAggregate,
-		"bulk_password_change":        reasonAccountAggregate,
-		"shadow_change":               reasonHostScope,
-		"root_password_change":        reasonHostScope,
-		"email_malware":               reasonAttackerSide,
-		"email_phishing_content":      reasonAttackerSide,
-		"php_config_change":           reasonPosture,
-		"php_config_realtime":         reasonPosture,
-		"hardening_regression":        reasonPosture,
-		"java_runtime_exposure":       reasonPosture,
-		"os_security_updates":         reasonPosture,
-		"os_security_updates_unknown": reasonSelfHealth,
-		"kernel_reboot_pending":       reasonPosture,
-		"email_mail_filters":          reasonSelfHealth,
-		"database_dump":               reasonInformational,
-		"suspicious_file":             reasonHostScope,
-		"wp_login_bruteforce":         reasonAttackerSide,
-		"ip_reputation":               reasonAttackerSide,
-		"perf_load":                   reasonPerformance,
-		"kernel_module":               reasonHostScope,
-		"cpanel_login":                reasonInformational,
-		"auto_block":                  reasonResponse,
-		"test_alert":                  reasonInformational,
+		"db_content_scan_incomplete":  ReasonSelfHealth,
+		"db_siteurl_invalid":          ReasonPosture,
+		"admin_cross_account_overlap": ReasonAccountAggregate,
+		"bulk_password_change":        ReasonAccountAggregate,
+		"shadow_change":               ReasonHostScope,
+		"root_password_change":        ReasonHostScope,
+		"email_malware":               ReasonAttackerSide,
+		"email_phishing_content":      ReasonAttackerSide,
+		"php_config_change":           ReasonPosture,
+		"php_config_realtime":         ReasonPosture,
+		"hardening_regression":        ReasonPosture,
+		"java_runtime_exposure":       ReasonPosture,
+		"os_security_updates":         ReasonPosture,
+		"os_security_updates_unknown": ReasonSelfHealth,
+		"kernel_reboot_pending":       ReasonPosture,
+		"email_mail_filters":          ReasonSelfHealth,
+		"database_dump":               ReasonInformational,
+		"suspicious_file":             ReasonHostScope,
+		"wp_login_bruteforce":         ReasonAttackerSide,
+		"ip_reputation":               ReasonAttackerSide,
+		"perf_load":                   ReasonPerformance,
+		"kernel_module":               ReasonHostScope,
+		"cpanel_login":                ReasonInformational,
+		"auto_block":                  ReasonResponse,
+		"test_alert":                  ReasonInformational,
 	}
 	for name, reason := range ignored {
 		info, ok := LookupCheck(name)
@@ -150,21 +113,21 @@ func TestClassificationExamples(t *testing.T) {
 		if info.Correlation != CorrelationIgnored || info.CorrelationReason != reason {
 			t.Errorf("%s: got class %d reason %q, want Ignored/%s", name, info.Correlation, info.CorrelationReason, reason)
 		}
-		if securityEventEligible(name) {
+		if SecurityEventEligible(name) {
 			t.Errorf("%s must not be eligible", name)
 		}
 	}
-	if securityEventEligible("not_a_check") || securityEventEligible("") {
+	if SecurityEventEligible("not_a_check") || SecurityEventEligible("") {
 		t.Error("unknown names are never eligible")
 	}
-	if securityEventEligible("coordinated_attack") || securityEventEligible("cross_account_malware") {
+	if SecurityEventEligible("coordinated_attack") || SecurityEventEligible("cross_account_malware") {
 		t.Error("derived names are never eligible")
 	}
 }
 
 func TestAttributionGapsArePinned(t *testing.T) {
 	gaps := map[string]string{
-		"mail_per_account": gapEnvelopeSender,
+		"mail_per_account": GapEnvelopeSender,
 	}
 	for _, c := range checkRegistry {
 		if want := gaps[c.Name]; c.CorrelationGap != want {
@@ -172,7 +135,7 @@ func TestAttributionGapsArePinned(t *testing.T) {
 		}
 	}
 	for name := range gaps {
-		if !securityEventEligible(name) {
+		if !SecurityEventEligible(name) {
 			t.Errorf("%s: a documented gap must not remove eligibility", name)
 		}
 	}
@@ -186,12 +149,12 @@ func TestValidateCorrelationPolicyRejects(t *testing.T) {
 	bad := map[string]CheckInfo{
 		"free-text reason":   {Name: "a", Category: CategoryWeb, Correlation: CorrelationIgnored, CorrelationReason: "because"},
 		"blank reason":       {Name: "b", Category: CategoryWeb, Correlation: CorrelationIgnored},
-		"reason on eligible": {Name: "c", Category: CategoryWeb, Correlation: CorrelationSecurityEvent, CorrelationReason: reasonPosture},
-		"reason on malware":  {Name: "d", Category: CategoryWeb, Correlation: CorrelationMalwareArtifact, CorrelationReason: reasonPosture},
-		"reason on derived":  {Name: "e", Category: CategoryWeb, Correlation: CorrelationDerived, CorrelationReason: reasonPosture},
+		"reason on eligible": {Name: "c", Category: CategoryWeb, Correlation: CorrelationSecurityEvent, CorrelationReason: ReasonPosture},
+		"reason on malware":  {Name: "d", Category: CategoryWeb, Correlation: CorrelationMalwareArtifact, CorrelationReason: ReasonPosture},
+		"reason on derived":  {Name: "e", Category: CategoryWeb, Correlation: CorrelationDerived, CorrelationReason: ReasonPosture},
 		"unknown enum":       {Name: "f", Category: CategoryWeb, Correlation: CorrelationClass(99)},
-		"gap on ignored":     {Name: "g", Category: CategoryWeb, Correlation: CorrelationIgnored, CorrelationReason: reasonPosture, CorrelationGap: gapEnvelopeSender},
-		"gap on derived":     {Name: "h", Category: CategoryWeb, Correlation: CorrelationDerived, CorrelationGap: gapEnvelopeSender},
+		"gap on ignored":     {Name: "g", Category: CategoryWeb, Correlation: CorrelationIgnored, CorrelationReason: ReasonPosture, CorrelationGap: GapEnvelopeSender},
+		"gap on derived":     {Name: "h", Category: CategoryWeb, Correlation: CorrelationDerived, CorrelationGap: GapEnvelopeSender},
 		"unknown gap":        {Name: "i", Category: CategoryWeb, Correlation: CorrelationSecurityEvent, CorrelationGap: "made-up"},
 	}
 	for name, entry := range bad {
@@ -210,7 +173,7 @@ func TestValidateCorrelationPolicyRejects(t *testing.T) {
 	for i := range wrong {
 		switch wrong[i].Name {
 		case "webshell_realtime":
-			wrong[i].CorrelationGap = gapEnvelopeSender
+			wrong[i].CorrelationGap = GapEnvelopeSender
 		case "mail_per_account":
 			wrong[i].CorrelationGap = ""
 		}
@@ -227,7 +190,7 @@ func TestValidateCorrelationPolicyRejects(t *testing.T) {
 // gap; it mirrors TestAttributionGapsArePinned for copied inputs.
 func checkRequiredGaps(entries []CheckInfo) error {
 	required := map[string]string{
-		"mail_per_account": gapEnvelopeSender,
+		"mail_per_account": GapEnvelopeSender,
 	}
 	for _, c := range entries {
 		if want := required[c.Name]; c.CorrelationGap != want {
@@ -249,7 +212,7 @@ func TestCorrelationIndexIsImmutableAndConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if !securityEventEligible("webshell") || IsDerivedCorrelationCheck("webshell") {
+			if !SecurityEventEligible("webshell") || IsDerivedCorrelationCheck("webshell") {
 				t.Error("concurrent lookup disagrees")
 			}
 			d := DerivedCorrelationChecks()

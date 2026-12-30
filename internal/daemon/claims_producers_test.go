@@ -8,7 +8,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/incident"
 	"github.com/pidginhost/csm/internal/store"
@@ -16,7 +16,7 @@ import (
 
 func daemonClaimsDeclared(t *testing.T, id admission.ProducerID, f alert.Finding) {
 	t.Helper()
-	for _, p := range checks.ProducerTable() {
+	for _, p := range checkpolicy.ProducerTable() {
 		if p.Spec.ID != id {
 			continue
 		}
@@ -48,7 +48,7 @@ func TestModSecEscalationClaimsTheRequestName(t *testing.T) {
 	if len(escalation) != 1 || !reflect.DeepEqual(escalation[0].Claims, want) {
 		t.Fatalf("escalations %+v, want one claiming the request name", escalation)
 	}
-	daemonClaimsDeclared(t, checks.ProducerModSecLog, escalation[0])
+	daemonClaimsDeclared(t, checkpolicy.ProducerModSecLog, escalation[0])
 }
 
 // A failed login naming a known mailbox never claims a hosting account.
@@ -64,7 +64,7 @@ func TestMailFailureClaimsNoAccount(t *testing.T) {
 	if len(f.Claims) != 0 {
 		t.Fatalf("failed-login name acquired claims %+v", f.Claims)
 	}
-	daemonClaimsDeclared(t, checks.ProducerMailLog, f)
+	daemonClaimsDeclared(t, checkpolicy.ProducerMailLog, f)
 }
 
 // A successful mail login keeps a mailbox identity as a mailbox claim.
@@ -87,7 +87,7 @@ func TestMailCompromiseClaimsTheAuthenticatedLogin(t *testing.T) {
 		if !reflect.DeepEqual(f.Claims, want) {
 			t.Errorf("%s: claims %+v, want %+v", mailbox, f.Claims, want)
 		}
-		daemonClaimsDeclared(t, checks.ProducerMailLog, f)
+		daemonClaimsDeclared(t, checkpolicy.ProducerMailLog, f)
 	}
 }
 
@@ -106,7 +106,7 @@ func TestCloudRelayClaimsTheAuthenticatedSender(t *testing.T) {
 	if !reflect.DeepEqual(f.Claims, want) {
 		t.Fatalf("claims %+v, want %+v", f.Claims, want)
 	}
-	daemonClaimsDeclared(t, checks.ProducerEximLog, f)
+	daemonClaimsDeclared(t, checkpolicy.ProducerEximLog, f)
 }
 
 func TestMailFindingClaimsAreIndependent(t *testing.T) {
@@ -163,7 +163,7 @@ func TestRetrospectiveCloudRelayClaimsTheAuthenticatedSender(t *testing.T) {
 				if !slices.Equal(f.Claims, want) {
 					t.Fatalf("claims %+v, want %+v", f.Claims, want)
 				}
-				daemonClaimsDeclared(t, checks.ProducerEximHistory, f)
+				daemonClaimsDeclared(t, checkpolicy.ProducerEximHistory, f)
 			})
 		})
 	}

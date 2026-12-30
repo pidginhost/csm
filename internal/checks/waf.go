@@ -19,6 +19,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/modsec"
 	"github.com/pidginhost/csm/internal/netutil"
@@ -1403,7 +1404,7 @@ func CheckModSecAuditLog(ctx context.Context, cfg *config.Config, store *state.S
 				// The audit record names the connecting client.
 				Attribution: admission.AttributionHTTPPeer,
 			}
-			newest[ip].stamp(&f, ProducerModSecAuditScan)
+			newest[ip].stamp(&f, checkpolicy.ProducerModSecAuditScan)
 			findings = append(findings, f)
 		}
 	}

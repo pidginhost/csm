@@ -611,7 +611,7 @@ The table below is generated from the check registry. It lists every registered 
 
 A class says how correlation treats a check when it fires. It does not say the check currently reaches Critical, that its owner is available on every panel, or how precise it is.
 
-Do not edit rows by hand. A test compares the table with the registry byte for byte and fails when a row is stale, missing or duplicated. Regenerate it with `go test ./internal/checks -run '^TestCorrelationDocumentation$' -args -update-correlation-docs`.
+Do not edit rows by hand. A test compares the table with the registry byte for byte and fails when a row is stale, missing or duplicated. Regenerate it with `go test ./internal/checkpolicy -run '^TestCorrelationDocumentation$' -args -update-correlation-docs`.
 
 Regeneration preserves the surrounding prose and marker line endings, even when they use CRLF. The generated block itself uses LF line endings.
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -57,7 +58,7 @@ func rangeOwner(t *testing.T, edit func(*ExecutionPolicy)) (*Owner, *ownerFixtur
 	opts.Policy, opts.WriteAudit = (&policyReader{p: policy}).read, sink.write
 	o := f.start(opts)
 	turn(t, o)
-	checks.SetResponseAdmission(o)
+	checks.SetResponseAdmission(checks.AdmitFindings(o))
 	t.Cleanup(func() { checks.SetResponseAdmission(nil) })
 	legacy := &legacySubnets{}
 	checks.SetIPBlocker(legacy)
@@ -82,12 +83,12 @@ func spray(t *testing.T, o *Owner, f *ownerFixture) {
 	finding := alert.Finding{
 		Check: "mail_subnet_spray", Severity: alert.Critical, Timestamp: at, CIDRs: []string{testRange},
 		Message:     "Mail password spray from " + testRange,
-		Observation: alert.Observation{Producer: string(checks.ProducerMailJournal), Stream: "maillog", Cursor: "crossing", ObservedAt: at},
+		Observation: alert.Observation{Producer: string(checkpolicy.ProducerMailJournal), Stream: "maillog", Cursor: "crossing", ObservedAt: at},
 	}
 	for i := 1; i <= 3; i++ {
 		finding.SprayConstituents = append(finding.SprayConstituents, alert.SprayConstituent{
 			Address: fmt.Sprintf("198.51.100.%d", i), LastSeen: at,
-			Observation: alert.Observation{Producer: string(checks.ProducerMailJournal), Stream: "maillog", Cursor: fmt.Sprintf("line-%d", i), ObservedAt: at},
+			Observation: alert.Observation{Producer: string(checkpolicy.ProducerMailJournal), Stream: "maillog", Cursor: fmt.Sprintf("line-%d", i), ObservedAt: at},
 			Attribution: admission.AttributionPeer,
 		})
 	}
@@ -524,7 +525,7 @@ func TestOwnerAppliesExecutableASNCrawlRange(t *testing.T) {
 	at := f.host.now()
 	crawl := alert.Finding{Check: "http_asn_crawl", Severity: alert.Critical, Timestamp: at, Message: "crawl", CIDRs: []string{testRange},
 		SprayConstituents: []alert.SprayConstituent{{Address: "198.51.100.7", LastSeen: at, Attribution: admission.AttributionHTTPPeer,
-			Observation: alert.Observation{Producer: string(checks.ProducerDomlogScan), Stream: "domlog", Cursor: "crawl", ObservedAt: at}}}}
+			Observation: alert.Observation{Producer: string(checkpolicy.ProducerDomlogScan), Stream: "domlog", Cursor: "crawl", ObservedAt: at}}}}
 	checks.AutoBlockIPs(cfg, []alert.Finding{crawl})
 	if err := o.do(o.drain); err != nil {
 		t.Fatal(err)
