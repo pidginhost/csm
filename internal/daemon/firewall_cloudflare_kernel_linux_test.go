@@ -74,8 +74,8 @@ func TestKernelCloudflareOffDoesNotClaimCoverage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := cloudflareCoverageSuffix(engine, "192.0.2.9"); (got != "") != enabled {
-				t.Fatalf("cloudflare.enabled=%v, reply suffix %q", enabled, got)
+			if got := engine.CloudflareCovers("192.0.2.9"); got != enabled {
+				t.Fatalf("cloudflare.enabled=%v, covered = %v", enabled, got)
 			}
 		})
 	}

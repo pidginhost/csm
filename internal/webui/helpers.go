@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/integrity"
@@ -221,16 +222,7 @@ func validateAccountName(name string) error {
 // (loopback, private RFC 1918, link-local, multicast, unspecified, broadcast).
 // RFC 5737 documentation ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24)
 // are intentionally allowed.
-func parseAndValidateIP(s string) (net.IP, error) {
-	ip, err := parseRecordedIP(s)
-	if err != nil {
-		return nil, err
-	}
-	if ip.IsPrivate() {
-		return nil, fmt.Errorf("private address not allowed: %s", strings.TrimSpace(s))
-	}
-	return ip, nil
-}
+func parseAndValidateIP(s string) (net.IP, error) { return blockop.ParseBlockable(s) }
 
 // parseAllowIP validates an address for an allow action. A private address is
 // internal infrastructure: an allow rule does not stop CSM from flagging it,
@@ -246,40 +238,7 @@ func parseAllowIP(s string) (net.IP, error) {
 	return ip, nil
 }
 
-// parseRecordedIP accepts any address CSM can record as an attack source or
-// list in the firewall: the routable ones parseAndValidateIP accepts plus
-// private addresses, which internal hosts missing from infra_ips get recorded
-// under. Actions that only release an address use it.
-func parseRecordedIP(s string) (net.IP, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return nil, fmt.Errorf("IP address is required")
-	}
-
-	ip := net.ParseIP(s)
-	if ip == nil {
-		return nil, fmt.Errorf("invalid IP address: %s", s)
-	}
-
-	if ip.IsLoopback() {
-		return nil, fmt.Errorf("loopback address not allowed: %s", s)
-	}
-	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-		return nil, fmt.Errorf("link-local address not allowed: %s", s)
-	}
-	if ip.IsMulticast() {
-		return nil, fmt.Errorf("multicast address not allowed: %s", s)
-	}
-	if ip.IsUnspecified() {
-		return nil, fmt.Errorf("unspecified address not allowed: %s", s)
-	}
-	// Broadcast: 255.255.255.255
-	if ip.Equal(net.IPv4bcast) {
-		return nil, fmt.Errorf("broadcast address not allowed: %s", s)
-	}
-
-	return ip, nil
-}
+func parseRecordedIP(s string) (net.IP, error) { return blockop.ParseRecorded(s) }
 
 // validateCIDR parses a CIDR string and rejects overly broad prefixes
 // (/0 through /7; minimum allowed is /8).

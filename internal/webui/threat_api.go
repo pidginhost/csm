@@ -11,6 +11,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/attackdb"
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/store"
@@ -208,7 +209,7 @@ func (s *Server) apiThreatWhitelistIP(w http.ResponseWriter, r *http.Request) {
 
 	warning := ""
 	if s.blocker != nil {
-		warning = coveringSubnetWarning(s.blocker, req.IP)
+		warning = s.coveringSubnetWarning(req.IP)
 	}
 	detail := "permanent whitelist"
 	if warning != "" {
@@ -263,10 +264,11 @@ func (s *Server) apiThreatUnwhitelistIP(w http.ResponseWriter, r *http.Request) 
 	// matched nothing and still answered 200.
 	req.IP = parsedIP.String()
 
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
+	unlock := s.lockThreatActions()
+	defer unlock()
 	if tdb := checks.GetThreatDB(); tdb != nil {
 		if tdb.IsConfigWhitelisted(req.IP) {
+			unlock()
 			writeJSONError(w, "IP is managed by reputation.whitelist; edit the config and reload", http.StatusConflict)
 			return
 		}
@@ -276,6 +278,7 @@ func (s *Server) apiThreatUnwhitelistIP(w http.ResponseWriter, r *http.Request) 
 	if s.blocker != nil {
 		if remover, ok := s.blocker.(allowRemover); ok {
 			if err := remover.RemoveAllowIP(req.IP); err != nil {
+				unlock()
 				s.auditLog(r, "unwhitelist_ip_failed", req.IP, err.Error())
 				writeJSONError(w, "Remove firewall allow rule: "+err.Error(), http.StatusInternalServerError)
 				return
@@ -283,6 +286,7 @@ func (s *Server) apiThreatUnwhitelistIP(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	unlock()
 	s.auditLog(r, "unwhitelist_ip", req.IP, "removed from runtime whitelist and firewall allow list")
 	writeOK(w, map[string]interface{}{"ip": req.IP})
 }
@@ -325,16 +329,6 @@ func (s *Server) operatorBlockIP(w http.ResponseWriter, r *http.Request, permane
 		writeJSONError(w, "IP is required", http.StatusBadRequest)
 		return
 	}
-	parsedIP, err := parseAndValidateIP(req.IP)
-	if err != nil {
-		writeJSONError(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	// Every downstream key (firewall, threat DB, attack DB, audit) uses the
-	// canonical form; a padded or upper-case spelling validated but then
-	// matched nothing and still answered 200.
-	req.IP = parsedIP.String()
-
 	reason := manualBlockReason
 	ttl := manualBlockTTL
 	if permanent {
@@ -342,66 +336,58 @@ func (s *Server) operatorBlockIP(w http.ResponseWriter, r *http.Request, permane
 		ttl = 0
 	}
 
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
-	var actions []string
-
-	// 1. Block in firewall. A zero timeout is a permanent firewall block.
-	if s.blocker == nil {
-		writeJSONError(w, "firewall engine not available", http.StatusServiceUnavailable)
+	action := blockop.Begin(s.lifetimeBlocker(), s.incidentCorrelator)
+	defer action.End()
+	res, err := action.BlockAddress(blockop.BlockRequest{
+		IP:         req.IP,
+		Reason:     reason,
+		Source:     firewall.SourceWebUI,
+		TTL:        ttl,
+		KeepLonger: true,
+		Evidence:   true, // with the same lifetime as the block
+	})
+	action.End()
+	switch {
+	case errors.Is(err, firewall.ErrPermanentBlock), errors.Is(err, firewall.ErrLongerBlock):
+		writeJSONError(w, "block failed: "+err.Error(), http.StatusConflict)
+		return
+	case errors.Is(err, blockop.ErrUnavailable):
+		writeJSONError(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	case err != nil:
+		writeOperatorActionError(w, "block failed", err)
 		return
 	}
-	// Operator-initiated: bypass auto_response.dry_run gate.
-	if err := s.blockIPPreservingLifetime(req.IP, reason, ttl); err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, firewall.ErrPermanentBlock) || errors.Is(err, firewall.ErrLongerBlock) {
-			status = http.StatusConflict
-		}
-		writeJSONError(w, fmt.Sprintf("block failed: %v", err), status)
-		return
-	}
-	invalidateIPUndo(req.IP)
+	logRecordFailures(res.Failures...)
+	lifetime := "for 24h"
 	if permanent {
-		actions = append(actions, "blocked in firewall permanently")
-	} else {
-		actions = append(actions, "blocked in firewall for 24h")
+		lifetime = "permanently"
 	}
-
-	// 2. Record threat evidence with the same lifetime as the block.
-	if tdb := checks.GetThreatDB(); tdb != nil {
-		if permanent {
-			tdb.AddPermanent(req.IP, reason)
-			actions = append(actions, "added to threat DB permanently")
-		} else {
-			tdb.AddOperatorTemporary(req.IP, reason, ttl)
-			actions = append(actions, "added to threat DB for 24h")
-		}
+	actions := []string{"blocked in firewall " + lifetime}
+	if res.ThreatRecorded {
+		actions = append(actions, "added to threat DB "+lifetime)
 	}
-
-	// 3. Record in attack DB
-	if adb := attackdb.Global(); adb != nil {
-		adb.MarkBlocked(req.IP)
+	if res.AttackRecorded {
 		actions = append(actions, "recorded in attack DB")
 	}
-
 	if permanent {
-		s.auditLog(r, "block_ip_permanent", req.IP, "manual permanent block")
+		s.auditLog(r, "block_ip_permanent", res.IP, "manual permanent block")
 	} else {
-		s.auditLog(r, "block_ip", req.IP, "manual block 24h")
+		s.auditLog(r, "block_ip", res.IP, "manual block 24h")
 	}
-	writeOK(w, map[string]interface{}{
-		"ip":        req.IP,
-		"permanent": permanent,
-		"actions":   actions,
-	})
+	reply := operatorActionReply(res)
+	reply["permanent"] = permanent
+	reply["actions"] = actions
+	writeOK(w, reply)
 }
 
 // lockThreatActions serializes operator actions. The returned unlock may be
 // called more than once: a handler defers it and also calls it before slow
 // work that must not hold up the other actions.
 func (s *Server) lockThreatActions() (unlock func()) {
-	s.threatActionMu.Lock()
-	return sync.OnceFunc(s.threatActionMu.Unlock)
+	mu := blockop.ActionMutex()
+	mu.Lock()
+	return sync.OnceFunc(mu.Unlock)
 }
 
 // POST /api/v1/threat/clear-ip - unblock + clear from all DBs without whitelisting.
@@ -443,7 +429,7 @@ func (s *Server) releaseIP(ip string, rel ipRelease) ([]string, error) {
 // netblock-history lock so the history cleanup is one operator action with
 // the firewall change. The bool distinguishes a completed release with a
 // cleanup error from a failed release. Only completed releases get undo.
-// The caller holds threatActionMu and flushes cPHulk's login history
+// The caller holds the operator lock and flushes cPHulk's login history
 // after releasing it.
 func (s *Server) releaseIPLocked(ip string, rel ipRelease) ([]string, bool, error) {
 	var actions []string
@@ -786,12 +772,12 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 		ips = append(ips, ipStr)
 	}
 
-	unlock := s.lockThreatActions()
-	defer unlock()
 	if blockAction && s.blocker == nil {
 		writeJSONError(w, "firewall engine not available", http.StatusServiceUnavailable)
 		return
 	}
+	unlock := s.lockThreatActions()
+	defer unlock()
 	// Permanence follows the operator action, never a per-IP request field.
 	permanent := req.Action == "block_permanent"
 	blockReason := bulkBlockReason
@@ -807,6 +793,7 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 	if !blockAction {
 		var err error
 		if priorState, err = s.whitelistPriorState(ips); err != nil {
+			unlock()
 			writeJSONError(w, "Read firewall state: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -817,6 +804,7 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 	count := 0
 	succeeded := make([]string, 0, len(req.IPs))
 	var removedThreats []undoThreatRow
+	var undoFailures []error
 	expectedThreats := make(map[string]time.Time)
 	for _, ipStr := range ips {
 		switch {
@@ -834,7 +822,9 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 			if after != nil {
 				expectedBlocks[ipStr] = *after
 			}
-			invalidateIPUndo(ipStr)
+			if err := invalidateIPUndo(ipStr); err != nil {
+				undoFailures = append(undoFailures, err)
+			}
 			// Capture whatever evidence is already on file so the undo
 			// restores it instead of dropping an older permanent row this
 			// block did not create.
@@ -888,7 +878,7 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 				priorWhitelist[ipStr] = until
 			}
 			if s.blocker != nil {
-				if warning := coveringSubnetWarning(s.blocker, ipStr); warning != "" {
+				if warning := s.coveringSubnetWarning(ipStr); warning != "" {
 					warnings = append(warnings, ipStr+": "+warning)
 				}
 			}
@@ -896,17 +886,6 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 			count++
 		}
 	}
-
-	auditDetail := ""
-	if blockAction {
-		auditDetail = "24h block"
-		if permanent {
-			auditDetail = "permanent block"
-		}
-		auditDetail += ": "
-	}
-	auditDetail += strings.Join(succeeded, ", ")
-	s.auditLog(r, "threat_bulk_"+req.Action, fmt.Sprintf("%d IPs", count), auditDetail)
 
 	var undoToken string
 	if count > 0 {
@@ -922,7 +901,8 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 			summary = fmt.Sprintf("Whitelisted %d IPs", count)
 			action = "threat_bulk_whitelist"
 		}
-		undoToken = s.recordUndoEntry(r, action, inverse, summary,
+		var err error
+		undoToken, err = s.appendUndoEntry(r, action, inverse, summary,
 			undoPayloadIPs{
 				IPs: succeeded, BlockSnapshot: true,
 				RestoreThreats: removedThreats, ExpectedThreats: expectedThreats,
@@ -930,8 +910,22 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 				RestoreAllows: priorAllows, ExpectedAllows: expectedAllows,
 				RestoreWhitelist: priorWhitelist,
 			})
+		if err != nil {
+			undoFailures = append(undoFailures, err)
+		}
 	}
 	unlock()
+	logRecordFailures(undoFailures...)
+	auditDetail := ""
+	if blockAction {
+		auditDetail = "24h block"
+		if permanent {
+			auditDetail = "permanent block"
+		}
+		auditDetail += ": "
+	}
+	auditDetail += strings.Join(succeeded, ", ")
+	s.auditLog(r, "threat_bulk_"+req.Action, fmt.Sprintf("%d IPs", count), auditDetail)
 	if !blockAction {
 		_ = flushCphulkIPs(succeeded) // best effort
 	}

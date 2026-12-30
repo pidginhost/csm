@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pidginhost/csm/internal/blockop"
 )
 
 // hangingWhmapi1 puts a whmapi1 on PATH that records its arguments and then
@@ -47,6 +49,10 @@ func TestCphulkFlushDoesNotHoldTheActionLock(t *testing.T) {
 	}{
 		{"unblock", "ip=" + a + " ", func(_ *testing.T, s *Server) func() int {
 			return func() int { return postJSON(s.apiUnblockIP, `{"ip":"`+a+`"}`).Code }
+		}},
+		{"unban", "ip=" + a + " ", func(_ *testing.T, s *Server) func() int {
+			s.blocker = newFullBlocker()
+			return func() int { return postJSON(s.apiFirewallUnban, `{"ip":"`+a+`"}`).Code }
 		}},
 		{"bulk unblock", "ip=" + a + " ip-1=" + b + " ", func(_ *testing.T, s *Server) func() int {
 			return func() int { return postJSON(s.apiUnblockBulk, `{"ips":["`+a+`","`+b+`"]}`).Code }
@@ -91,9 +97,9 @@ func TestCphulkFlushDoesNotHoldTheActionLock(t *testing.T) {
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
-			free := s.threatActionMu.TryLock()
+			free := blockop.ActionMutex().TryLock()
 			if free {
-				s.threatActionMu.Unlock()
+				blockop.ActionMutex().Unlock()
 			}
 			release()
 			if status := <-done; status != http.StatusOK {

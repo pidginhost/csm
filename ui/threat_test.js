@@ -105,6 +105,18 @@ test('24h block still calls the 24h endpoint', async () => {
     assert.equal(posts(page, '/api/v1/threat/block-ip-permanent').length, 0);
 });
 
+test('a live block with a warning shows both the action and the warning', async () => {
+    const { page, log } = await threatPage([attacker('192.0.2.11')]);
+    page.document.querySelector('.quick-block-btn[data-ip="192.0.2.11"]').click();
+    await settle();
+    const warning = 'Cloudflare edges still reach 80/443';
+    page.respond('/api/v1/threat/block-ip', 200, { ok: true, actions: ['blocked in firewall for 24h'], warning });
+    await settle();
+    assert.deepEqual(log.toasts, [{
+        message: 'IP 192.0.2.11 blocked for 24h.\n\nActions: blocked in firewall for 24h\n\n' + warning, kind: 'warning'
+    }]);
+});
+
 test('cancelling single and bulk blocks sends nothing and stays silent', async () => {
     const { page, log } = await threatPage([attacker('192.0.2.12')], { cancel: true });
     page.document.querySelector('.quick-block-perm-btn[data-ip="192.0.2.12"]').click();

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/state"
@@ -72,27 +73,29 @@ type undoThreatRow struct {
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
 }
 
-// recordUndoEntry persists an undo entry for the operator who issued r and
-// returns the new entry's ID. The ID lets the calling handler surface the
-// undo token to the client in the same response. Any store error is logged
-// and swallowed so a bulk action never fails just because the undo queue
-// could not be encoded or written.
+// Undo is best effort. Callers holding the operator lock use appendUndoEntry
+// directly so they can log the error after releasing the lock.
 func (s *Server) recordUndoEntry(r *http.Request, action, inverse, summary string, payload undoPayloadIPs) string {
+	id, err := s.appendUndoEntry(r, action, inverse, summary, payload)
+	logRecordFailures(err)
+	return id
+}
+
+func (s *Server) appendUndoEntry(r *http.Request, action, inverse, summary string, payload undoPayloadIPs) (string, error) {
 	if r == nil {
-		return ""
+		return "", nil
 	}
 	opkey := s.operatorKey(r)
 	if opkey == "" {
-		return ""
+		return "", nil
 	}
 	sdb := store.Global()
 	if sdb == nil {
-		return ""
+		return "", nil
 	}
 	raw, err := encodeUndoPayload(payload)
 	if err != nil {
-		log.Printf("webui: encode undo entry: %v", err)
-		return ""
+		return "", fmt.Errorf("encode undo entry: %w", err)
 	}
 	entry, err := sdb.AppendUndoEntry(opkey, store.UndoEntry{
 		Targets: undoTargets(payload),
@@ -102,10 +105,9 @@ func (s *Server) recordUndoEntry(r *http.Request, action, inverse, summary strin
 		Summary: summary,
 	})
 	if err != nil {
-		log.Printf("webui: record undo entry: %v", err)
-		return ""
+		return "", fmt.Errorf("record undo entry: %w", err)
 	}
-	return entry.ID
+	return entry.ID, nil
 }
 
 // undoTargets names what an undo entry acts on: its IPs, or the finding keys
@@ -252,13 +254,13 @@ func (s *Server) apiUndoRun(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
-	unlock := s.lockThreatActions()
-	defer unlock()
 	sdb := store.Global()
 	if sdb == nil {
 		writeJSONError(w, "Store unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	unlock := s.lockThreatActions()
+	defer unlock()
 	var (
 		entry store.UndoEntry
 		ok    bool
@@ -273,16 +275,24 @@ func (s *Server) apiUndoRun(w http.ResponseWriter, r *http.Request) {
 		entry, ok, err = sdb.ConsumeUndoEntry(opkey, req.ID)
 	}
 	if err != nil {
+		unlock()
 		writeJSONError(w, "Store error", http.StatusInternalServerError)
 		return
 	}
 	if !ok {
+		unlock()
 		writeJSONError(w, "Undo window expired", http.StatusGone)
 		return
 	}
 
-	targets := strings.Join(entry.Targets, ", ")
+	// A finding dismissal can flush the whole finding store and never
+	// touches address state. Only IP inverses need the lock after consumption.
+	if entry.Inverse == undoInverseFindingUndismiss {
+		unlock()
+	}
 	resp, runErr := s.runUndoEntry(entry)
+	unlock()
+	targets := strings.Join(entry.Targets, ", ")
 	if runErr != nil {
 		// The entry is consumed and the inverse may have run part way, so the
 		// attempt is recorded even though it failed.
@@ -295,7 +305,6 @@ func (s *Server) apiUndoRun(w http.ResponseWriter, r *http.Request) {
 		detail += "; not undone: " + strings.Join(resp.Warnings, "; ")
 	}
 	s.auditLog(r, "undo_"+entry.Action, fmt.Sprintf("%d items", resp.Count), detail)
-	unlock()
 	_ = flushCphulkIPs(resp.unblocked) // best effort
 	writeJSON(w, resp)
 }
@@ -558,7 +567,7 @@ func (s *Server) undoBulkReblock(ips []string, reason string, timeout time.Durat
 		if _, err := parseAndValidateIP(ip); err != nil {
 			continue
 		}
-		if err := blockIPForOperator(s.blocker, ip, reason, timeout); err != nil {
+		if err := blockop.ForceBlock(s.blocker, ip, reason, firewall.SourceWebUI, timeout, false); err != nil {
 			warnings = append(warnings, ip+": "+err.Error())
 			continue
 		}

@@ -501,10 +501,10 @@ func (e *Engine) SetOperatorReleaseHook(fn func(ip string, kind ReleaseKind)) {
 	e.mu.Unlock()
 }
 
-// released runs the release hook for ip when err is nil. Callers defer it
-// before taking e.mu, so it runs once the lock is released.
+// A verified release must clear re-block markers even if audit delivery
+// failed. Callers defer this before taking e.mu so the hook can re-enter.
 func (e *Engine) released(ip string, kind ReleaseKind, err error) {
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrActionAuditPending) {
 		return
 	}
 	e.mu.Lock()

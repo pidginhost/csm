@@ -128,7 +128,7 @@ Either credential also removes subnet blocks that CSM added automatically outsid
 - An unban-scope caller keeps a confirmed admission range, also listed in `subnets_kept`. The range replaced the shorter address blocks inside it, so removing it would reopen all of them. The address stays dropped until an admin unbans it or the range expires.
 - Operator descriptions do not grant automatic-unban eligibility.
 - Older subnet entries without recorded automatic ownership are also kept, even if their source label says automatic. They expire normally, or you can remove them explicitly through the admin-only subnet removal endpoint.
-- If a subnet changes during the request, CSM leaves the replacement intact and returns HTTP 500 with a retry message.
+- If a subnet changes during the request, CSM leaves the replacement intact and returns HTTP 500. It suggests a retry only when no release audit is pending.
 
 #### When an unban fails
 
@@ -140,6 +140,8 @@ Either credential also removes subnet blocks that CSM added automatically outsid
 | A covering automatic subnet needs removal, on a backend without conditional subnet removal | HTTP 501. |
 
 The cPHulk flush remains best effort and runs only after the firewall removals succeed.
+
+When an audit record is pending, a successful unban includes `warning`. If a later subnet removal fails, the error names the subnet and says the IP release took effect. Do not repeat the release.
 
 ### Read-only MCP endpoint
 
@@ -1764,6 +1766,8 @@ In `/api/v1/threat/top-attackers`, `ip` is an IPv6 /64 in CIDR form, such as `20
 
 `POST /api/v1/threat/block-ip`, the 24 hour block, returns `409 Conflict` when the address already has a permanent or longer firewall block. Unblock the address explicitly before you shorten its lifetime.
 
+Both single-address Threat block routes list completed updates in `actions`. A successful block can include a `warning` if Cloudflare still carries web traffic from the address or an audit record is pending. Do not repeat the block.
+
 Bulk actions use `action: "block"`, `"block_permanent"`, or `"whitelist"`.
 
 - Refused blocks are excluded from `count` and explained in `warnings`.
@@ -1791,6 +1795,8 @@ POST /api/v1/firewall/flush          Clear all blocks
 POST /api/v1/firewall/unban          Unblock IP + flush cphulk; admin or unban scope
 POST /api/v1/firewall/cphulk-clear   Flush cphulk bans only
 ```
+
+`block-ip` and `unblock-ip` return `warning` when the change is live but an audit record is pending or the change has limited effect. For example, Cloudflare still carries web traffic from a blocked address, or a blocked subnet still drops an unblocked one. Do not repeat the request.
 
 The audit log reports each `timestamp` as an RFC 3339 instant in UTC, and the block or allow lifetime as `duration_seconds`. Blocked addresses, subnets and allow rules carry `expires_at`, which is left out for a permanent entry.
 
@@ -2199,7 +2205,7 @@ A non-empty response of `GET /api/v1/undo/pending` has this shape:
 }
 ```
 
-`POST /api/v1/undo/run` returns `{ok, action, inverse, count, warnings}`. `warnings` names each address that was not put back, with the reason, and `count` leaves it out. When the firewall refuses every address, the reply is HTTP 500 with the reasons in `error`. It returns `410 Gone` when the entry is missing, already consumed, retired by a later Web UI action on one of its addresses, or past its 30-second TTL.
+`POST /api/v1/undo/run` returns `{ok, action, inverse, count, warnings}`. `warnings` names each address that was not put back, with the reason, and `count` leaves it out. When the firewall refuses every address, the reply is HTTP 500 with the reasons in `error`. It returns `410 Gone` when the entry is missing, already consumed, retired or past its 30-second TTL. A later Web UI action or a single-address CLI block or unblock on any of its addresses retires the entry.
 
 The recognized inverse action keys are `threat_bulk_unblock`, `threat_bulk_block`, `threat_bulk_unwhitelist`, `threat_bulk_whitelist`, `firewall_bulk_reblock` and `finding_undismiss`. Other bulk actions, such as quarantine delete and generic fix, return no undo token because they have no clean inverse.
 

@@ -17,6 +17,7 @@ import (
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/atomicio"
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/control"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -110,7 +111,7 @@ func (c *ControlListener) handleFirewallDenyFile(argsRaw json.RawMessage) (any, 
 			continue
 		}
 		// Operator-initiated batch: bypass auto_response.dry_run gate.
-		if err := operatorForceBlock(c.d.fwEngine, ip, reason, 0); err != nil {
+		if err := blockop.ForceBlock(c.d.fwEngine, ip, reason, firewall.SourceCLI, 0, false); err != nil {
 			failed++
 			continue
 		}

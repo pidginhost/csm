@@ -42,8 +42,8 @@ func TestFirewallStartupDoesNotRetryStatePreservationFailure(t *testing.T) {
 		},
 		delays: []time.Duration{0, 0},
 	})
-	if attempts != 1 || d.fwEngine != nil || d.AutomationStatus().FirewallStartupError == "" {
-		t.Fatalf("unsafe retry after a state refusal: attempts=%d engine=%p error=%q", attempts, d.fwEngine, d.fwStartupError)
+	if attempts != 1 || d.fwEngine != nil || d.operatorFW != nil || d.AutomationStatus().FirewallStartupError == "" {
+		t.Fatalf("unsafe retry after a state refusal: attempts=%d engine=%p operator=%p error=%q", attempts, d.fwEngine, d.operatorFW, d.fwStartupError)
 	}
 }
 
@@ -77,7 +77,7 @@ func TestFirewallStartupPublishesRecoveredEngine(t *testing.T) {
 	d.startFirewallUsing(firewallStartupOps{
 		newEngine: firewall.NewEngine,
 		apply: func(engine *firewall.Engine) error {
-			if d.fwEngine != nil {
+			if d.fwEngine != nil || d.operatorFW != nil {
 				t.Fatal("engine published before successful apply")
 			}
 			attempts = append(attempts, engine)
@@ -94,8 +94,8 @@ func TestFirewallStartupPublishesRecoveredEngine(t *testing.T) {
 		},
 		delays: []time.Duration{0, 0},
 	})
-	if len(attempts) != 3 || d.fwEngine != attempts[2] {
-		t.Fatalf("successful engine was not published after three attempts: %v", attempts)
+	if len(attempts) != 3 || d.fwEngine != attempts[2] || d.operatorFW != attempts[2] {
+		t.Fatalf("successful engine was not published after three attempts: engine=%p operator=%p attempts=%v", d.fwEngine, d.operatorFW, attempts)
 	}
 	if attempts[0] == attempts[1] || attempts[1] == attempts[2] || attempts[0] == attempts[2] {
 		t.Fatal("startup reused an engine after a failed transaction")

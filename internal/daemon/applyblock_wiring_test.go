@@ -16,6 +16,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/blockdigest"
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/challenge"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
@@ -171,7 +172,10 @@ func blockOutcomeValue(t *testing.T, outcome, source string) float64 {
 	return 0
 }
 
-type stubForceBlocker struct{ err error }
+type stubForceBlocker struct {
+	blockop.Firewall
+	err error
+}
 
 func (b stubForceBlocker) BlockIPForce(string, string, string, time.Duration) error { return b.err }
 
@@ -179,15 +183,15 @@ func (b stubForceBlocker) BlockIPForce(string, string, string, time.Duration) er
 // see every block source, not only auto-response.
 func TestOperatorForceBlockCountsMetric(t *testing.T) {
 	before := blockOutcomeValue(t, "live", checks.BlockSourceCLI)
-	if err := operatorForceBlock(stubForceBlocker{}, "203.0.113.73", "r", 0); err != nil {
-		t.Fatalf("operatorForceBlock: %v", err)
+	if err := blockop.ForceBlock(stubForceBlocker{}, "203.0.113.73", "r", firewall.SourceCLI, 0, false); err != nil {
+		t.Fatalf("ForceBlock: %v", err)
 	}
 	if got := blockOutcomeValue(t, "live", checks.BlockSourceCLI); got != before+1 {
 		t.Fatalf("live/cli = %v, want %v", got, before+1)
 	}
 
 	beforeErr := blockOutcomeValue(t, "error", checks.BlockSourceCLI)
-	if err := operatorForceBlock(stubForceBlocker{err: errors.New("engine down")}, "203.0.113.74", "r", 0); err == nil {
+	if err := blockop.ForceBlock(stubForceBlocker{err: errors.New("engine down")}, "203.0.113.74", "r", firewall.SourceCLI, 0, false); err == nil {
 		t.Fatal("expected error passthrough")
 	}
 	if got := blockOutcomeValue(t, "error", checks.BlockSourceCLI); got != beforeErr+1 {
@@ -195,7 +199,10 @@ func TestOperatorForceBlockCountsMetric(t *testing.T) {
 	}
 }
 
-type sourceForceBlocker struct{ source *string }
+type sourceForceBlocker struct {
+	blockop.Firewall
+	source *string
+}
 
 func (b sourceForceBlocker) BlockIPForce(_, _, source string, _ time.Duration) error {
 	*b.source = source
@@ -205,7 +212,7 @@ func (b sourceForceBlocker) BlockIPForce(_, _, source string, _ time.Duration) e
 // A CLI block keeps its source whatever reason the operator typed.
 func TestOperatorForceBlockNamesTheCLI(t *testing.T) {
 	var source string
-	if err := operatorForceBlock(sourceForceBlocker{&source}, "203.0.113.75", "auto-block copied by hand", 0); err != nil {
+	if err := blockop.ForceBlock(sourceForceBlocker{source: &source}, "203.0.113.75", "auto-block copied by hand", firewall.SourceCLI, 0, false); err != nil {
 		t.Fatal(err)
 	}
 	if source != firewall.SourceCLI {

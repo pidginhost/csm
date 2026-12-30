@@ -6,7 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/metrics"
 )
 
@@ -31,10 +33,10 @@ func webBlockOutcomeValue(t *testing.T, outcome, source string) float64 {
 
 // Web UI operator blocks report into the shared firewall outcome metric so
 // dashboards see every block source.
-func TestBlockIPForOperatorCountsMetric(t *testing.T) {
+func TestWebUIForceBlockCountsMetric(t *testing.T) {
 	before := webBlockOutcomeValue(t, "live", checks.BlockSourceWebUI)
-	if err := blockIPForOperator(newFullBlocker(), "203.0.113.75", "manual block", 0); err != nil {
-		t.Fatalf("blockIPForOperator: %v", err)
+	if err := blockop.ForceBlock(newFullBlocker(), "203.0.113.75", "manual block", firewall.SourceWebUI, 0, false); err != nil {
+		t.Fatalf("ForceBlock: %v", err)
 	}
 	if got := webBlockOutcomeValue(t, "live", checks.BlockSourceWebUI); got != before+1 {
 		t.Fatalf("live/web_ui = %v, want %v", got, before+1)

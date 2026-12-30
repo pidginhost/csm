@@ -26,6 +26,7 @@ import (
 	"github.com/pidginhost/csm/internal/attackdb"
 	"github.com/pidginhost/csm/internal/auditd"
 	"github.com/pidginhost/csm/internal/blockdigest"
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/broadcast"
 	"github.com/pidginhost/csm/internal/challenge"
 	"github.com/pidginhost/csm/internal/checks"
@@ -99,6 +100,7 @@ type Daemon struct {
 	ipList           *challenge.IPList
 	challengeGate    challenge.PortGate
 	fwEngine         *firewall.Engine
+	operatorFW       blockop.Firewall // fwEngine for operator block and unblock; nil while the firewall is off
 	// blockEngine is fwEngine published for the admission owner, which
 	// starts before the firewall and reads it on its own goroutine.
 	blockEngine atomic.Pointer[firewall.Engine]
@@ -829,6 +831,10 @@ func (d *Daemon) setFirewallEngine(engine *firewall.Engine) {
 		holdFirewallBatchesForWindow(d.cfg.StatePath, engine)
 	}
 	d.fwEngine = engine
+	d.operatorFW = nil
+	if engine != nil {
+		d.operatorFW = engine
+	}
 	d.blockEngine.Store(engine)
 	d.fwActions = nil
 	if boundary, ok := any(engine).(firewallActionBoundary); ok {

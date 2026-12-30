@@ -22,6 +22,7 @@ import (
 	"unicode"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/health"
@@ -1262,54 +1263,34 @@ func (s *Server) apiBlockIP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "IP is required", http.StatusBadRequest)
 		return
 	}
-	parsedIP, err := parseAndValidateIP(req.IP)
-	if err != nil {
-		writeJSONError(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	// Audit, incident and threat records key on the canonical spelling.
-	req.IP = parsedIP.String()
 	if req.Reason == "" {
 		req.Reason = "Blocked via CSM Web UI"
 	}
-
 	dur, err := parseDuration(req.Duration)
 	if err != nil {
 		writeJSONError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-
-	if s.blocker == nil {
-		writeJSONError(w, "Firewall engine not available", http.StatusServiceUnavailable)
-		return
-	}
-	// Operator-initiated: bypass auto_response.dry_run gate.
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
-	if err := blockIPForOperator(s.blocker, req.IP, req.Reason, dur); err != nil {
-		writeJSONError(w, fmt.Sprintf("Block failed: %v", err), http.StatusInternalServerError)
-		return
-	}
-	invalidateIPUndo(req.IP)
-
-	s.auditLog(r, "block_ip", req.IP, req.Reason)
-	// A failure to annotate must not turn a successful block into an error:
-	// the address is blocked either way, and a stale incident id is the
-	// operator's tab being out of date, not a fault worth refusing.
 	var incidentID string
-	if json.Unmarshal(req.IncidentID, &incidentID) == nil && incidentID != "" && s.incidentCorrelator != nil {
-		if err := s.incidentCorrelator.RecordOperatorBlock(incidentID, req.IP, dur); err != nil {
-			log.Printf("webui: could not note an operator block on incident %s: %v",
-				safeLogString(incidentID), err)
-		}
+	_ = json.Unmarshal(req.IncidentID, &incidentID) // a malformed ID only loses the note
+
+	action := s.beginOperatorAction()
+	defer action.End()
+	res, err := action.BlockAddress(blockop.BlockRequest{
+		IP:         req.IP,
+		Reason:     req.Reason,
+		Source:     firewall.SourceWebUI,
+		TTL:        dur,
+		IncidentID: incidentID,
+	})
+	action.End()
+	if err != nil {
+		writeOperatorActionError(w, "Block failed", err)
+		return
 	}
-	resp := map[string]interface{}{"ip": req.IP}
-	// The input chain accepts Cloudflare edges on 80/443 before the blocked
-	// drop, so a block of a covered IP does not stop its web traffic.
-	if cc, ok := s.blocker.(cloudflareChecker); ok && cc.CloudflareCovers(req.IP) {
-		resp["warning"] = firewall.CloudflareCoverageWarning
-	}
-	writeOK(w, resp)
+	logRecordFailures(res.Failures...)
+	s.auditLog(r, "block_ip", res.IP, req.Reason)
+	writeOK(w, operatorActionReply(res))
 }
 
 // apiUnblockIP removes an IP from the firewall + cphulk.
@@ -1328,32 +1309,21 @@ func (s *Server) apiUnblockIP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	parsedIP, err := parseRecordedIP(req.IP)
+	action := s.beginOperatorAction()
+	defer action.End()
+	res, err := action.UnblockAddress(blockop.UnblockRequest{IP: req.IP, Source: firewall.SourceWebUI})
+	action.End()
 	if err != nil {
-		writeJSONError(w, err.Error(), http.StatusBadRequest)
+		writeOperatorActionError(w, "Unblock failed", err)
 		return
 	}
-
-	req.IP = parsedIP.String()
-	unlock := s.lockThreatActions()
-	defer unlock()
-	if s.blocker == nil {
-		writeJSONError(w, "Firewall engine not available", http.StatusServiceUnavailable)
-		return
-	}
-	if err := s.blocker.UnblockIP(req.IP); err != nil {
-		writeJSONError(w, fmt.Sprintf("Unblock failed: %v", err), http.StatusInternalServerError)
-		return
-	}
-	checks.DropAutoBlockThreatRow(req.IP)
-
-	s.auditLog(r, "unblock_ip", req.IP, "manual unblock via UI")
+	logRecordFailures(res.Failures...)
+	s.auditLog(r, "unblock_ip", res.IP, "manual unblock via UI")
 
 	// Also flush from cphulk (cPanel brute force detector); best effort,
 	// the unblock is what was asked.
-	unlock()
-	_ = flushCphulk(req.IP)
-	writeOK(w, map[string]interface{}{"ip": req.IP})
+	_ = flushCphulk(res.IP)
+	writeOK(w, operatorActionReply(res))
 }
 
 // apiUnblockBulk unblocks multiple IPs at once.
@@ -1376,13 +1346,13 @@ func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "IPs must be 1-500 items", http.StatusBadRequest)
 		return
 	}
-	unlock := s.lockThreatActions()
-	defer unlock()
 	if s.blocker == nil {
 		writeJSONError(w, "Firewall engine not available", http.StatusServiceUnavailable)
 		return
 	}
 
+	unlock := s.lockThreatActions()
+	defer unlock()
 	priorBlocks := make(map[string]firewall.BlockedEntry)
 	seen := make(map[string]bool, len(req.IPs))
 
@@ -1414,14 +1384,14 @@ func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
 			removedThreats = append(removedThreats, row)
 		}
 		checks.DropAutoBlockThreatRow(ip)
-		s.auditLog(r, "unblock_ip", ip, "bulk unblock via UI")
 		unblocked = append(unblocked, ip)
 		succeeded++
 	}
 
 	var undoToken string
+	var undoErr error
 	if succeeded > 0 {
-		undoToken = s.recordUndoEntry(r, "firewall_bulk_unblock", undoInverseFirewallUnblock,
+		undoToken, undoErr = s.appendUndoEntry(r, "firewall_bulk_unblock", undoInverseFirewallUnblock,
 			fmt.Sprintf("Unblocked %d IPs", succeeded),
 			undoPayloadIPs{
 				IPs:            unblocked,
@@ -1431,6 +1401,10 @@ func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
 			})
 	}
 	unlock()
+	logRecordFailures(undoErr)
+	for _, ip := range unblocked {
+		s.auditLog(r, "unblock_ip", ip, "bulk unblock via UI")
+	}
 	_ = flushCphulkIPs(unblocked) // best effort: the unblocks are what was asked
 
 	fields := map[string]interface{}{
@@ -1925,7 +1899,7 @@ func flushCphulk(ip string) error {
 // firewall action starts one whmapi1 process instead of one per address.
 // It returns whmapi1's failure, including whmapi1 not being installed, so
 // a caller reports the flush only when it ran. whmapi1 can be slow or hang,
-// so callers release threatActionMu first.
+// so callers release the operator lock first.
 func flushCphulkIPs(ips []string) error {
 	args := []string{"flush_cphulk_login_history_for_ips"}
 	valid := 0

@@ -3,6 +3,7 @@ package checks
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -230,6 +231,10 @@ func (db *ThreatDB) LookupMatch(ip string) (ThreatMatch, bool) {
 // Called for deliberate operator blocks - persists across restarts and
 // never expires. Upgrades an existing temp entry to permanent.
 func (db *ThreatDB) AddPermanent(ip, reason string) {
+	_, _ = db.addPermanent(ip, reason)
+}
+
+func (db *ThreatDB) addPermanent(ip, reason string) (bool, error) {
 	db.writeMu.Lock()
 	defer db.writeMu.Unlock()
 	db.mu.Lock()
@@ -241,24 +246,25 @@ func (db *ThreatDB) AddPermanent(ip, reason string) {
 	db.mu.Unlock()
 
 	if sdb := store.Global(); sdb != nil {
-		_ = sdb.AddPermanentBlock(ip, reason)
-		return
+		err := sdb.AddPermanentBlock(ip, reason)
+		return err == nil, err
 	}
 
 	// Only append to the flat-file fallback if this is a new local IP. A temp
 	// entry or feed-owned entry upgrading to operator evidence must still
 	// append, or the operator block would disappear after restart.
 	if exists && !wasTemp && !wasFeed {
-		return
+		return false, nil
 	}
 
 	// Fallback: flat-file permanent.txt.
 	f, err := os.OpenFile(filepath.Join(db.dbPath, "permanent.txt"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
-		return
+		return false, err
 	}
-	defer func() { _ = f.Close() }()
-	fmt.Fprintf(f, "%s # %s [%s]\n", ip, reason, time.Now().Format("2006-01-02"))
+	_, err = fmt.Fprintf(f, "%s # %s [%s]\n", ip, reason, time.Now().Format("2006-01-02"))
+	err = errors.Join(err, f.Close())
+	return err == nil, err
 }
 
 // AddTemporary records an auto-blocked IP for the lifetime of its firewall
@@ -335,11 +341,25 @@ func (db *ThreatDB) AddTemporaryBatchFrom(choose func() []store.PermanentBlockEn
 // but lapses with the block, so a mistaken 24h block of a customer address
 // does not leave it permanently malicious.
 func (db *ThreatDB) AddOperatorTemporary(ip, reason string, ttl time.Duration) {
-	db.addExpiring(ip, reason, ttl, true, func(expiresAt time.Time) {
+	if ttl > 0 {
+		_, _ = db.RecordOperatorBlock(ip, reason, ttl)
+	}
+}
+
+// RecordOperatorBlock reports whether the block added evidence. A stronger
+// existing record stays in place. A failed write leaves the live evidence
+// in memory but must not be reported as a successful save.
+func (db *ThreatDB) RecordOperatorBlock(ip, reason string, ttl time.Duration) (bool, error) {
+	if ttl == 0 {
+		return db.addPermanent(ip, reason)
+	}
+	var err error
+	expiry := db.addExpiring(ip, reason, ttl, true, func(expiresAt time.Time) {
 		if sdb := store.Global(); sdb != nil {
-			_ = sdb.AddOperatorTempBlock(ip, reason, expiresAt)
+			err = sdb.AddOperatorTempBlock(ip, reason, expiresAt)
 		}
 	})
+	return !expiry.IsZero() && err == nil, err
 }
 
 func (db *ThreatDB) addExpiring(ip, reason string, ttl time.Duration, operator bool, persist func(time.Time)) time.Time {
@@ -401,6 +421,10 @@ func (db *ThreatDB) forgetTempLocked(ip string) {
 func (db *ThreatDB) RemoveTemporary(ip string) {
 	db.writeMu.Lock()
 	defer db.writeMu.Unlock()
+	db.removeTemporary(ip)
+}
+
+func (db *ThreatDB) removeTemporary(ip string) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	db.removeTemporaryLocked(ip)
@@ -436,16 +460,35 @@ func RemoveStoredTemporaryBlock(sdb *store.DB, ip string) error {
 // auto-block row that outlived the firewall block would let ip_reputation
 // re-flag the IP into a new block loop, so both the persisted row and the
 // in-memory temporary copy go.
-func DropAutoBlockThreatRow(ip string) {
+func DropAutoBlockThreatRow(ip string) { _ = RemoveAutoBlockThreatRow(ip, nil) }
+
+// RemoveAutoBlockThreatRow is DropAutoBlockThreatRow for a caller that
+// reports a stored row it could not remove. A blocker with a live state
+// view can distinguish a new block that already replaced the released one.
+func RemoveAutoBlockThreatRow(ip string, blocker IPBlocker) error {
 	if parsed := net.ParseIP(ip); parsed != nil {
 		ip = parsed.String()
 	}
+	// Order the check and both removals with applied batches. A batch
+	// delivering a later block either finished first or writes after us.
+	tdb := GetThreatDB()
+	if tdb != nil {
+		tdb.writeMu.Lock()
+		defer tdb.writeMu.Unlock()
+	}
+	blockedAgain := blocker != nil && blocker.IsBlocked(ip)
+	var err error
 	if sdb := store.Global(); sdb != nil {
-		_ = RemoveStoredTemporaryBlock(sdb, ip)
+		if blockedAgain {
+			// The release still superseded any earlier operator undo.
+			return sdb.InvalidateUndoTargets([]string{ip})
+		}
+		_, err = sdb.RemoveTemporaryBlock(ip)
 	}
-	if tdb := GetThreatDB(); tdb != nil {
-		tdb.RemoveTemporary(ip)
+	if tdb != nil && !blockedAgain {
+		tdb.removeTemporary(ip)
 	}
+	return err
 }
 
 // RemovePermanent removes an IP from the permanent blocklist and in-memory DB.

@@ -70,8 +70,9 @@ func TestFirewallSharedHelpersExposeNewCallers(t *testing.T) {
 	// These helpers do not establish an operator request themselves. A
 	// future automatic caller must be classified at its own entry point.
 	for _, site := range []string{
-		"internal/daemon/control_firewall_mutate.go:operatorForceBlock",
-		"internal/webui/server.go:blockIPForOperator",
+		"internal/blockop/blockop.go:Action.BlockAddress",
+		"internal/blockop/blockop.go:Action.UnblockAddress",
+		"internal/blockop/blockop.go:ForceBlock",
 		"internal/webui/block_lifetime.go:Server.blockIPPreservingLifetime",
 		"internal/webui/block_lifetime.go:Server.blockIPForUndo",
 		"internal/webui/block_lifetime.go:Server.unblockIPForUndo",

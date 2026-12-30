@@ -542,10 +542,12 @@ func (db *DB) TrackWAFBlock(source string) func() {
 	}
 }
 
-// MarkBlocked sets the auto-blocked flag on an IP record.
-func (db *DB) MarkBlocked(ip string) {
+// MarkBlocked reports whether an existing IP record now carries the block.
+// A pending WAF observation may still be rejected without creating a record.
+func (db *DB) MarkBlocked(ip string) bool {
 	db.mu.Lock()
-	if rec := db.records[ip]; rec == nil {
+	rec := db.records[ip]
+	if rec == nil {
 		if pending := db.pendingWAF[ip]; pending != nil {
 			pending.blocked = true
 		}
@@ -557,6 +559,7 @@ func (db *DB) MarkBlocked(ip string) {
 		db.markDirtyLocked(ip)
 	}
 	db.mu.Unlock()
+	return rec != nil
 }
 
 // LookupIP returns a copy of the record stored under ip, or nil if there is

@@ -28,7 +28,6 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/emailav"
-	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/geoip"
 	"github.com/pidginhost/csm/internal/health"
 	"github.com/pidginhost/csm/internal/incident"
@@ -46,21 +45,6 @@ import (
 type IPBlocker interface {
 	BlockIP(ip string, reason string, timeout time.Duration) error
 	UnblockIP(ip string) error
-}
-
-// blockIPForOperator calls BlockIPForce when the blocker supports it (engine
-// on live systems), otherwise falls back to BlockIP (test stubs). This ensures
-// operator-initiated blocks from the Web UI are never silenced by dry_run.
-// Every attempt reports into the shared firewall outcome metric.
-func blockIPForOperator(b IPBlocker, ip, reason string, timeout time.Duration) error {
-	var err error
-	if fb, ok := b.(forceBlocker); ok {
-		err = fb.BlockIPForce(ip, reason, firewall.SourceWebUI, timeout)
-	} else {
-		err = b.BlockIP(ip, reason, timeout)
-	}
-	checks.ObserveOperatorBlock(err, checks.BlockSourceWebUI)
-	return err
 }
 
 // noListDir wraps an http.FileSystem so http.FileServer cannot serve a
@@ -147,7 +131,6 @@ type Server struct {
 	incidentCorrelator *incident.Correlator
 
 	// Rate limiting
-	threatActionMu sync.Mutex // serialize operator block, clear and undo decisions; take it after reading the body
 	loginMu        sync.Mutex
 	loginAttempts  map[string][]time.Time
 	mfaRefusalMu   sync.Mutex

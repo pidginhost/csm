@@ -471,6 +471,18 @@ mdbook serve              # local preview at http://localhost:3000
 | State | `state.Store` handles finding dedup, alert throttling, baseline tracking and latest findings persistence. It is passed to subsystems at init. |
 | Logging | New code should use `internal/log`, which wraps `log/slog`. Legacy `fmt.Fprintf(os.Stderr, "[%s] ...", ts())` call sites remain valid until migrated. |
 
+### Operator block and unblock
+
+A manual block or unblock of one address goes through `internal/blockop`, whether it comes from the CLI or the Web UI. The package validates the address, makes the firewall change and writes the records that follow it. Callers keep request parsing, permissions, their own audit log and the wording of the reply.
+
+- `blockop.Begin` waits for other operator actions on addresses. Read the request first. Call `End` before writing the reply, logging or flushing cPHulk. It releases the lock before saving queued incident updates in order.
+- An error means the firewall did not make the change. Log `Result.Failures` and report success when a later record fails. Include `Result.Warnings()` in the reply. A pending audit means the change is live and a retry is unnecessary.
+- The Web UI refuses to block private addresses. The CLI may block them.
+- The Threat page never shortens a longer block (`KeepLonger`). The other callers replace it.
+- `internal/blockop/blockoptest` holds the contract both callers must pass. Run it for any new caller.
+
+Bulk actions, undo, whitelisting and `clear-ip` still call the firewall themselves. In the Web UI they take the same lock.
+
 ### Web UI code
 
 - The Web UI is vanilla JS with no framework and no build step. It uses the Tabler CSS framework.
@@ -1569,6 +1581,7 @@ Locking rules for the threat database:
 
 - Local threat writers serialize separately from lookups.
 - The consumer reads the firewall state under the threat writer lock. Unblocks and flush cleanup remove the stored row under that lock, after the firewall row. An unblock that lands during delivery therefore removes what the batch wrote.
+- A single-address unblock checks the engine again under the writer lock. It keeps both copies of the evidence if a new block is already in place. Otherwise it removes both before another batch can write.
 - An applied batch does not hold the lookup mutex during its durable write, so reputation reads and whitelist reload continue while that batch waits.
 - Store transaction callbacks do not call back into threat mutations.
 - Loaders finish reading the store before publishing an instance. Reload changes the existing instance's config whitelist only.

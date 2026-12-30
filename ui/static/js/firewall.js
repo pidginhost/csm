@@ -774,8 +774,9 @@ function removeSubnet(cidr) {
 
 function unblockIP(ip) {
     CSM.confirm('Unblock ' + ip + '?').then(function() {
-        CSM.post('/api/v1/unblock-ip', { ip: ip }).then(function() {
-            CSM.toast('Unblocked ' + ip, 'success');
+        CSM.post('/api/v1/unblock-ip', { ip: ip }).then(function(data) {
+            if (data && data.warning) CSM.toast('Unblocked ' + ip + '; ' + data.warning, 'warning');
+            else CSM.toast('Unblocked ' + ip, 'success');
             refreshFirewallData();
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
     }).catch(function(err) {
@@ -788,11 +789,10 @@ function unbanEverywhere(ip) {
         CSM.post('/api/v1/firewall/unban', { ip: ip }).then(function(data) {
             var msg = 'Removed lockouts for ' + ip;
             if (data.subnet_removed) msg += ' (also removed subnet ' + data.subnet_removed + ')';
-            if (data.subnet_kept) {
-                CSM.toast(msg + '; still dropped by blocked subnet ' + data.subnet_kept + ', unblock that subnet to restore access', 'warning');
-            } else {
-                CSM.toast(msg, 'success');
-            }
+            if (data.warning) msg += '; ' + data.warning;
+            if (data.subnet_kept) msg += '; still dropped by blocked subnet ' + data.subnet_kept + ', unblock that subnet to restore access';
+            if (data.warning || data.subnet_kept) CSM.toast(msg, 'warning');
+            else CSM.toast(msg, 'success');
             refreshFirewallData();
             loadLookup(ip);
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });

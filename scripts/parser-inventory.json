@@ -690,6 +690,8 @@
       "cmd/csm.splitExportDestination": "Export destination path from the command line",
       "cmd/csm.webUIMFAEnroll": "Code typed by the operator; also decodes daemon replies",
       "cmd/csm.withStalwartTerminalInput": "Password line typed on the operator's terminal",
+      "internal/blockop.ParseBlockable": "IP in an authenticated Web UI request",
+      "internal/blockop.ParseRecorded": "IP in an authenticated Web UI request",
       "internal/crawlreplay.BudgetTick.UnmarshalJSON": "budget tick inside an offline crawl replay JSON file",
       "internal/crawlreplay.ReadBudget.UnmarshalJSON": "budget tick inside an offline crawl replay JSON file",
       "internal/crawlreplay.ReadBundleFile": "replay bundle files given to the offline crawl replay",

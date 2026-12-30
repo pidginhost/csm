@@ -267,7 +267,11 @@ func TestLoginIndexMissKeepsLockAndCount(t *testing.T) {
 		{"finding", func(db *DB, ip string) {
 			db.RecordFinding(alert.Finding{Check: "wp_login_bruteforce", SourceIP: ip, Timestamp: mailNow, Message: "x"})
 		}},
-		{"block", (*DB).MarkBlocked},
+		{"block", func(db *DB, ip string) {
+			if !db.MarkBlocked(ip) {
+				t.Error("block missed the existing record")
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const missed, indexed = "192.0.2.1", "192.0.2.2"

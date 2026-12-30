@@ -1,11 +1,54 @@
 package checks
 
 import (
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/store"
 )
+
+// A batch choosing its next row under the writer lock must see either the
+// old block or its complete removal. Otherwise the older unblock can erase
+// the new batch's in-memory evidence after that batch has committed.
+func TestOperatorUnblockOrdersBothThreatCopiesWithAppliedBatches(t *testing.T) {
+	withTestThreatStore(t)
+	t.Cleanup(SetGlobalThreatDBForTest(t.TempDir()))
+	tdb, sdb := GetThreatDB(), store.Global()
+	const ip = "192.0.2.79"
+	rows := []store.PermanentBlockEntry{{IP: ip, Reason: "auto", ExpiresAt: time.Now().Add(time.Hour)}}
+	checkCopies := func() []store.PermanentBlockEntry {
+		row, saved, err := sdb.ReadPermanentBlock(ip)
+		match, live := tdb.LookupMatch(ip)
+		if err != nil || saved != live || !row.ExpiresAt.Equal(match.ExpiresAt) {
+			t.Errorf("inconsistent evidence under the writer lock: stored=%t (%v), live=%t (%v), err=%v",
+				saved, row.ExpiresAt, live, match.ExpiresAt, err)
+		}
+		return rows
+	}
+	var writers sync.WaitGroup
+	for range 4 {
+		writers.Go(func() {
+			for range 10 {
+				if err := tdb.AddTemporaryBatchFrom(checkCopies); err != nil {
+					t.Error(err)
+					return
+				}
+				if err := RemoveAutoBlockThreatRow(ip, nil); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	writers.Wait()
+	if _, saved, err := sdb.ReadPermanentBlock(ip); err != nil || saved {
+		t.Errorf("last unblock left stored evidence: saved=%t, err=%v", saved, err)
+	}
+	if _, live := tdb.LookupMatch(ip); live {
+		t.Error("last unblock left live evidence")
+	}
+}
 
 // An applied admission block records its threat row until the block's
 // absolute expiry. Its consumer can see the same block twice, so a repeat
