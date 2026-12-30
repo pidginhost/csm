@@ -435,7 +435,9 @@ func (l liveSets) agree(rec JournalRecord, rows FirewallState) (bool, error) {
 	case "block_subnet", "unblock_subnet":
 		return l.agreeRange(rec.Request.Target)
 	case "remove_allow":
-		return l.agreeAllow(rows.Allowed, rec.Request.Target)
+		if rec.Request.UndoOf == "" { // an undo can swap the allow for a block
+			return l.agreeAllow(rows.Allowed, rec.Request.Target)
+		}
 	case "flush":
 		return l.flush()
 	}
@@ -460,7 +462,7 @@ func (l liveSets) agree(rec JournalRecord, rows FirewallState) (bool, error) {
 			return false, nil
 		}
 	}
-	if rec.Request.Operation == "allow" || rec.Request.Operation == "temp_allow" {
+	if rec.Request.UndoOf != "" || allowAction(rec.Request.Operation) {
 		return l.agreeAllow(rows.Allowed, rec.Request.Target)
 	}
 	return true, nil

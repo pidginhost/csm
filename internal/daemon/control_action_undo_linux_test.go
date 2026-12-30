@@ -1,0 +1,141 @@
+//go:build linux
+
+package daemon
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/control"
+	"github.com/pidginhost/csm/internal/firewall"
+)
+
+func journaledListener(t *testing.T) (*ControlListener, *journalSink) {
+	t.Helper()
+	sink := useJournalSink(t)
+	cfg := &config.Config{StatePath: t.TempDir()}
+	c := &ControlListener{d: New(cfg, nil, nil, "")}
+	engine, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true}, cfg.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.d.fwEngine, c.d.operatorFW = engine, engine
+	c.d.fwJournal.attach(engine, cfg.StatePath)
+	t.Cleanup(c.d.fwJournal.close)
+	return c, sink
+}
+
+func (c *ControlListener) ask(t *testing.T, cmd string, args any) (control.Response, string) {
+	t.Helper()
+	raw, err := json.Marshal(args)
+	if err == nil {
+		raw, err = json.Marshal(control.Request{Cmd: cmd, Args: raw})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := c.dispatch(raw)
+	return resp, string(resp.Result)
+}
+
+// Show reads the ledger, then the journal; undo needs only the ID.
+func TestActionShowLedgerThenJournal(t *testing.T) {
+	c, sink := journaledListener(t)
+	db, cleanup := openTestBoltStore(t, t.TempDir())
+	t.Cleanup(cleanup)
+	if resp, _ := c.ask(t, control.CmdFirewallAllowPort, control.FirewallPortArgs{IP: "192.0.2.10", Port: 443, Reason: "office"}); !resp.OK {
+		t.Fatal(resp.Error)
+	}
+	saved := c.d.fwEngine.Status()
+	id := sink.records[0].ActionID
+	for _, ledger := range []bool{false, true} {
+		if ledger {
+			c.d.startAdmissionWith(testAdmissionOptions(c.d, db))
+			t.Cleanup(c.d.stopAdmission)
+		}
+		resp, out := c.ask(t, control.CmdActionShow, control.ActionShowArgs{ID: id})
+		var rec firewall.JournalRecord
+		if err := json.Unmarshal([]byte(out), &rec); !resp.OK || err != nil || rec.Request.ID != id || rec.Phase != firewall.JournalApplied || rec.Request.Reason != "office" {
+			t.Fatalf("ledger running %v: %+v, %s", ledger, resp, out)
+		}
+		if resp, _ := c.ask(t, control.CmdActionShow, control.ActionShowArgs{ID: "nothing"}); resp.OK || !strings.Contains(resp.Error, `no action "nothing"`) {
+			t.Fatalf("unknown ID: %+v", resp)
+		}
+	}
+	if resp, _ := c.ask(t, control.CmdActionShow, control.ActionShowArgs{ID: "cand_" + strings.Repeat("0", 32)}); resp.OK || !strings.Contains(resp.Error, "admission ledger has no record") {
+		t.Fatalf("unknown candidate: %+v", resp)
+	}
+	if now := c.d.fwEngine.Status(); now["port_allowed"] != saved["port_allowed"] {
+		t.Fatal("show changed the firewall")
+	}
+}
+
+func TestControlActionUndo(t *testing.T) {
+	c, sink := journaledListener(t)
+	if resp, _ := c.ask(t, control.CmdFirewallAllowPort, control.FirewallPortArgs{IP: "192.0.2.10", Port: 443, Reason: "office"}); !resp.OK {
+		t.Fatal(resp.Error)
+	}
+	id := sink.records[0].ActionID
+	resp, out := c.ask(t, control.CmdActionUndo, control.ActionUndoArgs{ID: " " + id + " "})
+	if !resp.OK || !strings.Contains(out, "Undid "+id+": the allow for 192.0.2.10:443/tcp is removed") || !strings.Contains(out, "This undo is action ") {
+		t.Fatalf("%+v %s", resp, out)
+	}
+	if undone := journaled(t, c.d, id); undone.UndoneBy == "" {
+		t.Fatalf("%+v", undone)
+	}
+	for _, tc := range []struct{ id, want string }{
+		{id, "already undone"},
+		{"", "needs the action ID"},
+		{"nothing", "not found"},
+		{"act_" + strings.Repeat("0", 32), "csm firewall remove"},
+	} {
+		if resp, _ := c.ask(t, control.CmdActionUndo, control.ActionUndoArgs{ID: tc.id}); resp.OK || !strings.Contains(resp.Error, tc.want) {
+			t.Fatalf("%q: %+v", tc.id, resp)
+		}
+	}
+	c.d.operatorFW = nil
+	if resp, _ := c.ask(t, control.CmdActionUndo, control.ActionUndoArgs{ID: id}); resp.OK || !strings.Contains(resp.Error, "firewall disabled") {
+		t.Fatalf("%+v", resp)
+	}
+}
+
+func TestFirewallActionsListsOpenRecords(t *testing.T) {
+	c := newListenerForTest(t)
+	if _, err := c.handleFirewallActions(nil); !errors.Is(err, firewall.ErrJournalUnavailable) {
+		t.Fatal(err)
+	}
+	c, _ = journaledListener(t)
+	if _, out := c.ask(t, control.CmdFirewallActions, nil); !strings.Contains(out, "No firewall actions are waiting") {
+		t.Fatal(out)
+	}
+	rec := firewall.JournalRecord{Request: firewall.ActionRequest{ID: "waiting", Operation: "block", Target: "192.0.2.10", Reason: "abuse", Actor: "cli", Source: "cli"},
+		Phase: firewall.JournalPlanned, Version: 1, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	if err := c.d.fwJournal.db.BeginFirewallAction(rec); err != nil {
+		t.Fatal(err)
+	}
+	_, out := c.ask(t, control.CmdFirewallActions, nil)
+	for _, want := range []string{"planned  block 192.0.2.10", "id waiting", "reason abuse", "csm firewall restart"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("%q is missing from %s", want, out)
+		}
+	}
+}
+
+func TestUndoTextNamesTheRestoredBlock(t *testing.T) {
+	undo := firewall.JournalRecord{
+		Request: firewall.ActionRequest{ID: "u1", Operation: "unblock", Target: "192.0.2.10"},
+		After:   firewall.JournalRows{Blocked: []firewall.BlockedEntry{{IP: "192.0.2.11"}}},
+	}
+	if got, want := undoText(undo), "192.0.2.10 is no longer blocked, and the block of 192.0.2.11 it had replaced is back. This undo is action u1"; got != want {
+		t.Fatalf("got %q", got)
+	}
+	undo.Request.Operation, undo.Request.TTL = "block", 90*time.Minute
+	undo.After.Blocked[0].IP = "192.0.2.10"
+	if got := undoText(undo); !strings.HasPrefix(got, "192.0.2.10 is blocked again for 1h30m0s.") {
+		t.Fatalf("got %q", got)
+	}
+}

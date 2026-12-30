@@ -128,7 +128,8 @@ On hosts without a panel, a `site_discovery_gap` finding does not change the exi
 | `csm systemd-roots` | Print a validated systemd drop-in granting write access to configured account trees and further cPanel home partitions; see [custom account roots](custom-account-roots.md). |
 | `csm systemd-roots --found-sites` | Print the grants for [sites found from the web server configuration](custom-account-roots.md#write-grant-for-a-found-site) instead, for a drop-in of their own. Names each site it leaves out. |
 | `csm privileges [--json] [--markdown]` | Print every operation that needs privilege beyond reading CSM's own files, with what it writes and the config key that stops it. See [Privileges](#privileges). |
-| `csm action show <id>` | Print, as JSON, what the admission ledger recorded for one automatic response. Asks the running daemon. See [Action show](#action-show). |
+| `csm action show <id>` | Print, as JSON, what CSM recorded for one automatic response or firewall change. Asks the running daemon. See [Action show](#action-show). |
+| `csm action undo <id>` | Undo one recorded firewall change, if nothing about its target changed since. See [Undoing a firewall change](firewall.md#undoing-a-firewall-change). |
 | `csm actions [--since <when>] [--op <id>] [--limit N] [--json]` | Print what CSM did to this host: quarantines, cleans, process kills and firewall changes, with the digest before and after a file change. Shows the last 50, or with `--since` every one in that window; `--limit` sets another number. Reads the log directly, so it answers after a crash. See [action log](action-log.md). |
 | `csm selftest [--json]` | Scan a bundle of samples with known verdicts and report what the installed rules and the built-in PHP analysis catch, including the gaps the bundle records. Reads no account data. See [self-test](self-test.md). |
 | `csm doctor` | Sanity check of config, integrity, daemon, watchers and store. Add `--json` for machine-readable output. See [Doctor](#doctor). |
@@ -215,6 +216,8 @@ With `auto_response.dry_run` enabled, an active forecast predicts blocks without
 - for a response refused because a block already enforced it, that block.
 
 `<id>` is a candidate ID or the `action_id` of an admission record. See [action log](action-log.md).
+
+For any other firewall change, such as an operator's block or allow, the command prints its record from the firewall journal: the request, its outcome, and the rows it covered before and after. `csm actions` shows the ID at the end of each line.
 
 ### Apply immutability
 

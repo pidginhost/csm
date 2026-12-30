@@ -134,11 +134,14 @@ func (e *Engine) AttachJournal(_ Journal)                            {}
 func (e *Engine) JournalError() error                                { return nil }
 func (e *Engine) CompareOpenActions() (*JournalSettlement, error)    { return nil, nil }
 func (e *Engine) FinishOpenActions(_ *JournalSettlement) error       { return nil }
-func (e *Engine) SettleOpenActions() error                           { return nil }
-func (e *Engine) SetBlockActionsUnproven(_ error)                    {}
-func (e *Engine) BlockActionsUnproven() error                        { return nil }
-func (e *Engine) HoldBlockBatches(_ bool)                            {}
-func (e *Engine) BlockActionIDsForStartup() ([]string, error)        { return nil, ErrUnsupportedPlatform }
+func (e *Engine) UndoJournaled(string) (JournalRecord, error) {
+	return JournalRecord{}, ErrUnsupportedPlatform
+}
+func (e *Engine) SettleOpenActions() error                    { return nil }
+func (e *Engine) SetBlockActionsUnproven(_ error)             {}
+func (e *Engine) BlockActionsUnproven() error                 { return nil }
+func (e *Engine) HoldBlockBatches(_ bool)                     {}
+func (e *Engine) BlockActionIDsForStartup() ([]string, error) { return nil, ErrUnsupportedPlatform }
 func (e *Engine) MarkBlockActionsUnverified(_ []string) (int, error) {
 	return 0, ErrUnsupportedPlatform
 }

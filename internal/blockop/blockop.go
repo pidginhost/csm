@@ -65,7 +65,10 @@ type (
 	// CloudflareChecker reports whether the firewall still accepts web traffic.
 	CloudflareChecker interface{ CloudflareCovers(ip string) bool }
 	selfUnbanner      interface{ UnbanIP(ip string) error }
-	subnetCoverer     interface {
+	undoer            interface {
+		UndoJournaled(id string) (firewall.JournalRecord, error)
+	}
+	subnetCoverer interface {
 		BlockedSubnetCovering(ip string) (string, bool)
 	}
 )
@@ -77,6 +80,7 @@ var (
 	_ ForceBlocker      = (*firewall.Engine)(nil)
 	_ LifetimeKeeper    = (*firewall.Engine)(nil)
 	_ selfUnbanner      = (*firewall.Engine)(nil)
+	_ undoer            = (*firewall.Engine)(nil)
 	_ CloudflareChecker = (*firewall.Engine)(nil)
 	_ subnetCoverer     = (*firewall.Engine)(nil)
 )
@@ -255,6 +259,52 @@ func (a *Action) UnblockAddress(req UnblockRequest) (Result, error) {
 	}
 	res.CoveringSubnet = CoveringSubnet(a.fw, ip)
 	return res, nil
+}
+
+// UndoChange undoes one recorded firewall change and returns the record of
+// the undo. An address it unblocks loses its automatic threat record, as
+// after any other release.
+func (a *Action) UndoChange(id string) (firewall.JournalRecord, Result, error) {
+	u, ok := a.fw.(undoer)
+	if !ok {
+		return firewall.JournalRecord{}, Result{}, ErrUnavailable
+	}
+	rec, err := u.UndoJournaled(id)
+	res := Result{IP: rec.Request.Target}
+	if err = res.AuditPending.Settle(err); err != nil {
+		return firewall.JournalRecord{}, Result{}, err
+	}
+	blocked := make(map[string]bool)
+	for _, row := range rec.After.Blocked {
+		blocked[row.IP] = true
+	}
+	var touched []string
+	for _, row := range slices.Concat(rec.Before.Blocked, rec.After.Blocked) {
+		touched = append(touched, row.IP)
+	}
+	for _, row := range slices.Concat(rec.Before.Allowed, rec.After.Allowed) {
+		touched = append(touched, row.IP)
+	}
+	if db := store.Global(); db != nil && len(touched) > 0 {
+		if err := db.InvalidateUndoTargets(touched); err != nil {
+			res.Failures = append(res.Failures, fmt.Errorf("invalidate IP undo: %w", err))
+		}
+	}
+	blocker, _ := a.fw.(checks.IPBlocker)
+	for _, row := range rec.Before.Blocked {
+		if !blocked[row.IP] {
+			if err := checks.RemoveAutoBlockThreatRow(row.IP, blocker); err != nil {
+				res.Failures = append(res.Failures, fmt.Errorf("drop automatic threat record of %s: %w", row.IP, err))
+			}
+		}
+	}
+	if c, ok := a.fw.(CloudflareChecker); ok && blocked[res.IP] {
+		res.CloudflareCovered = c.CloudflareCovers(res.IP)
+	}
+	if len(touched) > 0 && !blocked[res.IP] {
+		res.CoveringSubnet = CoveringSubnet(a.fw, res.IP)
+	}
+	return rec, res, nil
 }
 
 // ForceBlock is the bare firewall step for operator actions that keep their

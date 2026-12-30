@@ -283,7 +283,8 @@ Commands:
   systemd-roots Print a validated systemd drop-in for account write access (--found-sites: for web server sites)
   privileges    Print what CSM does that needs privilege, and the key that stops each one (--json, --markdown)
   actions       Print what CSM did to this host (--since, --op, --limit, --json)
-  action show <id>  Print one admission candidate and its attempts as JSON
+  action show <id>  Print one automatic response or firewall change as JSON
+  action undo <id>  Undo one recorded firewall change, if nothing changed since
   selftest      Scan a bundle of known samples and report what the installed rules catch (--json)
   doctor        Run health diagnostics (add "challenge" for challenge setup; --json for machine output)
   backup <out>  Bundle csm.yaml + /etc/csm/conf.d + state into a tar.gz archive

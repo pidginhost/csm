@@ -27,6 +27,7 @@ const (
 var (
 	ErrJournalUnavailable = errors.New("firewall action journal unavailable")
 	ErrActionUndone       = errors.New("firewall action is already undone")
+	ErrActionStale        = errors.New("the firewall changed since this action")
 )
 
 // Journal records the firewall changes the admission ledger does not. It
@@ -41,6 +42,8 @@ type Journal interface {
 	FirewallActionRecord(id string) (JournalRecord, error)
 	OpenFirewallActions() ([]JournalRecord, error)
 	UndeliveredFirewallActions() ([]JournalRecord, error)
+	// LaterFirewallActions lists what was recorded after action id.
+	LaterFirewallActions(id string) ([]JournalRecord, error)
 }
 
 // JournalRows are the saved rows one action touches.
@@ -158,6 +161,10 @@ func summarized(operation string) bool {
 	return operation == "flush" || rulesetAction(operation)
 }
 
+func allowAction(operation string) bool {
+	return operation == "allow" || operation == "temp_allow" || operation == "remove_allow"
+}
+
 func rulesetAction(operation string) bool {
 	return operation == "apply" || operation == "restore_ruleset"
 }
@@ -244,7 +251,8 @@ func journalRows(state FirewallState, req ActionRequest, evicted string) Journal
 		return out
 	}
 	target := journalAddress(req.Target)
-	if req.Operation != "remove_allow" {
+	undo := req.UndoOf != "" // it can swap a block for an allow
+	if req.Operation != "remove_allow" || undo {
 		if evicted != "" {
 			evicted = journalAddress(evicted)
 		}
@@ -255,8 +263,7 @@ func journalRows(state FirewallState, req ActionRequest, evicted string) Journal
 			}
 		}
 	}
-	switch req.Operation {
-	case "allow", "temp_allow", "remove_allow":
+	if undo || allowAction(req.Operation) {
 		for _, row := range state.Allowed {
 			row.IP = journalAddress(row.IP)
 			if row.IP == target {
@@ -298,10 +305,12 @@ func (r JournalRows) same(o JournalRows) bool {
 func (r JournalRows) contains(o JournalRows) bool {
 	return containsRows(r.Blocked, o.Blocked, SameBlockedEntry) &&
 		containsRows(r.BlockedNet, o.BlockedNet, sameSubnetEntry) &&
-		containsRows(r.Allowed, o.Allowed, func(a, b AllowedEntry) bool {
-			return a.IP == b.IP && a.Reason == b.Reason && a.Source == b.Source && a.Port == b.Port && a.ExpiresAt.Equal(b.ExpiresAt)
-		}) &&
+		containsRows(r.Allowed, o.Allowed, sameAllowedEntry) &&
 		containsRows(r.PortAllowed, o.PortAllowed, func(a, b PortAllowEntry) bool { return a == b })
+}
+
+func sameAllowedEntry(a, b AllowedEntry) bool {
+	return a.IP == b.IP && a.Reason == b.Reason && a.Source == b.Source && a.Port == b.Port && a.ExpiresAt.Equal(b.ExpiresAt)
 }
 
 func sameSubnetEntry(a, b SubnetEntry) bool {

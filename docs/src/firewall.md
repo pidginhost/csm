@@ -810,9 +810,25 @@ To recover:
 
 ### Actions with an uncertain outcome
 
-If the kernel does not answer in time, inspect the saved state and live rules before retrying a change. The production daemon does not run the [durable firewall action service](#storage-contract-preparation).
+If the kernel does not answer in time, CSM keeps the change open until it can compare the saved state with the live rules. It checks every ten minutes, and `csm firewall restart` settles open changes at once.
 
-Both `csm firewall actions` and `csm firewall actions resolve <id> applied|rejected [note]` return `durable firewall actions are not active` when they reach the daemon. Without an ID and outcome, `resolve` prints usage instead.
+`csm firewall actions` lists the open changes with their IDs. The production daemon does not run the [durable firewall action service](#storage-contract-preparation), so `csm firewall actions resolve <id> applied|rejected [note]` returns `durable firewall actions are not active`.
+
+### Undoing a firewall change
+
+`csm action undo <id>` puts back what one block, unblock, allow or range change replaced. Find the ID with `csm actions`.
+
+- Restored blocks and allows keep their original end times.
+- A block that replaced another address because a limit was full gives that address its block back, unless something else was recorded for it since.
+- Port allows are saved at once and take effect after `csm firewall restart`.
+- The undo gets its own ID, so it can be undone too.
+
+CSM refuses the undo and changes nothing when:
+
+- anything about the target changed since, or the change has already ended;
+- the address is now protected, or its block would exceed a deny limit;
+- the change was a flush or a ruleset apply;
+- the change was an automatic response. Use `csm firewall remove` for its address.
 
 ## Details
 

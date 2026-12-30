@@ -266,6 +266,34 @@ func (j *FirewallJournal) UndeliveredFirewallActions() ([]firewall.JournalRecord
 	return j.listed(journalUndelivered)
 }
 
+// LaterFirewallActions reads what was recorded after action id.
+func (j *FirewallJournal) LaterFirewallActions(id string) (out []firewall.JournalRecord, err error) {
+	err = j.db.View(func(tx *bolt.Tx) error {
+		first, readErr := readJournalRecord(tx, id)
+		if readErr != nil {
+			return readErr
+		}
+		c := tx.Bucket(journalOrder).Cursor()
+		c.Seek(journalOrderKey(first))
+		for key, _ := c.Next(); key != nil; key, _ = c.Next() {
+			later, keyErr := journalOrderID(key)
+			if keyErr != nil {
+				return keyErr
+			}
+			rec, readErr := readJournalRecord(tx, string(later))
+			if readErr != nil {
+				return readErr
+			}
+			out = append(out, rec)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // listed returns the records of one work list, oldest first.
 func (j *FirewallJournal) listed(list []byte) (out []firewall.JournalRecord, err error) {
 	err = j.db.View(func(tx *bolt.Tx) error {

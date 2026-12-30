@@ -190,6 +190,18 @@ func TestDescribeShowsTheDigestChange(t *testing.T) {
 	}
 }
 
+// An operator needs the ID to look an action up or undo it.
+func TestDescribeShowsTheActionID(t *testing.T) {
+	r := Record{Op: "operate.manual_firewall", Target: "192.0.2.10", ActionID: "ACTION1"}
+	if line := r.Describe(); !strings.HasSuffix(line, ` id="ACTION1"`) {
+		t.Fatal(line)
+	}
+	r.UndoOf = "ACTION0"
+	if line := r.Describe(); !strings.HasSuffix(line, ` id="ACTION1" undo_of="ACTION0"`) {
+		t.Fatal(line)
+	}
+}
+
 // A summary names the check and entry it counts and how many events it
 // stands for.
 func TestDescribeShowsASummary(t *testing.T) {

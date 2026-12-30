@@ -69,7 +69,16 @@ func (j *memJournal) FinishFirewallAction(id, phase, detail string, at time.Time
 	}
 	r.Phase, r.Detail, r.UpdatedAt, r.AuditPending = phase, detail, at, true
 	r.Version++
+	if original := j.records[r.Request.UndoOf]; original != nil && phase == JournalApplied {
+		original.UndoneBy = id
+	}
 	return *r, nil
+}
+
+func (j *memJournal) LaterFirewallActions(id string) ([]JournalRecord, error) {
+	j.calls++
+	after := j.order[slices.Index(j.order, id)+1:]
+	return j.list(func(r *JournalRecord) bool { return slices.Contains(after, r.Request.ID) })
 }
 
 func (j *memJournal) AckFirewallAudit(id string, version uint64) error {

@@ -101,8 +101,11 @@ const (
 	CmdIncidentsBulkStatus = "incidents.bulk_status"
 
 	// CmdActionShow reads one admitted candidate and its attempts from the
-	// admission ledger by candidate or action ID.
+	// admission ledger by candidate or action ID, or one firewall change
+	// from the firewall journal.
 	CmdActionShow = "action.show"
+	// CmdActionUndo undoes one change recorded in the firewall journal.
+	CmdActionUndo = "action.undo"
 
 	// Full-scan job commands (uncapped-full-scan feature).
 	CmdScanEnqueue = "scan.enqueue"
@@ -573,6 +576,11 @@ type PHPRelayThawRequest struct {
 
 type PHPRelayThawResponse struct {
 	Stderr string `json:"stderr,omitempty"`
+}
+
+// ActionUndoArgs names the firewall change CmdActionUndo undoes.
+type ActionUndoArgs struct {
+	ID string `json:"id"`
 }
 
 // ActionShowArgs names the candidate or action CmdActionShow reads.

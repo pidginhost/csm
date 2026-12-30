@@ -66,7 +66,7 @@ A bbolt transaction cannot atomically commit a filesystem or kernel change. Host
 
 JSONL and `csm actions` remain the operator-facing audit interfaces, linked by `action_id`. Durable state and audit delivery need a retry and reconciliation contract, so an applied action cannot silently lose its audit outcome.
 
-Today [`csm action show <id>`](../cli.md#action-show) reads an automatic response from the admission ledger. A general action view and typed undo are planned. Undo must verify the current target, record its own linked action and refuse changed or irreversible targets. A stored command string cannot authorize undo.
+Today [`csm action show <id>`](../cli.md#action-show) reads an automatic response from the admission ledger or a firewall change from the firewall journal, and [`csm action undo <id>`](../firewall.md#undoing-a-firewall-change) undoes a firewall change. Views and undo for other kinds of actions are planned. Undo must verify the current target, record its own linked action and refuse changed or irreversible targets. A stored command string cannot authorize undo.
 
 Retention keeps unresolved intent and required recovery evidence. Backup restore must not resurrect pending actions, jobs or sessions as executable or authenticated live state. What is disarmed and what requires review is defined per record type.
 

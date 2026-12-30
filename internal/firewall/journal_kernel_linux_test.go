@@ -5,9 +5,11 @@ package firewall
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -202,5 +204,67 @@ func TestKernelJournalFullDiskStillUnblocks(t *testing.T) {
 	}
 	if _, ok := kernelBlockElements(t, e, e.setBlocked)[ip]; ok || hasBlock(readRawFirewallState(t, e), ip) {
 		t.Fatal("unblock left the address in the kernel or state.json")
+	}
+}
+
+// Undo and redo reach the kernel for every kind of change, and one batch
+// swaps an allow for the block it replaced.
+func TestKernelUndoJournaled(t *testing.T) {
+	e := newKernelBatchEngine(t)
+	j := &memJournal{path: filepath.Join(e.statePath, "state.json"), records: map[string]*JournalRecord{}}
+	journalActionLog(t)
+	e.AttachJournal(j)
+	const ip, cidr = "203.0.113.20", "198.51.100.0/24"
+	image := func() string {
+		sets, err := e.mutableSetsLocked()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, name := range []string{"blocked_ips", "allowed_ips", "blocked_nets"} {
+			elements, err := e.conn.GetSetElements(sets[name])
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, el := range elements {
+				out = append(out, fmt.Sprintf("%s %x %s", name, el.Key, el.Timeout.Round(time.Minute)))
+			}
+		}
+		slices.Sort(out)
+		return strings.Join(out, "\n")
+	}
+	for _, step := range []struct {
+		name string
+		call func() error
+	}{
+		{"block", func() error { return e.BlockIPForce(ip, "abuse", SourceCLI, time.Hour) }},
+		{"longer", func() error { return e.PromoteToPermanentBlock(ip, "repeat") }},
+		{"shorter", func() error { return e.BlockIPForce(ip, "abuse", SourceCLI, 2*time.Hour) }},
+		{"allow over the block", func() error { return e.AllowIP(ip, "office", SourceCLI) }},
+		{"remove allow", func() error { return e.RemoveAllowIP(ip) }},
+		{"range", func() error { return e.BlockSubnet(cidr, "abuse", time.Hour) }},
+		{"unblock range", func() error { return e.UnblockSubnet(cidr) }},
+	} {
+		before := image()
+		if err := step.call(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		changed := image()
+		if changed == before {
+			t.Fatalf("%s did not reach the kernel", step.name)
+		}
+		undo, err := e.UndoJournaled(j.last(t).Request.ID)
+		if err != nil {
+			t.Fatalf("undo %s: %v", step.name, err)
+		}
+		if got := image(); got != before {
+			t.Fatalf("undo %s left\n%s\nwant\n%s", step.name, got, before)
+		}
+		if _, err := e.UndoJournaled(undo.Request.ID); err != nil {
+			t.Fatalf("redo %s: %v", step.name, err)
+		}
+		if got := image(); got != changed {
+			t.Fatalf("redo %s left\n%s\nwant\n%s", step.name, got, changed)
+		}
 	}
 }

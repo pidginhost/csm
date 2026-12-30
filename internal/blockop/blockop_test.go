@@ -320,3 +320,58 @@ func TestBlockWithPendingAuditCountsAsLive(t *testing.T) {
 		t.Fatalf("live blocks stayed at %s", before)
 	}
 }
+
+type undoFirewall struct {
+	*blockoptest.Firewall
+	rec firewall.JournalRecord
+	err error
+}
+
+func (f *undoFirewall) UndoJournaled(string) (firewall.JournalRecord, error) { return f.rec, f.err }
+func (f *undoFirewall) IsBlocked(string) bool                                { return false }
+
+// An address an undo unblocks must not be blocked again from its old
+// threat record. One it leaves blocked keeps the record.
+func TestUndoDropsTheEvidenceOfAReleasedBlock(t *testing.T) {
+	const released, evicted = "192.0.2.10", "192.0.2.11"
+	db, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := store.Global()
+	store.SetGlobal(db)
+	t.Cleanup(func() { store.SetGlobal(previous); _ = db.Close() })
+	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
+	for _, ip := range []string{released, evicted} {
+		if addErr := checks.GetThreatDB().AddTemporaryUntil(ip, "automatic block", time.Now().Add(time.Hour)); addErr != nil {
+			t.Fatal(addErr)
+		}
+	}
+	fw := &undoFirewall{Firewall: &blockoptest.Firewall{}, err: errors.Join(firewall.ErrActionAuditPending, errors.New("disk busy")), rec: firewall.JournalRecord{
+		Request: firewall.ActionRequest{ID: "u1", Operation: "unblock", Target: released},
+		Before:  firewall.JournalRows{Blocked: []firewall.BlockedEntry{{IP: released}}},
+		After:   firewall.JournalRows{Blocked: []firewall.BlockedEntry{{IP: evicted}}},
+	}}
+	a := blockop.Begin(fw, nil)
+	defer a.End()
+	rec, res, err := a.UndoChange("a1")
+	if err != nil || rec.Request.ID != "u1" || res.IP != released || !bool(res.AuditPending) || len(res.Failures) != 0 {
+		t.Fatalf("%+v, %+v, %v", rec, res, err)
+	}
+	for ip, want := range map[string]bool{released: false, evicted: true} {
+		if _, live := checks.GetThreatDB().LookupMatch(ip); live != want {
+			t.Errorf("threat record of %s live = %t, want %t", ip, live, want)
+		}
+	}
+	fw.err = firewall.ErrActionStale
+	if _, _, err := a.UndoChange("a1"); !errors.Is(err, firewall.ErrActionStale) {
+		t.Fatal(err)
+	}
+	limited := blockoptest.Firewall{}
+	a.End()
+	b := blockop.Begin(&limited, nil)
+	defer b.End()
+	if _, _, err := b.UndoChange("a1"); !errors.Is(err, blockop.ErrUnavailable) {
+		t.Fatal(err)
+	}
+}

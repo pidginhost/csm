@@ -54,6 +54,25 @@ func (j *firewallJournal) status() (setAside string, err error) {
 	return j.setAside, j.err
 }
 
+// record reads one action. open lists those without a settled outcome.
+func (j *firewallJournal) record(id string) (firewall.JournalRecord, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.db == nil {
+		return firewall.JournalRecord{}, firewall.ErrJournalUnavailable
+	}
+	return j.db.FirewallActionRecord(id)
+}
+
+func (j *firewallJournal) open() ([]firewall.JournalRecord, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.db == nil {
+		return nil, firewall.ErrJournalUnavailable
+	}
+	return j.db.OpenFirewallActions()
+}
+
 func (j *firewallJournal) close() {
 	j.mu.Lock()
 	defer j.mu.Unlock()

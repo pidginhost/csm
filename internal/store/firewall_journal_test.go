@@ -795,3 +795,25 @@ func TestFirewallJournalSnapshotFailure(t *testing.T) {
 		t.Fatalf("prior file changed: %q, %v", data, err)
 	}
 }
+
+func TestLaterFirewallActions(t *testing.T) {
+	j, at := openTestJournal(t, t.TempDir()), time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for i, id := range []string{"z", "a", "m"} {
+		if err := j.BeginFirewallAction(journalRecord(id, at.Add(time.Duration(i)*time.Second))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, want := range map[string]string{"z": "am", "a": "m", "m": ""} {
+		later, err := j.LaterFirewallActions(id)
+		var got string
+		for _, rec := range later {
+			got += rec.Request.ID
+		}
+		if err != nil || got != want {
+			t.Fatalf("after %s: %q, %v", id, got, err)
+		}
+	}
+	if _, err := j.LaterFirewallActions("missing"); !errors.Is(err, firewall.ErrActionMissing) {
+		t.Fatal(err)
+	}
+}

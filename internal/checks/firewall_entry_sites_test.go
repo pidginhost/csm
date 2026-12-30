@@ -29,7 +29,7 @@ var firewallMutations = []string{
 	"RecoverActions", "RefreshDOSExemptSets", "ResolveAction",
 	"RemoveAllowIP", "RemoveAllowIPBySource", "RemoveAllowIPPort", "RemoveBlockActionRows",
 	"RestoreAllowIfUnchanged", "RestoreBlockIfUnchanged", "RetireBlockActions", "TempAllowIP", "UnbanIP", "UnblockIP",
-	"UnblockIPForUndo", "UnblockSubnet", "UnblockSubnetIfUnchanged", "UndoAction", "UpdateCloudflareSet",
+	"UnblockIPForUndo", "UnblockSubnet", "UnblockSubnetIfUnchanged", "UndoAction", "UndoJournaled", "UpdateCloudflareSet",
 }
 
 // Site classes that are not admission entries.
@@ -52,6 +52,7 @@ var firewallSites = map[string]string{
 	"internal/admissionowner/retire.go:Owner.checkRetirements":                                "executor",
 	"internal/blockop/blockop.go:Action.BlockAddress":                                         "funnel",
 	"internal/blockop/blockop.go:Action.UnblockAddress":                                       "funnel",
+	"internal/blockop/blockop.go:Action.UndoChange":                                           "funnel",
 	"internal/blockop/blockop.go:ForceBlock":                                                  "funnel",
 	"internal/checks/applyblock.go:ApplyBlock":                                                "funnel",
 	"internal/checks/applyblock.go:applyBlockLocked":                                          "funnel",
@@ -83,6 +84,7 @@ var firewallSites = map[string]string{
 	"internal/daemon/daemon.go:Daemon.escalateExpiredChallenges":                              "challenge_timeout",
 	"internal/daemon/daemon.go:Daemon.heartbeat":                                              "cleanup",
 	"internal/daemon/daemon.go:Daemon.refreshCloudflareIPs":                                   "cleanup",
+	"internal/daemon/control_handlers_action.go:ControlListener.handleActionUndo":             "manual",
 	"internal/daemon/firewall_action_recovery.go:ControlListener.handleFirewallActionResolve": "manual",
 	"internal/daemon/firewall_action_recovery.go:recoverFirewallActions":                      "funnel",
 	"internal/daemon/firewall_reapply.go:Daemon.reloadFirewall":                               "manual",

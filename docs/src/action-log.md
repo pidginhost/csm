@@ -14,10 +14,11 @@ csm actions --since 24h          # every action since an RFC 3339 timestamp or f
 csm actions --limit 200          # another number of actions, with or without --since
 csm actions --op respond.block_ip
 csm actions --json               # the raw records
-csm action show <action_id>      # one admission response and its attempts
+csm action show <action_id>      # one automatic response or firewall change
+csm action undo <action_id>      # undo one firewall change
 ```
 
-`csm actions` lists what was recorded. `csm action show` looks up one automatic response; see [Looking up one response](#looking-up-one-response).
+`csm actions` lists what was recorded, with the `action_id` at the end of the line when a record has one. `csm action show` looks up one automatic response or firewall change; see [Looking up one response](#looking-up-one-response). `csm action undo` works for firewall changes only; see [Undoing a firewall change](firewall.md#undoing-a-firewall-change).
 
 ## Schema
 
@@ -160,7 +161,9 @@ It prints JSON with three parts:
 
 Retention removes a candidate and all its attempts together.
 
-The command offers no resolve, retry or undo operation. Durable firewall actions remain under `csm firewall actions`. The `admission.action_show.v1` capability advertises this local read command. It does not indicate that automatic execution is on.
+An ID the ledger does not hold is looked up in the firewall journal, which records every other firewall change. The output is then that change: `request`, `phase`, `before` and `after`, plus `undone_by` once it was undone.
+
+An automatic response cannot be undone by ID. Release its address with `csm firewall remove`. The `admission.action_show.v1` capability advertises this local read command. It does not indicate that automatic execution is on.
 
 The exact output fields are in [Fields of `csm action show`](#fields-of-csm-action-show). Each lookup is itself recorded; see [How a lookup is recorded](#how-a-lookup-is-recorded).
 
