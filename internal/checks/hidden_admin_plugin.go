@@ -51,14 +51,17 @@ var (
 	adminExclude    = regexp.MustCompile("(?i)^\\s*AND\\s+(?:(?:\\{?\\$wpdb->users\\}?|`?\\w+`?)\\s*\\.\\s*)?`?user_login`?\\s*(?:(?:!=|<>)\\s*%s|NOT\\s+IN\\s*\\(\\s*%s\\s*\\))\\s*$")
 	adminUnset      = regexp.MustCompile(`(?i)\bunset\s*\(\s*(\$\w+)\s*\[\s*(\w+|\\?plugin_basename\s*\(\s*__FILE__\s*\))\s*\]\s*\)`)
 	adminDefine     = regexp.MustCompile(`(?i)\bdefine\s*\(\s*['"](\w+)['"]\s*,\s*\\?plugin_basename\s*\(\s*__FILE__\s*\)\s*\)`)
-	adminReturn     = regexp.MustCompile(`(?i)\breturn\s+(\$\w+)\s*;`)
+	adminReturn     = regexp.MustCompile(`(?i)(?:^|[^$\w])return\b\s*([^;]*);`)
+	adminBinding    = regexp.MustCompile(`(?i:\bas)\s+(?:\$\w+\s*=>\s*)?&?\s*$`)
 
 	adminCondition = regexp.MustCompile(`^(?i:if)\s*\($`)
 	adminNegative  = regexp.MustCompile(`^(?i:if)\s*\(\s*(\$\w+)\s*<\s*0\s*\)$`)
 	adminBefore    = regexp.MustCompile(`(?s)^\\?(?i:strtotime)\s*\((.+)\)\s*-\s*(?:[1-9]\d*|(?:MINUTE|HOUR|DAY|WEEK|MONTH|YEAR)_IN_SECONDS|` +
 		`\\?(?i:random_int|mt_rand|rand|wp_rand)\s*\(\s*[1-9]\d*\s*,\s*[1-9]\d*\s*\))$`)
+	// A pre-2000 floor filters out placeholder dates from before WordPress.
+	// A recent cutoff can select just one batch of imported accounts.
 	adminOldest = regexp.MustCompile(`^\$wpdb\s*->\s*(?i:get_var)\s*\(\s*"\s*(?i:SELECT\s+MIN\s*\(\s*` + "`?user_registered`?" +
-		`\s*\)\s+FROM)\s+(?:\{\$wpdb->users\}|\$wpdb->users)(?:\s+(?i:WHERE\s+user_registered)\s*>\s*'\d{4}-\d\d-\d\d')?\s*"\s*\)$`)
+		`\s*\)\s+FROM)\s+(?:\{\$wpdb->users\}|\$wpdb->users)(?:\s+(?i:WHERE\s+user_registered)\s*>\s*'[01]\d{3}-\d\d-\d\d')?\s*"\s*\)$`)
 )
 
 // Match only calls whose opening token survived PHP string masking. Keep
@@ -129,6 +132,7 @@ func adminHasLogin(expr string) bool {
 
 // A reassignment breaks the link to the new account or the hook argument.
 func adminBeforeAssignment(mask, variable string) string {
+	last := 0
 	for pos := 0; pos < len(mask); {
 		offset := strings.Index(mask[pos:], variable)
 		if offset < 0 {
@@ -136,9 +140,16 @@ func adminBeforeAssignment(mask, variable string) string {
 		}
 		start := pos + offset
 		pos = start + len(variable)
-		if _, _, _, assigned := phpAssignmentOperator(mask, skipPHPWhitespace(mask, pos)); assigned {
+		if pos < len(mask) && isPHPNameByte(mask[pos]) {
+			continue
+		}
+		// A foreach key can start with the same name as the value. Only
+		// an exact occurrence ends the search for the preceding "as".
+		_, _, _, assigned := phpAssignmentOperator(mask, skipPHPWhitespace(mask, pos))
+		if assigned || adminBinding.MatchString(mask[last:start]) {
 			return mask[:start]
 		}
+		last = pos
 	}
 	return mask
 }
@@ -427,25 +438,28 @@ func adminCallbackBody(functions map[string]string, owner, callback string) (par
 }
 
 func adminHidesPlugin(slugs map[string]bool, param, body string) bool {
-	structure := stripPHPStringsFromCode(body)
-	returns := adminReturn.FindAllStringSubmatchIndex(structure, -1)
-	for _, at := range adminUnset.FindAllStringSubmatchIndex(structure, adminCallLimit) {
-		if structure[at[2]:at[3]] != param || !yaraFunctionCall(structure, at[0]) {
-			continue
-		}
-		for len(returns) > 0 && returns[0][0] < at[1] {
-			returns = returns[1:]
-		}
-		if len(returns) == 0 {
+	rest := stripPHPStringsFromCode(body)
+	for range adminCallLimit {
+		at := adminUnset.FindStringSubmatchIndex(rest)
+		if at == nil {
 			return false
 		}
-		if ret := returns[0]; structure[ret[2]:ret[3]] != param {
+		key := rest[at[4]:at[5]]
+		removesSelf := rest[at[2]:at[3]] == param && yaraFunctionCall(rest, at[0]) &&
+			(strings.Contains(key, "(") || slugs[key])
+		rest = rest[at[1]:]
+		if !removesSelf {
 			continue
 		}
-		key := structure[at[4]:at[5]]
-		if strings.Contains(key, "(") || slugs[key] {
+		// All removals before the next return share its result.
+		ret := adminReturn.FindStringSubmatchIndex(rest)
+		if ret == nil {
+			return false
+		}
+		if strings.TrimSpace(rest[ret[2]:ret[3]]) == param {
 			return true
 		}
+		rest = rest[ret[1]:]
 	}
 	return false
 }
