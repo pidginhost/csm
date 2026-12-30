@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"math/rand/v2"
 	"strings"
 	"testing"
 
@@ -255,5 +256,33 @@ func TestPHPRequestCodeRequestPassedOnOrWritten(t *testing.T) {
 		if got := judgePHPRequest("<?php " + tc.src); got != tc.want {
 			t.Errorf("%s: %+v, want %+v", tc.src, got, tc.want)
 		}
+	}
+}
+
+// The scan reads files that any account can write, so no text may break it.
+func TestPHPRequestScansSurviveBrokenCode(t *testing.T) {
+	tokens := []string{
+		"function", " use ", "(", ")", "{", "}", "[", "]", "$a", "$_GET['a']", "$_POST[b]", ",", ";", "fn", "=>", "=", "&",
+		"\xff\xff\xff", "\u212a", "::", "->", "?", ":", "'x'", `"$_GET[a]"`, "`$a`", "call_user_func", `"{$a}"`, "if", "foreach",
+		" as ", "new ", "static ", "list", "==", ".", "??", "\\", "class A", "$$a", "${a}", "<<<X\n", "\nX;\n", "?>", "<?php ", "#[",
+		"return ", "__halt_compiler();",
+	}
+	random := rand.New(rand.NewPCG(1, 2)) // #nosec G404 -- repeatable test input
+	for range 200000 {
+		var b strings.Builder
+		b.WriteString("<?php ")
+		for range 3 + random.IntN(30) {
+			b.WriteString(tokens[random.IntN(len(tokens))])
+		}
+		source := b.String()
+		func() {
+			defer func() {
+				if err := recover(); err != nil {
+					t.Fatalf("%q: %v", source, err)
+				}
+			}()
+			judgePHPRequest(source)
+			yaraExecutableEvidence("a.php", []byte(source), int64(len(source)))
+		}()
 	}
 }

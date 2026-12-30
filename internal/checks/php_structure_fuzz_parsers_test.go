@@ -23,6 +23,9 @@ func FuzzPHPRequestFlowStructure(f *testing.F) {
 		"<?php $f=$_GET['a'];$f($_GET['b']);",
 		"<?php foreach ($_POST as $k => $v) { $k(`{$v[0]} ${v}`); }",
 		"<?php $a=($b=$_GET[$c[1]]??'')?:'x' and call_user_func($a,...$_GET)}]);",
+		"<?php \xff\xff\xff\xff\xff\xff\xff($_GET['b']);",
+		"<?php $_GET['a']; $f = function() use (function(){}, $a) {};",
+		"<?php $_GET['a']; function x() use (function $a",
 	} {
 		f.Add(source)
 	}

@@ -559,6 +559,10 @@ func (p *phpRequestScan) variable(i int) int {
 		return end
 	}
 	if f.capture {
+		// Broken code can open another function inside the list.
+		if p.captures == nil {
+			p.captures = map[string]bool{}
+		}
 		p.captures[base] = true
 		return end
 	}
