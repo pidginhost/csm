@@ -12,9 +12,10 @@ import (
 // whichever entry point a block arrives through.
 type recordingRequestBlocker struct {
 	outcomeStubBlocker
-	requests []firewall.ActionRequest
-	fail     error
-	apply    func(firewall.ActionRequest) (firewall.BlockOutcome, error)
+	requests      []firewall.ActionRequest
+	ordinaryCalls int
+	fail          error
+	apply         func(firewall.ActionRequest) (firewall.BlockOutcome, error)
 }
 
 func (b *recordingRequestBlocker) BlockIPRequest(req firewall.ActionRequest) (firewall.BlockOutcome, error) {
@@ -30,6 +31,7 @@ func (b *recordingRequestBlocker) BlockIPRequest(req firewall.ActionRequest) (fi
 
 // BlockIPOutcomeWithFindingID fills the request as the real engine does.
 func (b *recordingRequestBlocker) BlockIPOutcomeWithFindingID(ip, reason string, ttl time.Duration, id string) (firewall.BlockOutcome, error) {
+	b.ordinaryCalls++
 	return b.BlockIPRequest(firewall.ActionRequest{Operation: "block", Target: ip, Reason: reason, TTL: ttl, FindingID: id, Automatic: true, Actor: "daemon"})
 }
 
@@ -45,8 +47,8 @@ func TestApplyBlockKeepsCauseForEverySource(t *testing.T) {
 				t.Fatalf("result=%+v err=%v", res, err)
 			}
 			want := firewall.ActionRequest{Operation: "block", Target: "203.0.113.70", Reason: "CSM auto-block: observed abuse", FindingID: "finding-origin", TTL: time.Hour, Actor: "daemon", Automatic: true}
-			if len(blocker.requests) != 1 || blocker.requests[0] != want {
-				t.Fatalf("requests=%+v, want %+v", blocker.requests, want)
+			if blocker.ordinaryCalls != 1 || len(blocker.requests) != 1 || blocker.requests[0] != want {
+				t.Fatalf("ordinary calls=%d, requests=%+v, want one ordinary call with %+v", blocker.ordinaryCalls, blocker.requests, want)
 			}
 			tracked := loadBlockState(cfg.StatePath)
 			if len(tracked.IPs) != 1 || tracked.IPs[0].FindingID != "finding-origin" {
@@ -87,6 +89,10 @@ func TestApplyBlockVerifiedAuditFailureKeepsBookkeeping(t *testing.T) {
 	}{
 		{name: "live", outcome: firewall.BlockOutcomeLive, wantLive: true},
 		{name: "no change", outcome: firewall.BlockOutcomeNoop},
+		{name: "dry run", outcome: firewall.BlockOutcomeDryRun},
+		{name: "allowed", outcome: firewall.BlockOutcomeAllowed},
+		{name: "allowlisted", outcome: firewall.BlockOutcomeAllowlisted},
+		{name: "unknown", outcome: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := pendingTestConfig(t)
@@ -95,8 +101,8 @@ func TestApplyBlockVerifiedAuditFailureKeepsBookkeeping(t *testing.T) {
 			blocker := &outcomeStubBlocker{outcome: tc.outcome, err: errors.Join(firewall.ErrActionAuditPending, deliveryErr)}
 			applyBlockTestSetup(t, blocker)
 			res, err := ApplyBlock(cfg, ApplyBlockRequest{FindingID: "finding-linked", IP: "203.0.113.73", EngineReason: "CSM auto-block: observed abuse", Reason: "observed abuse", Source: BlockSourceScan, TTL: time.Hour})
-			if !errors.Is(err, firewall.ErrActionAuditPending) || !errors.Is(err, deliveryErr) {
-				t.Fatalf("audit delivery failure was hidden: %v", err)
+			if res.Outcome != tc.outcome || !errors.Is(err, firewall.ErrActionAuditPending) || !errors.Is(err, deliveryErr) {
+				t.Fatalf("got %q, %v, want %q and both audit errors", res.Outcome, err, tc.outcome)
 			}
 			_, threatFound := GetThreatDB().Lookup("203.0.113.73")
 			state := loadBlockState(cfg.StatePath)
@@ -112,5 +118,26 @@ func TestApplyBlockVerifiedAuditFailureKeepsBookkeeping(t *testing.T) {
 				t.Fatalf("verified block lost cause or expiry: %+v", state.IPs[0])
 			}
 		})
+	}
+}
+
+func TestApplyBlockLateAuditDoesNotClaimCentralBlock(t *testing.T) {
+	cfg, b := claimSetup(t)
+	const ip = "203.0.113.74"
+	centralBlockOf(t, cfg, ip)
+	swapBlocker(t, retryOutcomeBlocker{
+		retryQueueBlocker: retryQueueBlocker{contains: b.IsBlocked},
+		outcome:           firewall.BlockOutcomeNoop,
+		err:               errLateAudit,
+	})
+	res, err := ApplyBlock(cfg, ApplyBlockRequest{IP: ip, Source: BlockSourceIncident, TTL: time.Hour})
+	if !errors.Is(err, errLateAudit) || res.Outcome != firewall.BlockOutcomeNoop || len(res.Findings) != 0 {
+		t.Fatalf("late audit over a central block = %+v, %v", res, err)
+	}
+	if c, ok := loadCentralBlocks(cfg.StatePath).IPs[ip]; !ok || c.Local != nil {
+		t.Errorf("no-op changed central ownership: %+v, found %t", c, ok)
+	}
+	if strikes := loadPermBlockTracker(cfg.StatePath).IPs[ip]; len(strikes) != 0 {
+		t.Errorf("no-op earned local strikes: %v", strikes)
 	}
 }

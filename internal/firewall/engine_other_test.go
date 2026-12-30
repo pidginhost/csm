@@ -69,6 +69,10 @@ func TestNonLinuxStubBlockIPOutcomeErrors(t *testing.T) {
 	if outcome != BlockOutcomeNoop {
 		t.Errorf("BlockIPOutcome outcome = %q, want noop", outcome)
 	}
+	outcome, err = e.BlockIPRequest(ActionRequest{Target: "203.0.113.5", Automatic: true, LoginSpray: true, TTL: time.Hour})
+	if !errors.Is(err, ErrUnsupportedPlatform) || outcome != BlockOutcomeNoop {
+		t.Errorf("BlockIPRequest = %q, %v, want noop and ErrUnsupportedPlatform", outcome, err)
+	}
 }
 
 func TestNonLinuxStubIsBlockedLiveErrors(t *testing.T) {

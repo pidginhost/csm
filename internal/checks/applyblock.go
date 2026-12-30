@@ -622,13 +622,14 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 	} else {
 		outcome, err = callBlockIP(blocker, req.IP, req.EngineReason, req.TTL, req.FindingID)
 	}
-	// A live block still reports its late audit to the caller.
 	failure := pending.Settle(err)
 	claims.audit.observe(failure, outcome == firewall.BlockOutcomeLive)
 	observe(failure)
 	observeBlockOutcome(outcome, failure, req.Source)
 	res := ApplyBlockResult{Outcome: outcome, ttl: req.TTL}
-	if failure != nil {
+	// Only a live block warrants new evidence when the audit is late.
+	// In particular, a late no-op must not claim an existing central block.
+	if failure != nil || (pending && outcome != firewall.BlockOutcomeLive) {
 		return res, err
 	}
 
@@ -656,7 +657,7 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 		if outcome == firewall.BlockOutcomeNoop && !req.central() && (claims.unread != nil || claims.hasLegacy(req.IP)) && isBlockedLiveOrCached(blocker, req.IP) {
 			res.Findings = append(res.Findings, claimLocalBlock(cfg, blocker, state, claims, req.IP, req.cause(), progress)...)
 		}
-		return res, err
+		return res, nil
 	default:
 		fmt.Fprintf(os.Stderr, "auto-block: unknown block outcome %q for %s, skipping local state\n", outcome, req.IP)
 		return res, nil

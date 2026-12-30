@@ -3,6 +3,8 @@ package checks
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,49 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/firewall"
 )
+
+// Older queues stored the last attempt's identity and length alongside
+// the finding. Neither can override the policy for the next attempt.
+func TestAutoBlockRetriesOlderPendingEntries(t *testing.T) {
+	cfg := pendingTestConfig(t)
+	cfg.AutoResponse.MaxBlocksPerHour = 1
+	now := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
+	queued := now.Add(-time.Minute)
+	setAutoBlockNow(t, now)
+	saved := fmt.Sprintf(`{"hour_key":%q,"login_spray_blocks_this_hour":1,"pending":[
+		{"ip":"192.0.2.61","check":"wp_login_bruteforce","reason":"login","finding_id":"ordinary",
+		 "queued_at":%q,"action_id":"old-block","action_ttl":%d},
+		{"ip":"192.0.2.62","check":"smtp_bruteforce","reason":"spray","finding_id":"spray",
+		 "queued_at":%q,"action_id":"old-spray","action_ttl":%d,"login_spray":true,"ttl":%d}
+	]}`, now.Format("2006-01-02T15"), queued.Format(time.RFC3339), 2*time.Hour,
+		queued.Format(time.RFC3339), time.Hour, loginSprayTTL)
+	if err := os.WriteFile(filepath.Join(cfg.StatePath, blockStateFile), []byte(saved), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := &recordingRequestBlocker{}
+	applyBlockTestSetup(t, b)
+	AutoBlockIPs(cfg, nil)
+	if len(b.requests) != 1 || b.requests[0].Target != "192.0.2.61" || b.requests[0].ID != "" ||
+		b.requests[0].FindingID != "ordinary" || b.requests[0].TTL != cfg.BlockExpiryDuration() || b.requests[0].LoginSpray {
+		t.Fatalf("ordinary retry = %+v, want the current lifetime and original finding", b.requests)
+	}
+	state := loadBlockState(cfg.StatePath)
+	if state.BlocksThisHour != 1 || state.LoginSprayBlocksThisHour != 1 || len(state.Pending) != 1 ||
+		state.Pending[0].IP != "192.0.2.62" || !state.Pending[0].QueuedAt.Equal(queued) {
+		t.Fatalf("old spray retry lost its queue position or bypassed its budget: %+v", state)
+	}
+
+	setAutoBlockNow(t, now.Add(time.Hour))
+	AutoBlockIPs(cfg, nil)
+	if len(b.requests) != 2 || b.requests[1].Target != "192.0.2.62" || b.requests[1].ID != "" ||
+		b.requests[1].FindingID != "spray" || b.requests[1].TTL != loginSprayTTL || !b.requests[1].LoginSpray {
+		t.Fatalf("spray retry lost its policy or finding: %+v", b.requests)
+	}
+	state = loadBlockState(cfg.StatePath)
+	if state.BlocksThisHour != 0 || state.LoginSprayBlocksThisHour != 1 || len(state.Pending) != 0 {
+		t.Fatalf("spray retry did not settle on its own budget: %+v", state)
+	}
+}
 
 // A retry keeps the finding it answers and takes the current block length.
 func TestAutoBlockRetryKeepsCauseAndUsesCurrentLength(t *testing.T) {
@@ -54,8 +99,12 @@ func TestHistoryNetblockCarriesAutomaticIntent(t *testing.T) {
 	if err := callBlockSubnet(b, "192.0.2.0/24", "Auto-netblock", time.Hour, ""); err != nil {
 		t.Fatal(err)
 	}
-	if len(b.requests) != 1 || !b.requests[0].Automatic || b.requests[0].FindingID != "" || b.requests[0].Target != "192.0.2.0/24" {
-		t.Fatalf("history-only block request = %+v", b.requests)
+	want := firewall.ActionRequest{
+		Operation: "block_subnet", Target: "192.0.2.0/24", Reason: "Auto-netblock",
+		Source: firewall.SourceAutoResponse, Automatic: true, TTL: time.Hour,
+	}
+	if len(b.requests) != 1 || b.requests[0] != want {
+		t.Fatalf("history-only block request = %+v, want %+v", b.requests, want)
 	}
 }
 

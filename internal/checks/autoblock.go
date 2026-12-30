@@ -789,11 +789,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		res, err := applyBlockLocked(cfg, blocker, state, claims, cand.request(expiry),
 			work.progress, func(err error) { work.candidateOutcome(cand.queueCandidate, err) })
 		err = pending.Settle(err)
-		// Keep the reservation for an uncertain block. Anything that surely
-		// blocked nothing releases it.
-		if cand.LoginSpray && ((err == nil && res.Outcome != firewall.BlockOutcomeLive) ||
-			errors.Is(err, firewall.ErrIPProtected) || errors.Is(err, firewall.ErrActionDryRun) ||
-			errors.Is(err, firewall.ErrJournalUnavailable)) {
+		if cand.LoginSpray && sprayReservationUnused(res.Outcome, err) {
 			*used--
 		}
 		if err != nil {
@@ -1014,6 +1010,18 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	work.complete()
 	warnPendingAutoAudit(pending || claims.audit.pending)
 	return claims.audit.appendNotice(actions)
+}
+
+// A failed attempt can already have changed the firewall. Refund only a
+// known non-blocking outcome with no error or a pre-mutation refusal.
+func sprayReservationUnused(outcome firewall.BlockOutcome, err error) bool {
+	switch outcome {
+	case firewall.BlockOutcomeNoop, firewall.BlockOutcomeDryRun, firewall.BlockOutcomeAllowed, firewall.BlockOutcomeAllowlisted:
+		return err == nil || errors.Is(err, firewall.ErrIPProtected) || errors.Is(err, firewall.ErrActionDryRun) ||
+			errors.Is(err, firewall.ErrJournalUnavailable)
+	default:
+		return false
+	}
 }
 
 // isBlockedLiveOrCached returns the live nftables status when the

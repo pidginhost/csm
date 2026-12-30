@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -62,7 +63,12 @@ func importFirewallArchive(archive, statePath string) error {
 
 func targetFirewallState() firewall.FirewallState {
 	state := completeFirewallState()
+	// A key-by-key merge would leave a local row in each collection.
 	state.Blocked = state.Blocked[1:]
+	state.Blocked[0].IP = "192.0.2.2"
+	state.BlockedNet[0].CIDR = "2001:db8:1::/64"
+	state.Allowed[0].IP = "198.51.100.3"
+	state.PortAllowed[0].Port = 123
 	return state
 }
 
@@ -145,4 +151,37 @@ func TestArchiveImportFirewallKeepsALocalSnapshot(t *testing.T) {
 		t.Fatalf("import = %v", err)
 	}
 	assertFirewallSnapshot(t, openFirewallStore(t, targetPath), targetFirewallState(), 1)
+}
+
+func TestArchiveImportFirewallRefusesNewerLocalSnapshot(t *testing.T) {
+	sourcePath, source := firewallSnapshotHost(t, completeFirewallState(), "from-archive")
+	archive := exportFirewallArchive(t, source, sourcePath)
+	targetPath, target := firewallSnapshotHost(t, targetFirewallState(), "local")
+	// A newer version is unsupported even if every row still decodes.
+	updateFirewallStore(t, target, func(tx *bolt.Tx) error {
+		meta, err := readFirewallSnapshotMeta(tx)
+		if err != nil {
+			return err
+		}
+		meta.Version++
+		raw, err := json.Marshal(meta)
+		if err != nil {
+			return err
+		}
+		return tx.Bucket([]byte(firewallSnapshotBucket)).Put([]byte(firewallSnapshotKey), raw)
+	})
+	if _, _, err := target.ReadFirewallState(); !errors.Is(err, firewall.ErrStateUnsupported) {
+		t.Fatalf("read newer snapshot = %v", err)
+	}
+	if _, err := target.ReplaceFirewallState(1, completeFirewallState()); !errors.Is(err, firewall.ErrStateUnsupported) {
+		t.Fatalf("replace newer snapshot = %v", err)
+	}
+	if err := target.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before := readFirewallImportImage(t, targetPath)
+	if err := importFirewallArchive(archive, targetPath); !errors.Is(err, firewall.ErrStateUnsupported) {
+		t.Fatalf("import over newer snapshot = %v", err)
+	}
+	assertFirewallImportUnchanged(t, targetPath, before)
 }
