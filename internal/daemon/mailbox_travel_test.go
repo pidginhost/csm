@@ -2,11 +2,14 @@ package daemon
 
 import (
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/geoip"
+	"github.com/pidginhost/csm/internal/incident"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -142,8 +145,8 @@ func TestUnlocatedNetworkLeavesCountriesAlone(t *testing.T) {
 	db, _ := travelCase(t)
 	before, _ := db.GetGeoHistory(travelMailbox)
 	if got := travel(t, travelStep{"imap", satelliteIP, 3 * time.Hour}, travelStep{"smtp", inFlightIP, 2 * time.Hour},
-		travelStep{"webmail", satelliteIP2, time.Hour}, travelStep{"webmail send", "", time.Hour}); len(got) != 0 {
-		t.Errorf("findings = %+v, want none", got)
+		travelStep{"webmail", satelliteIP2, time.Hour}, travelStep{"webmail send", "", time.Hour}); len(got) != 1 || got[0].Check != "email_unlocated_network" {
+		t.Errorf("findings = %+v, want only the first use of the network", got)
 	}
 	h, _ := db.GetGeoHistory(travelMailbox)
 	if len(h.Countries) != 1 || h.Countries["RO"] == 0 {
@@ -200,8 +203,8 @@ func TestUnlocatedNetworkSendsAreNotCountryChurn(t *testing.T) {
 	_, calls := travelCase(t)
 	got := travel(t, travelStep{"smtp", homeIP, 30 * time.Minute}, travelStep{"smtp", satelliteIP, 20 * time.Minute},
 		travelStep{"smtp", satelliteIP2, 10 * time.Minute})
-	if len(got) != 0 || len(*calls) != 0 {
-		t.Fatalf("findings = %+v, uapi %v; want none", got, *calls)
+	if len(got) != 1 || got[0].Check != "email_unlocated_network" || len(*calls) != 0 {
+		t.Fatalf("findings = %+v, uapi %v; want only the network notice", got, *calls)
 	}
 }
 
@@ -251,7 +254,7 @@ func TestExchangeOnlineHidesTheCountry(t *testing.T) {
 	for ip, want := range map[string]bool{
 		inside.String(): true, "::ffff:" + inside.String(): true, outside.String(): false, homeIP: false, "": false,
 	} {
-		if info, hidden := mailboxLocation(ip); hidden != want || (info.Country == "") != want {
+		if info, hidden := mailboxLocation(ip); (hidden != "") != want || (info.Country == "") != want {
 			t.Errorf("mailboxLocation(%q) = %+v, %v; want hidden = %v", ip, info, hidden, want)
 		}
 	}
@@ -268,8 +271,8 @@ func TestOutlookSyncIsNotTravel(t *testing.T) {
 		steps = append(steps, travelStep{"imap", ip, time.Hour}, travelStep{"smtp", ip, time.Hour})
 	}
 	withTravelPlaces(t, places)
-	if got := travel(t, steps...); len(got) != 0 || len(*calls) != 0 {
-		t.Fatalf("findings = %+v, uapi %v; want none", got, *calls)
+	if got := travel(t, steps...); len(got) != 1 || got[0].Check != "email_unlocated_network" || len(*calls) != 0 {
+		t.Fatalf("findings = %+v, uapi %v; want only the network notice", got, *calls)
 	}
 	if h, _ := db.GetGeoHistory(travelMailbox); len(h.Countries) != 1 {
 		t.Errorf("known countries = %v, want only home", h.Countries)
@@ -347,5 +350,98 @@ func TestReleaseDropsEarlierSendMarker(t *testing.T) {
 				t.Errorf("send marker kept = %v, score %d; want kept = %v", kept, mailboxEvidenceScore(e), tc.kept)
 			}
 		})
+	}
+}
+
+const outlookIP = "40.99.0.1" // inside exchangeOnlineRanges
+
+// Such a network hides the country, so its first use is the only trace a
+// thief behind one leaves. It must stay a notice: no evidence, no incident.
+func TestUnlocatedNetworkFirstUseIsReported(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		steps []travelStep
+		want  []string
+	}{
+		{"each kind of network once, whatever the protocol", []travelStep{
+			{"imap", satelliteIP, 5 * time.Hour}, {"smtp", satelliteIP2, 4 * time.Hour}, {"webmail", inFlightIP, 3 * time.Hour},
+			{"imap", outlookIP, 2 * time.Hour}, {"imap", outlookIP, time.Hour}}, []string{satelliteIP, outlookIP}},
+		{"sends without any login", []travelStep{
+			{"smtp", satelliteIP, 2 * time.Hour}, {"smtp", satelliteIP, time.Hour}, {"imap", satelliteIP, time.Minute}}, []string{satelliteIP}},
+		{"a webmail send adds nothing to its login", []travelStep{
+			{"webmail", satelliteIP, 2 * time.Hour}, {"webmail send", "", time.Hour}}, []string{satelliteIP}},
+		{"ordinary networks", []travelStep{
+			{"imap", airportIP, 2 * time.Hour}, {"smtp", homeIP, time.Hour}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, calls := travelCase(t)
+			t.Cleanup(checks.SetAccountOwnerLookupForTest(func(domain string) (string, bool) { return "cpuser", domain == "victim.example" }))
+			var got []string
+			for _, f := range findingsOf(travel(t, tc.steps...), "email_unlocated_network") {
+				got = append(got, f.SourceIP)
+				if f.Severity != alert.Warning || !checks.IsSummaryNotice(f) || !incident.KeyFor(f).IsEmpty() ||
+					f.Mailbox != travelMailbox || f.Domain != "victim.example" || f.TenantID != "cpuser" || f.Timestamp.IsZero() {
+					t.Errorf("notice = %#v, summary %v, incident key %+v", f, checks.IsSummaryNotice(f), incident.KeyFor(f))
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("reported %v, want %v", got, tc.want)
+			}
+			if tc.want == nil {
+				return
+			}
+			if e, err := db.GetMailboxEvidence(travelMailbox); err != nil || len(e.Signals) != 0 || len(*calls) != 0 {
+				t.Errorf("notice became evidence: %+v, %v, calls %v", e, err, *calls)
+			}
+		})
+	}
+}
+
+func TestUnlocatedNetworkIsReportedAgainAfterAMonth(t *testing.T) {
+	travelCase(t)
+	now := time.Now()
+	for _, tc := range []struct {
+		ago  time.Duration
+		want int
+	}{{70 * 24 * time.Hour, 1}, {45 * 24 * time.Hour, 0}, {20 * 24 * time.Hour, 0}, {0, 0}} {
+		if got := observeSendNetwork(travelMailbox, satelliteIP, networkSatellite, now.Add(-tc.ago)); len(got) != tc.want {
+			t.Errorf("send %v ago: %+v, want %d", tc.ago, got, tc.want)
+		}
+	}
+	if got := observeSendNetwork(travelMailbox, satelliteIP, networkSatellite, now.Add(31*24*time.Hour)); len(got) != 1 {
+		t.Errorf("after a month without use: %+v, want one", got)
+	}
+}
+
+func TestUnlocatedNetworkNoticeLimits(t *testing.T) {
+	db, _ := travelCase(t)
+	cfg := dryRunConfig()
+	// Any local user can write a line in a mail log file. It must neither
+	// report nor use up the notice of a real login.
+	if got := parseDovecotLogLine(geoDovecotLine(time.Now(), satelliteIP, travelMailbox), cfg, false); len(got) != 0 {
+		t.Errorf("file login: %+v", got)
+	}
+	if got := parseDovecotLogLine(geoDovecotLine(time.Now(), satelliteIP, travelMailbox), cfg, true); len(got) != 1 {
+		t.Errorf("real login after it: %+v, want one notice", got)
+	}
+	// The notice must not use up the daily limit of the country notice.
+	if got := parseDovecotLogLine(geoDovecotLine(time.Now(), airportIP, travelMailbox), cfg, true); len(findingsOf(got, "email_suspicious_geo")) != 1 {
+		t.Errorf("new country after it: %+v, want one", got)
+	}
+	// A new mailbox has no habit yet to compare with.
+	const fresh = "new@victim.example"
+	if got := append(observeSendNetwork(fresh, satelliteIP, networkSatellite, time.Now()),
+		parseDovecotLogLine(geoDovecotLine(time.Now(), satelliteIP, fresh), cfg, true)...); len(got) != 0 {
+		t.Errorf("new mailbox: %+v", got)
+	}
+	if h, _ := db.GetGeoHistory(fresh); h.LoginCount != 1 {
+		t.Errorf("sends counted as logins: %+v", h)
+	}
+	cfg.InfraIPs = []string{satelliteIP}
+	if err := db.SetGeoHistory(travelMailbox, store.GeoHistory{LoginCount: geoMinLoginCount}); err != nil {
+		t.Fatal(err)
+	}
+	if got := parseEximLogLine(geoSendAt(travelMailbox, satelliteIP, time.Now()), cfg); len(got) != 0 {
+		t.Errorf("own infrastructure: %+v", got)
 	}
 }

@@ -980,6 +980,7 @@ func (s *Server) csmConfig() map[string]interface{} {
 			"webshell_path_public":           "Flagged File Requested Publicly",
 			"exim_frozen_realtime":           "Frozen Message",
 			"email_suspicious_geo":           "Suspicious Geo Login",
+			"email_unlocated_network":        "Mail Use Without Location",
 			"email_rate_critical":            "Email Rate Critical",
 			"email_rate_warning":             "Email Rate Warning",
 			"email_dkim_failure":             "DKIM Failure",

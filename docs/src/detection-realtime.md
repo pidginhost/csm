@@ -793,6 +793,16 @@ CSM reports each new country in the ledger once as an `email_suspicious_geo` fin
 
 An authenticated send can be the first sighting of a new country. Webmail submissions use the location and time of the associated login when CSM compares countries. CSM uses the timestamps in the logs even when the records arrive out of order.
 
+### Satellite, in-flight and Outlook networks
+
+These networks do not show which country a mailbox is used from. CSM reports the first login or direct send through one as an `email_unlocated_network` Warning. It goes to the daily summary, is not a sign, and never suspends a mailbox or opens an incident.
+
+- Satellite and in-flight networks count as one kind and Outlook servers as another. Each kind is reported once per mailbox, and again only after a month without use.
+- A mailbox needs a few logins of history first.
+- A login read from a mail log file is not reported.
+
+If the owner does not use such a connection or an Outlook app, change the mailbox password.
+
 ### External redirects
 
 A mail filter or Sieve script that sends a mailbox's mail to an outside address keeps its own `email_filter_exfil` finding and is also a sign, dated by the script's file time.

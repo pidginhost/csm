@@ -28,6 +28,9 @@ func excludedFromIncidents(check string) bool {
 		"os_security_updates", "kernel_reboot_pending":
 		// An installed weakness is not evidence that anyone entered the host.
 		return true
+	case "email_unlocated_network":
+		// The owner's own travel or mail app looks the same.
+		return true
 	case "auto_block", "auto_block_withheld_customer", "auto_response", "auto_response_paused", "challenge_route",
 		"reputation_quota_exhausted", "threat_feed_stale", "shared_senders_stale",
 		"wp_core_unverified", "wp_plugin_inventory_unverified", "site_dropped",

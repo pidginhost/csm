@@ -77,19 +77,20 @@ func webmailLogin(line string) (user, ip string, at time.Time, ok bool) {
 // for the mailbox is compromise evidence and a summary-class
 // email_suspicious_geo finding. A webmail login is also kept as the
 // mailbox's last one, so the loopback sends webmail makes can be placed. A
-// login through a network that hides the country counts as a login only.
+// login through a network that hides the country counts as a login, and its
+// first use is an email_unlocated_network notice.
 func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, webmail, record bool) []alert.Finding {
 	db := store.Global()
 	if db == nil {
 		return nil
 	}
 	var info geoip.Info
-	var hidden bool
+	var network string
 	if !skipSourceAddress(ip) && !isInfraIPDaemon(ip, cfg.InfraIPs) {
-		info, hidden = mailboxLocation(ip)
+		info, network = mailboxLocation(ip)
 	}
 	country := info.Country
-	if country == "" && !webmail && !hidden {
+	if country == "" && !webmail && network == "" {
 		return nil
 	}
 	now := logNow()
@@ -97,10 +98,10 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 		at = now
 	}
 	if at.IsZero() {
-		at, country, hidden = now, "", false
+		at, country, network = now, "", ""
 	}
 	trusted := countryTrusted(country, cfg.Suppressions.TrustedCountries)
-	var novel, earlier bool
+	var novel, earlier, firstUse bool
 	apply := db.UpdateGeoLogin
 	if !record {
 		// A line any local user could have written gets the verdict the
@@ -141,8 +142,9 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 				}
 				h.NewSince[country] = at
 			}
-		} else if hidden {
+		} else if network != "" {
 			h.LoginCount++
+			firstUse = noteNetwork(h, network, at)
 		}
 		// A newer unlocated session invalidates the last webmail origin.
 		if webmail && (h.Webmail == nil || !at.Before(h.Webmail.At)) {
@@ -153,6 +155,9 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Warning: failed to record geo login for %s: %v\n", ts(), user, err)
 		return nil
+	}
+	if record && firstUse {
+		return unlocatedNetworkFinding(user, ip, network, "login")
 	}
 	if record && earlier {
 		correctCountryLogin(db, user, result.History)

@@ -40,6 +40,7 @@ var emailChecks = []emailCheck{
 
 	{"email_auth_failure_realtime", "auth_failure"},
 	{"email_suspicious_geo", "auth_failure"},
+	{"email_unlocated_network", "auth_failure"},
 	{"mail_bruteforce", "auth_failure"},
 	{"mail_bruteforce_suspected", "auth_failure"},
 	{"mail_subnet_spray", "auth_failure"},

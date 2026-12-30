@@ -12,6 +12,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Added
 
 - CSM checks WordPress plugins, Composer packages and npm packages against daily advisories by default and emails critical alerts for active plugins. Set a public key for custom mirrors.
+- The daily summary now counts mailboxes first used through satellite, in-flight or Outlook networks, which hide the user's country. The notice never suspends a mailbox.
 
 ### Changed
 
