@@ -1478,7 +1478,7 @@ const DefaultAdvisoryURL = "https://mirrors.pidginhost.com/csm/advisories/{versi
 
 // DefaultAdvisorySigningKey verifies the feed on DefaultAdvisoryURL. It is
 // not the release key: the daily job that signs the feed never holds that.
-const DefaultAdvisorySigningKey = ""
+const DefaultAdvisorySigningKey = "c3a369100f20d9b67f2a56205cfca207ad465e6b2fc784304816fe216ca4906b"
 
 const defaultAdvisoryMaxAge = 168 * time.Hour
 

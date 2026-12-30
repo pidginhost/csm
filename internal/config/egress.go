@@ -96,8 +96,8 @@ func outboundDependencies(cfg *Config) []outboundDependency {
 	if cfg.Signatures.YaraForge.Enabled && cfg.Signatures.YaraForge.DownloadURL != "" {
 		addURL("signatures.yara_forge.download_url", cfg.Signatures.YaraForge.DownloadURL)
 	}
-	if cfg.AdvisoriesEnabled() && cfg.Advisories.URL != "" {
-		addURL("advisories.url", cfg.Advisories.URL)
+	if cfg.AdvisoriesEnabled() && cfg.Advisories.URL != "" && !cfg.advisoryMirrorNeedsKey() {
+		addURL("advisories.url", strings.TrimSpace(cfg.Advisories.URL))
 	}
 	if cfg.Sentry.Enabled && cfg.Sentry.DSN != "" {
 		addURL("sentry.dsn", cfg.Sentry.DSN)

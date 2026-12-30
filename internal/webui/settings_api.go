@@ -394,7 +394,9 @@ func (s *Server) apiSettingsPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var liveCandidate *config.Config
-	if len(restartFields) == 0 {
+	// Repeating a pending edit has no effect on disk. Copying it into the
+	// live config could switch a mirror URL before its key and enable flag.
+	if len(diff) > 0 && len(restartFields) == 0 {
 		if live := config.Active(); live != nil {
 			candidate := cloneConfigForSettingsApply(live)
 			if err := copySettingsChangeValues(&candidate, effectiveClone, section, body.Changes); err != nil {
@@ -876,13 +878,17 @@ func outsideLimits(field *SettingsField, raw json.RawMessage) string {
 	return ""
 }
 
-// adoptDefaults sets each cleared field of clone to what the edited file loads
-// as: a 0, "" or [] may mean the built-in default. Every other field keeps the
-// requested value, so the save still notices a wrong rewrite.
+// adoptDefaults updates cleared fields and defaults that depend on the edit.
+// Other fields keep the requested value so the save still notices a wrong rewrite.
 func adoptDefaults(clone *config.Config, edited []byte, section SettingsSection, changes map[string]json.RawMessage) error {
 	loaded, err := config.LoadBytes(edited)
 	if err != nil {
 		return err
+	}
+	if section.YAMLPath == "advisories" && changes["url"] != nil {
+		// Changing just the URL can add or remove the implicit project key.
+		// The integrity check compares the main file before drop-ins apply.
+		clone.Advisories.SigningKey = loaded.Advisories.SigningKey
 	}
 	cleared := make(map[string]json.RawMessage)
 	for key, raw := range changes {

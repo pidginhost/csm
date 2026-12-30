@@ -22,8 +22,7 @@ type keyDefault struct {
 	unset unsetRule
 }
 
-// unsetRule says which ways of writing a key take its default. A key that is
-// left out always does.
+// unsetRule says when a key takes its default.
 type unsetRule int
 
 const (
@@ -35,6 +34,8 @@ const (
 	// auditFileOn and auditSyslogOn are zeroIsUnset once that sink is on.
 	auditFileOn
 	auditSyslogOn
+	// A custom mirror without a key must stay offline on upgrade.
+	projectAdvisoryFeed
 
 	// The rules from here on look at what the operator wrote.
 
@@ -63,6 +64,8 @@ func (r unsetRule) takesDefault(cfg *Config, field reflect.Value, node *yaml.Nod
 		return zero && cfg.Alerts.AuditLog.File.Enabled
 	case auditSyslogOn:
 		return zero && cfg.Alerts.AuditLog.Syslog.Enabled
+	case projectAdvisoryFeed:
+		return zero && cfg.usesProjectAdvisoryFeed()
 	case nullIsUnset:
 		return node == nil || yamlNodeIsNull(node)
 	case aliasOfNullIsZero:
@@ -71,6 +74,10 @@ func (r unsetRule) takesDefault(cfg *Config, field reflect.Value, node *yaml.Nod
 		return node == nil
 	}
 	panic(fmt.Sprintf("config: unknown unset rule %d", r))
+}
+
+func (cfg *Config) usesProjectAdvisoryFeed() bool {
+	return cfg.Advisories.URL == "" || strings.TrimSpace(cfg.Advisories.URL) == DefaultAdvisoryURL
 }
 
 // builtInDefaults returns the table. Every call builds new lists, so configs
@@ -299,7 +306,7 @@ func builtInDefaults() []keyDefault {
 		{"stalwart.api_key_file", "/etc/csm/stalwart-api.key", zeroIsUnset},
 
 		{"advisories.url", DefaultAdvisoryURL, zeroIsUnset},
-		{"advisories.signing_key", DefaultAdvisorySigningKey, zeroIsUnset},
+		{"advisories.signing_key", DefaultAdvisorySigningKey, projectAdvisoryFeed},
 		{"advisories.max_age", "168h", zeroIsUnset},
 
 		{"updates.interval", "24h", zeroIsUnset},

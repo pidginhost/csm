@@ -1,6 +1,6 @@
 # Vulnerability Advisories
 
-CSM compares installed WordPress plugins, `composer.lock` and `package-lock.json` with published security advisories. With a signing key configured, the daemon downloads them each day as one signed file. You can add your own file on top.
+CSM compares installed WordPress plugins, `composer.lock` and `package-lock.json` with published security advisories. The daemon downloads them each day as one signed file. You can add your own file on top.
 
 ## The downloaded feed
 
@@ -14,7 +14,7 @@ The project builds the feed daily from these sources:
 
 Every feed file names its sources with their licences and copyright notices.
 
-This build has no default advisory verification key. Until you configure `advisories.signing_key`, CSM cannot download the feed. Upgrades can start with the previous configuration.
+By default, CSM downloads from the project mirror and verifies the file with the built-in [advisory feed key](release-signing.md#advisory-feed). An omitted or empty `advisories.signing_key` selects this key only for the project URL. Hosts download the feed without contacting the sources above.
 
 The first download starts 1 to 11 minutes after the daemon starts, then once a day. A failed download is tried again after an hour. CSM keeps the feed it has when:
 
@@ -27,7 +27,11 @@ A process without root, network or access to accounts reads the file after its s
 
 Settings are under `advisories` in the [configuration](configuration.md). A host without outbound access can set `advisories.enabled: false`. It then uses the plugin list built into CSM and your own file. `csm doctor` warns when the feed is missing, damaged or older than `advisories.max_age`.
 
-To run your own mirror, set `advisories.url` and `advisories.signing_key`. Beside the version directories, the mirror needs a file named `latest` that holds the newest version. Each version needs `advisories.json.gz` and `advisories.json.gz.sig`. Generate the feed with `scripts/advisory-feed` and sign the resulting file without recompressing it. Format 2 stores the SHA-256 digest of the installed records in the gzip extra field. Version names are the UTC build time, such as `20261225T040000Z`.
+For a custom mirror, set `advisories.url` and the signer's hex Ed25519 public key in `advisories.signing_key`. If you mirror the project's signed files unchanged, use the [project feed key](release-signing.md#advisory-feed). Without a key, CSM starts but skips downloads from that mirror.
+
+Set the key in `csm.yaml` or a drop-in before enabling a custom mirror in Settings. To restore the project feed and its key, clear both overrides. [Run `csm rehash`](configuration.md#restart-path-unsafe-fields) after manual edits, before saving in Settings or restarting CSM. Mirror changes take effect at restart.
+
+Beside the version directories, the mirror needs a file named `latest` that holds the newest version. Each version needs `advisories.json.gz` and `advisories.json.gz.sig`. Generate the feed with `scripts/advisory-feed` and sign the resulting file without recompressing it. Format 2 stores the SHA-256 digest of the installed records in the gzip extra field. Version names are the UTC build time, such as `20261225T040000Z`.
 
 ## Findings
 
