@@ -18,7 +18,7 @@ const MaxListBytes = 64 << 20
 
 // classNames are the classes a level 1 reader knows. It knows no requires
 // features, so any non-empty requires makes an entry opaque.
-var classNames = [...]string{"bruteforce", "php_relay", "credential_stuffing", "bad_asn_egress", "spam"}
+var classNames = [...]string{"bruteforce", "php_relay", "credential_stuffing", "bad_asn_egress", "spam", "web_attack"}
 
 var knownClasses = func() map[string]bool {
 	m := make(map[string]bool, len(classNames))
