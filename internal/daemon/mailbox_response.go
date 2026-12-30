@@ -95,13 +95,11 @@ func uapiResultError(out []byte) error {
 
 // maybeSuspendMailbox stops one abused credential seen sending: it suspends
 // the mailbox's logins, which also ends its SMTP authentication, and its
-// outgoing mail. at is when the abuse was logged. It returns true when
-// sending from the mailbox was stopped.
-func maybeSuspendMailbox(cfg *config.Config, mailbox, check, reason string, at time.Time) bool {
-	stopped := respondToCompromise(cfg, mailboxCompromise{
+// outgoing mail. at is when the abuse was logged.
+func maybeSuspendMailbox(cfg *config.Config, mailbox, check, reason string, at time.Time) mailResponseResult {
+	return compromiseResponse(cfg, mailboxCompromise{
 		Subject: mailbox, Check: check, Reason: reason, Evidence: evidenceSending, At: at,
 	})
-	return stopped
 }
 
 // cpanelMailBackend suspends through cPanel's uapi and whmapi1.
@@ -116,12 +114,12 @@ func (cpanelMailBackend) suspend(c mailboxCompromise) (store.MailboxSuspension, 
 	case c.Evidence == evidenceLogin:
 		// A cracked login names a mailbox or the account itself, never a
 		// domain: login evidence must not reach a domain-wide hold.
-		return holdBareCPanelAccount(c.Subject, c.source)
+		return holdBareCPanelAccount(c)
 	case strings.Contains(c.Subject, "."):
 		// A domain names its owning account; only the account hold fits.
-		return holdOwnerAccount(c.Subject, c.source)
+		return holdOwnerAccount(c)
 	default:
-		return holdBareCPanelAccount(c.Subject, c.source)
+		return holdBareCPanelAccount(c)
 	}
 }
 
@@ -333,10 +331,11 @@ func suspendCPanelMailbox(c mailboxCompromise) (store.MailboxSuspension, error) 
 			return store.MailboxSuspension{}, fmt.Errorf("no cPanel account owns %s", domain)
 		}
 		fmt.Fprintf(os.Stderr, "[%s] auto-suspend: no cPanel account owns %s, falling back to the account hold\n", stamp, domain)
-		return holdOwnerAccount(c.Subject, c.source)
+		return holdOwnerAccount(c)
 	}
 	var applied []string
 	var errs []error
+	var interrupted bool
 	flags, statusErr := cpanelMailboxFlags(user)
 	before := flags[store.MailboxEvidenceKey(c.Subject)]
 	if statusErr != nil {
@@ -346,16 +345,15 @@ func suspendCPanelMailbox(c mailboxCompromise) (store.MailboxSuspension, error) 
 		fmt.Fprintf(os.Stderr, "[%s] auto-suspend: mailbox state for %s unreadable (%v); suspending anyway\n", stamp, c.Subject, statusErr)
 	}
 	for _, fn := range []string{store.AppliedSuspendLogin, store.AppliedSuspendOutgoing} {
-		owned := c.Previous.Account == user && slices.Contains(c.Previous.Applied, fn)
+		// The caller retains restrictions CSM already owns. A restriction
+		// still in place is never a new change or a new suspension.
 		if statusErr == nil && before.stillApplied([]string{fn}) {
-			if owned {
-				applied = append(applied, fn)
-			}
 			continue
 		}
-		if err := c.source.check(); err != nil {
+		if err := c.check(); err != nil {
 			// Keep any restriction already applied so Release can undo it.
 			if len(applied) > 0 {
+				interrupted = true
 				break
 			}
 			return store.MailboxSuspension{}, err
@@ -369,7 +367,11 @@ func suspendCPanelMailbox(c mailboxCompromise) (store.MailboxSuspension, error) 
 	}
 	if len(applied) > 0 {
 		fmt.Fprintf(os.Stderr, "[%s] AUTO-SUSPEND: mailbox %s suspended (cPanel user %s)\n", stamp, c.Subject, user)
-		return store.MailboxSuspension{Kind: store.SuspensionKindMailbox, Account: user, Applied: applied}, nil
+		return store.MailboxSuspension{Kind: store.SuspensionKindMailbox, Account: user, Applied: applied, OutgoingPending: interrupted}, nil
+	}
+	if before.login && !before.outgoing && c.Previous.OutgoingPending && c.Previous.Account == user {
+		// Our own login restriction does not mean the outgoing call worked.
+		return c.Previous, errors.Join(errs...)
 	}
 	if before.login || before.outgoing {
 		return store.MailboxSuspension{}, errMailAlreadyRestricted
@@ -377,12 +379,13 @@ func suspendCPanelMailbox(c mailboxCompromise) (store.MailboxSuspension, error) 
 	if c.Evidence == evidenceLogin {
 		return store.MailboxSuspension{}, errors.Join(errs...)
 	}
-	return holdOwnerAccount(c.Subject, c.source)
+	return holdOwnerAccount(c)
 }
 
 // holdOwnerAccount holds outgoing mail for the account owning a domain or a
 // mailbox's domain.
-func holdOwnerAccount(subject string, source *mailResponseSource) (store.MailboxSuspension, error) {
+func holdOwnerAccount(c mailboxCompromise) (store.MailboxSuspension, error) {
+	subject := c.Subject
 	domain := subject
 	if at := strings.LastIndexByte(domain, '@'); at >= 0 {
 		domain = domain[at+1:]
@@ -393,7 +396,7 @@ func holdOwnerAccount(subject string, source *mailResponseSource) (store.Mailbox
 	if err := checkCPanelHoldOwnership(user); err != nil {
 		return store.MailboxSuspension{}, err
 	}
-	if err := source.check(); err != nil {
+	if err := c.check(); err != nil {
 		return store.MailboxSuspension{}, err
 	}
 	if !autoSuspendOutgoingMail(subject) {
@@ -425,7 +428,8 @@ func checkCPanelHoldOwnership(user string) error {
 
 // holdBareCPanelAccount holds the account's outgoing mail when a login named
 // the cPanel account itself: that password unlocks every mailbox.
-func holdBareCPanelAccount(user string, source *mailResponseSource) (store.MailboxSuspension, error) {
+func holdBareCPanelAccount(c mailboxCompromise) (store.MailboxSuspension, error) {
+	user := c.Subject
 	if !cpanelUserRe.MatchString(user) {
 		return store.MailboxSuspension{}, fmt.Errorf("%q is not a cPanel account name", user)
 	}
@@ -437,7 +441,7 @@ func holdBareCPanelAccount(user string, source *mailResponseSource) (store.Mailb
 	if err := checkCPanelHoldOwnership(user); err != nil {
 		return store.MailboxSuspension{}, err
 	}
-	if err := source.check(); err != nil {
+	if err := c.check(); err != nil {
 		return store.MailboxSuspension{}, err
 	}
 	if !holdCPanelAccount(user) {

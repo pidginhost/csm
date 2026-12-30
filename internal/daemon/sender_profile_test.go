@@ -57,7 +57,7 @@ func compromiseFindings(findings []alert.Finding) []alert.Finding {
 
 func sendAt(t *testing.T, cfg *config.Config, at time.Time, user, ip string, rcpts ...string) []alert.Finding {
 	t.Helper()
-	return compromiseFindings(senderProfileObserve(cfg, user, ip, rcpts, at))
+	return compromiseFindings(senderProfileObserve(cfg, user, ip, rcpts, at).findings)
 }
 
 func manyRecipients(n int) []string {

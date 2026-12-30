@@ -20,7 +20,13 @@ func MailboxEvidenceKey(account string) string {
 	if !strings.Contains(account, "@") {
 		return account
 	}
-	b := []byte(account)
+	return FoldMailName(account)
+}
+
+// FoldMailName compares mailbox addresses, domains and their rule patterns
+// with the same ASCII folding as the mailbox ledger.
+func FoldMailName(name string) string {
+	b := []byte(name)
 	for i, c := range b {
 		if c >= 'A' && c <= 'Z' {
 			b[i] = c + ('a' - 'A')
@@ -55,6 +61,9 @@ type MailboxEvidence struct {
 	// evidence has had its own response. A withheld login response is not
 	// enough, including after a restart.
 	SendingHandled bool `json:"sending_handled,omitempty"`
+	// MutedReport says a suppression rule held the response back when the
+	// incident was reported, so a newly guessed login can still get one.
+	MutedReport bool `json:"muted_report,omitempty"`
 }
 
 // earliestSignal returns the first dated observation, or the supplied

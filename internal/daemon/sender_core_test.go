@@ -41,7 +41,7 @@ func TestSenderProfileLocalSendExpiresSources(t *testing.T) {
 		senderProfileObserve(cfg, "user@example.com", ip, []string{"a@example.org"}, senderTestNow)
 	}
 	now := senderTestNow.Add(senderHourWindow + senderDedupCooldown)
-	if got := senderProfileObserve(cfg, "user@example.com", "", []string{"a@example.org"}, now); len(got) != 0 {
+	if got := senderProfileObserve(cfg, "user@example.com", "", []string{"a@example.org"}, now).findings; len(got) != 0 {
 		t.Fatalf("local send raised a finding from expired sources: %+v", got)
 	}
 	v, ok := senderWindows.Load("user@example.com")
@@ -60,19 +60,19 @@ func TestCloudRelayObserveNeedsCloudPTR(t *testing.T) {
 	resetCloudRelayState()
 	cfg := &config.Config{}
 	for _, ip := range []string{"203.0.113.5", "203.0.113.6", "203.0.113.5"} {
-		if got := cloudRelayObserve(cfg, "user@example.com", ip, "mail.example.net", senderTestNow); len(got) != 0 {
+		if got := cloudRelayObserve(cfg, "user@example.com", ip, "mail.example.net", senderTestNow).findings; len(got) != 0 {
 			t.Fatalf("a non-cloud PTR raised %+v", got)
 		}
 	}
 	resetCloudRelayState()
 	var got []alert.Finding
 	for _, ip := range []string{"203.0.113.5", "203.0.113.6", "203.0.113.5"} {
-		got = cloudRelayObserve(cfg, "user@example.com", ip, "ec2-203-0-113-5.compute.amazonaws.com", senderTestNow)
+		got = cloudRelayObserve(cfg, "user@example.com", ip, "ec2-203-0-113-5.compute.amazonaws.com", senderTestNow).findings
 	}
 	if len(got) != 1 || got[0].Check != "email_cloud_relay_abuse" || got[0].SourceIP != "203.0.113.5" {
 		t.Fatalf("findings = %+v, want one cloud-relay finding", got)
 	}
-	if got := cloudRelayObserve(cfg, "other@example.com", "", "ec2-203-0-113-5.compute.amazonaws.com", senderTestNow); len(got) != 0 {
+	if got := cloudRelayObserve(cfg, "other@example.com", "", "ec2-203-0-113-5.compute.amazonaws.com", senderTestNow).findings; len(got) != 0 {
 		t.Fatalf("an empty address counted: %+v", got)
 	}
 }

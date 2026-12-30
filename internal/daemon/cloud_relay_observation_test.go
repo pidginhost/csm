@@ -181,7 +181,7 @@ func TestCloudRelayAtTheEventCapNamesTheCurrentSend(t *testing.T) {
 		w.events = append(w.events, cloudRelayEvent{at: now.Add(-time.Minute), ip: "203.0.113.30", ptr: "vm.googleusercontent.com"})
 	}
 	cloudRelayWindows.Store(user, w)
-	findings := parseCloudRelayFinding(gceSendLine(user, "203.0.113.31.bc.googleusercontent.com", "203.0.113.31"), cloudRelayTestConfig())
+	findings := parseCloudRelayFinding(gceSendLine(user, "203.0.113.31.bc.googleusercontent.com", "203.0.113.31"), cloudRelayTestConfig(), time.Now()).findings
 	if len(findings) != 1 || findings[0].SourceIP != "203.0.113.31" {
 		t.Fatalf("findings %+v, want the current send's address", findings)
 	}

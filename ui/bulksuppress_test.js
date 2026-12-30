@@ -206,3 +206,60 @@ test('a refresh drops a selection when the program changes under the same findin
     await settle();
     assert.deepEqual(Array.from(page.document.querySelectorAll('.row-checkbox'), box => !!box.checked), [false, true]);
 });
+
+test('a refresh drops a selection when the mailbox changes under the same finding key', async () => {
+    const row = finding('email_compromised_account', 'sending abuse', '', { mail_target: 'alice@example.com' });
+    const page = await findingsPage([row]);
+    selectAll(page);
+    page.document.getElementById('refresh-page-btn').click();
+    await settle();
+    page.respond('/api/v1/findings/enriched', 200, {
+        items: [{ ...row, mail_target: 'bob@example.com' }], total: 1
+    });
+    await settle();
+    assert.equal(!!page.document.querySelector('.row-checkbox').checked, false);
+});
+
+test('bulk suppress refuses mail rules that cover an unselected finding', async () => {
+    for (const [target, other, file, domain] of [
+        ['Example.com', 'alice@example.com', '', 'example.com'],
+        ['alice@example.com', 'Alice@EXAMPLE.com', '', 'EXAMPLE.com'],
+        ['example.com', 'alice@example.com', '/home/alice/etc/filter', 'example.com'],
+        ['example.com', '', '/home/alice/etc/filter', 'example.com'],
+        ['alice@example.com', 'alice@example.com', '/home/alice/etc/filter', 'example.com']
+    ]) {
+        const page = await findingsPage([
+            finding('email_filter_exfil', 'selected', '', { mail_target: target }),
+            finding('email_filter_exfil', 'other', file, { mail_target: other, mail_domain: domain })
+        ]);
+        const box = Array.from(page.document.querySelectorAll('.row-checkbox')).find(cb => cb.closest('tr').dataset.message === 'selected');
+        box.checked = true;
+        box.dispatchEvent(new page.window.Event('change'));
+        clickSuppress(page);
+        await settle();
+        assert.ok(page.toasts.some(t => t.kind === 'warning' && /unselected/.test(t.message)), target);
+        assert.equal(page.confirmed, undefined);
+        assert.equal(page.pending('/api/v1/suppressions').length, 0);
+    }
+});
+
+test('bulk suppress keeps distinct domains and creates one literal rule per mailbox', async () => {
+    const page = await findingsPage([
+        finding('email_compromised_account', 'one', '', { mail_target: 'a*lice@EXAMPLE.COM' }),
+        finding('email_compromised_account', 'two', '', { mail_target: 'A*lice@example.com' }),
+        finding('email_compromised_account', 'other', '', { mail_target: 'alice@sub.example.com' })
+    ]);
+    page.document.querySelectorAll('.row-checkbox').forEach(box => {
+        box.checked = box.closest('tr').dataset.message !== 'other';
+        box.dispatchEvent(new page.window.Event('change'));
+    });
+    clickSuppress(page);
+    await settle();
+    assert.match(page.confirmed, /1 suppression rule/);
+    assert.match(page.confirmed, /mailbox/);
+    const req = page.respond('/api/v1/suppressions', 200, { ok: true, id: 'r0' });
+    assert.equal(req.body.path_pattern.toLowerCase(), 'a\\*lice@example.com');
+    assert.equal(req.body.all_paths, undefined);
+    await settle();
+    assert.equal(page.pending('/api/v1/suppressions').length, 0);
+});

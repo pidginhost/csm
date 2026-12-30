@@ -414,6 +414,7 @@ func New(cfg *config.Config, store *state.Store, lock *state.LockFile, binaryPat
 	// publishes its customer logins to the block paths.
 	checks.SetCustomerStanding(d.knownCustomers.blockStanding)
 	mailboxResponseStanding.Store(d.loginStanding)
+	liveMailRules.Store(store)
 
 	// Mail auth backend (cpdoveauthd) health: an active socket probe drives
 	// brute-force suppression for both trackers and optional self-heal restart.

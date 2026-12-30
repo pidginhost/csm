@@ -922,18 +922,32 @@ CSM.suppressionRequest = function(check, scope, pattern, reason, defaultReason) 
         return body;
     }
     pattern = (pattern || '').trim();
-    if (!pattern) return { error: 'Enter a path or pattern, or choose every finding of this check.' };
+    if (!pattern) return { error: 'Enter a path, mailbox or domain, or choose every finding of this check.' };
     body.path_pattern = pattern;
     return body;
 };
 
+// Muting one of these checks as a whole also turns its mail response off.
+var MAIL_RESPONSE_CHECKS = ['email_compromised_account', 'email_cloud_relay_abuse', 'email_spam_outbreak', 'email_mailbox_compromise', 'mail_account_compromised'];
+CSM.suppressionMailWarning = function(check) {
+    if (check === 'email_filter_exfil') {
+        return 'This stops CSM from using mail redirects as compromise evidence for every mailbox on the server. To mute one false positive, enter its file, mailbox or domain instead.';
+    }
+    if (MAIL_RESPONSE_CHECKS.indexOf(check) < 0) return '';
+    if (check === 'email_spam_outbreak') {
+        return 'This turns off outgoing mail holds for this check for every mailbox on the server. To mute one false positive, enter its domain instead.';
+    }
+    return 'This turns off the mail response to this check for every mailbox on the server. To mute one false positive, enter its mailbox or domain instead.';
+};
+
 CSM.suppressionSummary = function(check, scope, pattern) {
     if (scope === 'all') {
-        return 'Hides every ' + check + ' finding on this server, stops its alerts, and stops file, process and account remediation for it. IP blocking and challenges are not affected.';
+        var warning = CSM.suppressionMailWarning(check);
+        return 'Hides every ' + check + ' finding on this server, stops its alerts, and stops file, process and account remediation for it. IP blocking and challenges are not affected.' + (warning ? ' ' + warning : '');
     }
     pattern = (pattern || '').trim();
-    if (!pattern) return 'Enter the path or glob pattern this rule should cover.';
-    return 'Hides ' + check + ' findings whose path matches ' + pattern + ', stops their alerts, and stops file, process and account remediation for them.';
+    if (!pattern) return 'Enter the path, mailbox or domain this rule should cover. Glob patterns work.';
+    return 'Hides ' + check + ' findings that match ' + pattern + ', stops their alerts, and stops file, process and account remediation for them.';
 };
 
 // suppressionSaved reports a created rule. The server warns when no known

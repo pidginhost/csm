@@ -404,7 +404,7 @@ func TestCloudRelayOwnerLookupRunsAfterUnlock(t *testing.T) {
 	}))
 	var findings []alert.Finding
 	for _, ip := range []string{"203.0.113.11", "203.0.113.12", "203.0.113.13"} {
-		findings = append(findings, parseCloudRelayFinding(gceSendLine(account, "fixture.bc.googleusercontent.com", ip), cloudRelayTestConfig())...)
+		findings = append(findings, parseCloudRelayFinding(gceSendLine(account, "fixture.bc.googleusercontent.com", ip), cloudRelayTestConfig(), time.Now()).findings...)
 	}
 	requireOwner(t, findings, "email_cloud_relay_abuse", "alice")
 }

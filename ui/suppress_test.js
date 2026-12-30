@@ -124,7 +124,7 @@ test('a refused request keeps the dialog open and shows the reason', async () =>
     assert.ok(toasts.some(t => t.kind === 'error' && /valid glob/.test(t.message)));
 });
 
-function rulesForm(fields) {
+function rulesForm(fields, confirmed = true) {
     const elements = {};
     function el(id) {
         if (!elements[id]) elements[id] = {
@@ -133,12 +133,14 @@ function rulesForm(fields) {
         };
         return elements[id];
     }
-    const requests = [], toasts = [];
+    const requests = [], toasts = [], confirms = [];
     const context = vm.createContext({
         document: { getElementById: el },
         CSM: {
             post(url, body) { requests.push({ url, body }); return Promise.resolve({ ok: true, id: 'x' }); },
-            toast(message, kind) { toasts.push({ message, kind }); }
+            toast(message, kind) { toasts.push({ message, kind }); },
+            confirm(message) { confirms.push(message); return confirmed ? Promise.resolve() : Promise.reject(new Error('cancelled')); },
+            isCancel() { return true; }
         },
         loadSuppressions() {}
     });
@@ -152,7 +154,7 @@ function rulesForm(fields) {
         else el(id).value = fields[id];
     });
     (el('suppression-form').listeners.submit || []).forEach(fn => fn({ preventDefault() {} }));
-    return { requests, toasts };
+    return { requests, toasts, confirms };
 }
 
 test('Rules form refuses a blank path unless every path is chosen', async () => {
@@ -176,4 +178,39 @@ test('Rules form sends a typed pattern', async () => {
     assert.equal(requests.length, 1);
     assert.equal(requests[0].body.path_pattern, '/home/a/*');
     assert.equal(requests[0].body.all_paths, undefined);
+});
+
+test('a mail finding pre-fills its mailbox or domain', () => {
+    const { context, el } = dialog();
+    context.suppressFinding('email_compromised_account', 'Account alice@example.com sends spam', '', undefined, 'alice@example.com');
+    assert.equal(el('suppress-finding-pattern').value, 'alice@example.com');
+    context.suppressFinding('email_filter_exfil', 'redirect', '/home/a/etc/filter', undefined, 'alice@example.com');
+    assert.equal(el('suppress-finding-pattern').value, '/home/a/etc/filter');
+});
+
+test('the summary warns when a check-wide mail rule turns suspension off', () => {
+    const { context } = dialog();
+    const summary = context.CSM.suppressionSummary;
+    assert.match(summary('email_compromised_account', 'all', ''), /every mailbox/);
+    assert.doesNotMatch(summary('email_compromised_account', 'path', 'alice@example.com'), /every mailbox/);
+    assert.doesNotMatch(summary('webshell', 'all', ''), /every mailbox/);
+    assert.match(summary('email_spam_outbreak', 'all', ''), /enter (its|the) domain/i);
+    assert.doesNotMatch(summary('email_spam_outbreak', 'all', ''), /enter its mailbox/i);
+    assert.match(summary('email_filter_exfil', 'all', ''), /evidence.*every mailbox/i);
+    assert.doesNotMatch(summary('email_filter_exfil', 'path', '/home/a/etc/filter'), /every mailbox/);
+});
+
+test('Rules form asks before a check-wide mail rule', async () => {
+    const fields = { 'suppress-check': 'email_spam_outbreak', 'suppress-path': '', 'suppress-all-paths': true };
+    const refused = rulesForm(fields, false);
+    await tick();
+    assert.match(refused.confirms[0], /every mailbox/);
+    assert.equal(refused.requests.length, 0);
+    const accepted = rulesForm(fields);
+    await tick();
+    assert.equal(accepted.requests.length, 1);
+    const mailbox = rulesForm({ 'suppress-check': 'email_spam_outbreak', 'suppress-path': 'example.com' });
+    await tick();
+    assert.equal(mailbox.confirms.length, 0);
+    assert.equal(mailbox.requests.length, 1);
 });

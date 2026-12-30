@@ -137,9 +137,15 @@ func expireMailboxEvidence(e *store.MailboxEvidence, now time.Time) {
 	if e.LastNewCountry.Before(now.Add(-redirectAfterLoginWindow)) {
 		e.LastNewCountry = time.Time{}
 	}
-	if e.ReportedAt != nil && mailboxEvidenceScore(*e) < mailboxCompromiseScore {
-		e.ReportedAt = nil
+	if e.ReportedAt == nil || mailboxEvidenceScore(*e) < mailboxCompromiseScore {
+		clearMailboxReport(e)
 	}
+}
+
+func clearMailboxReport(e *store.MailboxEvidence) {
+	e.ReportedAt = nil
+	e.MutedReport = false
+	e.SendingHandled = false
 }
 
 // pruneMailboxEvidence expires every ledger, including those of mailboxes
@@ -216,12 +222,16 @@ func observeMailboxSignal(cfg *config.Config, mailbox string, s mailboxSignal) (
 	if fresh && s.summary.Check != "" {
 		out = append(out, s.summary)
 	}
-	if mailboxResponseReported(e) || mailboxEvidenceScore(e) < mailboxCompromiseScore {
+	if mailboxResponseReported(e, s.kind) || mailboxEvidenceScore(e) < mailboxCompromiseScore {
 		return out
 	}
 
-	response := evidenceResponse{hasBackend: hostHasMailBackend(), id: addressID, source: s.source}
-	if response.hasBackend && cfg != nil && cfg.AutoResponse.Enabled && !cfg.AutoResponseDryRunEnabled() && cfg.SuspendMailboxesEnabled() {
+	response := evidenceResponse{hasBackend: hostHasMailBackend(), id: addressID, source: s.source,
+		muted: mailboxCompromise{Subject: mailbox, Check: "email_mailbox_compromise"}.muted()}
+	if response.muted && e.ReportedAt != nil {
+		return out
+	}
+	if response.canSuspend(cfg) {
 		response.id, response.ref, response.err = mailResponseTarget(mailbox)
 		if response.err != nil {
 			response.id = addressID
@@ -240,10 +250,13 @@ func observeMailboxSignal(cfg *config.Config, mailbox string, s mailboxSignal) (
 	}
 	expireMailboxEvidence(&e, time.Now())
 	score := mailboxEvidenceScore(e)
-	if mailboxResponseReported(e) || !s.at.After(e.ClearedAt) || score < mailboxCompromiseScore {
+	if mailboxResponseReported(e, s.kind) || !s.at.After(e.ClearedAt) || score < mailboxCompromiseScore {
 		return out
 	}
-	report := response.finding(cfg, db, mailbox, e, score)
+	if response.muted && e.ReportedAt != nil {
+		return out
+	}
+	report := response.finding(cfg, db, mailbox, e, score, s.kind)
 	if report.finding.Check != "" {
 		out = append(out, report.finding)
 	}
@@ -253,8 +266,14 @@ func observeMailboxSignal(cfg *config.Config, mailbox string, s mailboxSignal) (
 	// A daemon restart between recording evidence and attempting the response
 	// must leave the next observation able to finish the incident.
 	if _, err := db.UpdateMailboxEvidence(mailbox, func(current *store.MailboxEvidence) {
+		// A prune or an external release can end the incident during the
+		// mail server call. Do not put its report back on the ledger.
+		if mailboxEvidenceScore(*current) < mailboxCompromiseScore {
+			return
+		}
 		current.ReportedAt = &now
 		current.SendingHandled = report.sendingHandled
+		current.MutedReport = report.muted
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Warning: marking mailbox incident for %s: %v\n", ts(), mailbox, err)
 	}
@@ -362,6 +381,11 @@ type evidenceResponse struct {
 	err        error
 	hasBackend bool
 	source     *mailResponseSource
+	muted      bool
+}
+
+func (r evidenceResponse) canSuspend(cfg *config.Config) bool {
+	return r.hasBackend && !r.muted && cfg != nil && cfg.AutoResponse.Enabled && !cfg.AutoResponseDryRunEnabled() && cfg.SuspendMailboxesEnabled()
 }
 
 // Older releases have a suspension record but no cutoff in the ledger.
@@ -413,7 +437,7 @@ func (r evidenceResponse) currentEvidence(db *store.DB, mailbox string) (store.M
 			e.LastNewCountry = time.Time{}
 		}
 		if e.ReportedAt != nil && !e.ReportedAt.After(released) {
-			e.ReportedAt = nil
+			clearMailboxReport(e)
 		}
 		dateMailboxRedirects(e)
 	})
@@ -423,23 +447,26 @@ func mailboxSendingSignal(kind string) bool {
 	return kind == signalForgedSender || kind == signalBulkRecipients || kind == signalReputation
 }
 
-func mailboxHasSendingEvidence(e store.MailboxEvidence) bool {
-	return slices.ContainsFunc(e.Signals, func(s store.MailboxSignal) bool { return mailboxSendingSignal(s.Kind) })
-}
-
-func mailboxResponseReported(e store.MailboxEvidence) bool {
-	return e.ReportedAt != nil && (e.SendingHandled || !mailboxHasSendingEvidence(e))
+// Another sending observation can resume a reported incident, and so can a
+// newly guessed login once the rule that muted the report is gone. An ordinary
+// login or a filter rescan must not replay old abuse.
+func mailboxResponseReported(e store.MailboxEvidence, kind string) bool {
+	if e.MutedReport && (kind == signalCrack || kind == signalBruteCrack) {
+		return false
+	}
+	return e.ReportedAt != nil && (e.SendingHandled || !mailboxSendingSignal(kind))
 }
 
 type mailboxIncidentReport struct {
 	finding        alert.Finding
 	sendingHandled bool
 	pending        bool
+	muted          bool
 }
 
 // A rule saved after the sign was recorded can stop a suspension. The
 // incident still reaches dispatch, where its own rule governs customer standing.
-func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox string, e store.MailboxEvidence, score int) mailboxIncidentReport {
+func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox string, e store.MailboxEvidence, score int, trigger string) mailboxIncidentReport {
 	// Declaring the mailbox compromised withdraws its login standing in
 	// every response mode, as respondToCompromise does.
 	mailboxResponseStanding.Load().Revoke(mailbox)
@@ -455,6 +482,11 @@ func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox stri
 		}
 		sending = sending || mailboxSendingSignal(s.Kind)
 	}
+	// A muted send still contributes to the score. Only a new send can
+	// bypass the hourly login limit or justify an account-wide hold.
+	if e.ReportedAt != nil {
+		sending = mailboxSendingSignal(trigger)
+	}
 	reason := fmt.Sprintf("compromise evidence scored %d: %s", score, strings.Join(kinds, ", "))
 
 	evidence := evidenceLogin
@@ -462,10 +494,27 @@ func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox stri
 		evidence = evidenceSending
 	}
 	report := mailboxIncidentReport{sendingHandled: sending}
-	var applied store.MailboxSuspension
 	c := mailboxCompromise{Subject: mailbox, Ref: r.ref, Check: "email_mailbox_compromise", Reason: reason, Evidence: evidence, At: latest, source: r.source}
+	result := mailResponseResult{err: r.err}
+	if r.canSuspend(cfg) {
+		if err := c.check(); err != nil {
+			result.err = err
+		} else if r.err == nil {
+			result = applyMailResponse(db, r.id, c)
+		}
+	}
+	applied := result.record
 	var verb, todo string
 	switch {
+	case r.muted || errors.Is(result.err, errMailMuted):
+		// A mute saved during a mail server lookup has the same effect as
+		// one already present when the evidence reached the threshold.
+		report.muted, report.sendingHandled = true, false
+		if e.ReportedAt != nil {
+			report.pending = true
+			return report
+		}
+		verb, todo = "Would suspend", "A suppression rule covers this mailbox, so CSM leaves it active. If the mailbox is compromised, delete the rule and change the password now."
 	case !r.hasBackend:
 		verb, todo = "Would suspend", "This mail server has no mailbox suspension. Change the mailbox password now."
 	case cfg == nil || !cfg.AutoResponse.Enabled:
@@ -476,14 +525,7 @@ func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox stri
 	case !cfg.SuspendMailboxesEnabled():
 		verb, todo = "Would suspend", "Mailbox suspension is off (auto_response.suspend_mailboxes). Change the mailbox password now."
 	default:
-		result := mailResponseResult{err: r.err}
-		if err := r.source.check(); err != nil {
-			result.err = err
-		} else if r.err == nil {
-			result = applyMailResponse(db, r.id, c)
-		}
-		applied = result.record
-		report.sendingHandled = sending || result.stopped
+		report.sendingHandled = (sending || result.stopped) && !applied.OutgoingPending
 		switch {
 		case errors.Is(result.err, errMailSuppressed):
 			// A later observation may finish the response after repair.
@@ -501,7 +543,8 @@ func (r evidenceResponse) finding(cfg *config.Config, db *store.DB, mailbox stri
 				todo += " CSM could not save the suspension. Check the action log and release the restrictions on the mail server."
 			}
 		case result.stopped:
-			if e.ReportedAt != nil {
+			if e.ReportedAt != nil && !e.MutedReport {
+				report.pending = applied.OutgoingPending
 				return report
 			}
 			verb, todo = "Already restricted", "The mailbox or its account is already restricted. Review the existing restrictions and change the mailbox password."

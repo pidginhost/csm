@@ -92,7 +92,7 @@ func (b stalwartMailBackend) suspend(c mailboxCompromise) (store.MailboxSuspensi
 		}
 		return store.MailboxSuspension{}, errMailAlreadyRestricted
 	}
-	if err = c.source.check(); err != nil {
+	if err = c.check(); err != nil {
 		return store.MailboxSuspension{}, err
 	}
 	err = client.DisableSignIn(ctx, acct)

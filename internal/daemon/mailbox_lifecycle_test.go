@@ -404,7 +404,7 @@ func TestCloudRelayFinding_KeepsEvidenceTime(t *testing.T) {
 	var findings []alert.Finding
 	before := time.Now()
 	for _, ip := range []string{"203.0.113.1", "203.0.113.2", "203.0.113.3"} {
-		findings = parseCloudRelayFinding(gceSendLine("real@victim.example", "node.googleusercontent.com", ip), cloudRelayTestConfig())
+		findings = parseCloudRelayFinding(gceSendLine("real@victim.example", "node.googleusercontent.com", ip), cloudRelayTestConfig(), time.Now()).findings
 	}
 	if len(findings) != 1 || findings[0].Timestamp.Before(before) || findings[0].Timestamp.After(time.Now()) {
 		t.Fatalf("cloud response has no evidence timestamp: %+v", findings)

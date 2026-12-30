@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -62,6 +63,7 @@ type senderWindow struct {
 	events        []senderEvent
 	firedAt       time.Time
 	firedSeverity alert.Severity
+	response      *sendResponse
 	lastEvent     time.Time
 	countries     map[string]time.Time
 	profile       store.SenderProfile
@@ -182,12 +184,9 @@ func observeEximSend(line string, cfg *config.Config, now time.Time) []alert.Fin
 	recipients := eximlog.Recipients(line)
 	var findings []alert.Finding
 	if ip != "" && !isHighVolumeSender(user, cfg.EmailProtection.HighVolumeSenders) {
-		findings = senderProfileAtCountry(cfg, user, ip, country, recipients, now)
-		for _, f := range findings {
-			if f.Severity == alert.Critical && !replayTooOldToAct(f.Timestamp) {
-				respondToMailboxCompromise(cfg, user, "email_compromised_account", "authenticated sends outside the mailbox's own source and recipient history", f.Timestamp)
-			}
-		}
+		detection := senderProfileAtCountry(cfg, user, ip, country, recipients, now)
+		detection.respond(cfg, now)
+		findings = detection.findings
 	}
 	findings = append(findings, observeSendCountry(cfg, user, ip, country, login, at)...)
 	findings = append(findings, observeBulkRecipients(cfg, user, recipients, at)...)
@@ -288,19 +287,20 @@ func observeSendCountry(cfg *config.Config, user, ip, country string, webmail *s
 // mailbox's own history. ip is the client address, or "" for a local
 // submission, which counts toward volume and recipients but adds no address
 // or country.
-func senderProfileObserve(cfg *config.Config, user, ip string, recipients []string, now time.Time) (findings []alert.Finding) {
+func senderProfileObserve(cfg *config.Config, user, ip string, recipients []string, now time.Time) (detection sendDetection) {
 	if user == "" || isHighVolumeSender(user, cfg.EmailProtection.HighVolumeSenders) {
-		return nil
+		return detection
 	}
 	country, _ := sendCountry(cfg, user, ip, now)
 	return senderProfileAtCountry(cfg, user, ip, country, recipients, now)
 }
 
-func senderProfileAtCountry(cfg *config.Config, user, ip, country string, recipients []string, now time.Time) (findings []alert.Finding) {
+func senderProfileAtCountry(cfg *config.Config, user, ip, country string, recipients []string, now time.Time) (detection sendDetection) {
+	const check = "email_compromised_account"
 	db := store.Global()
 
 	// Registered before the unlock defer so owner I/O runs after it.
-	defer func() { stampMailAccountOwner(findings, user) }()
+	defer func() { stampMailAccountOwner(detection.findings, user) }()
 	unlock := lockMailResponse(evidenceAddressLock(activeMailBackend.name(), user))
 	defer unlock()
 	w := lockSenderWindow(user, now)
@@ -310,7 +310,7 @@ func senderProfileAtCountry(cfg *config.Config, user, ip, country string, recipi
 		var profile store.SenderProfile
 		if db != nil {
 			if now.Before(w.loadAfter) {
-				return nil
+				return detection
 			}
 			var err error
 			profile, err = db.GetSenderProfile(user)
@@ -318,7 +318,7 @@ func senderProfileAtCountry(cfg *config.Config, user, ip, country string, recipi
 				w.loadAfter = now.Add(senderFlushInterval)
 				fmt.Fprintf(os.Stderr, "[%s] Warning: failed to load sender profile for %s: %v\n",
 					now.Format("2006-01-02 15:04:05"), user, err)
-				return nil
+				return detection
 			}
 		}
 		w.profile = profile
@@ -379,7 +379,7 @@ func senderProfileAtCountry(cfg *config.Config, user, ip, country string, recipi
 			len(day.SingleRecipients), base.maxRecipients))
 	}
 	if len(churn) == 0 && !critical {
-		return nil
+		return detection
 	}
 	reasons = append(reasons, churn...)
 	if len(churn) > 0 && base.activeDays >= senderBaselineMinDays {
@@ -399,9 +399,16 @@ func senderProfileAtCountry(cfg *config.Config, user, ip, country string, recipi
 
 	// One finding per severity per cooldown; an escalation passes.
 	if !w.firedAt.IsZero() && now.Sub(w.firedAt) < senderDedupCooldown && severity <= w.firedSeverity {
-		return nil
+		if critical {
+			detection.response = w.response
+		}
+		return detection
 	}
 	w.firedAt, w.firedSeverity = now, severity
+	if critical {
+		w.response = &sendResponse{subject: user, check: check, reason: "authenticated sends outside the mailbox's own source and recipient history"}
+		detection.response = w.response
+	}
 
 	message := fmt.Sprintf("Email account %s: %s", user, strings.Join(reasons, "; "))
 	if critical {
@@ -423,9 +430,9 @@ func senderProfileAtCountry(cfg *config.Config, user, ip, country string, recipi
 		strings.Join(recentSenderIPs(w.events, 8), ", "))
 
 	mailbox, domain, _ := splitMailAccount(user)
-	return []alert.Finding{{
+	detection.findings = []alert.Finding{{
 		Severity:     severity,
-		Check:        "email_compromised_account",
+		Check:        check,
 		Message:      message,
 		Details:      truncateDaemon(details, 900),
 		Mailbox:      mailbox,
@@ -433,6 +440,7 @@ func senderProfileAtCountry(cfg *config.Config, user, ip, country string, recipi
 		Timestamp:    now,
 		LoginAccount: user,
 	}}
+	return detection
 }
 
 func updateSenderDay(day *store.SenderDay, ip, country string, recipients []string, hourIPs int) {
@@ -456,24 +464,59 @@ func updateSenderDay(day *store.SenderDay, ip, country string, recipients []stri
 	day.MaxHourIPs = max(day.MaxHourIPs, hourIPs)
 }
 
+// A send can still require a mail response during the finding cooldown.
+type sendDetection struct {
+	findings []alert.Finding
+	response *sendResponse
+}
+
+// Each Critical report owns its retry marker. It follows the window through
+// concurrent sends, and a release or a new report discards it.
+type sendResponse struct {
+	subject, check, reason string
+	muted                  atomic.Bool
+}
+
+// Call only after releasing the detector and address locks. A retry changes
+// the mail server without feeding another finding to IP enforcement.
+func (d sendDetection) respond(cfg *config.Config, at time.Time) bool {
+	r := d.response
+	if r == nil || replayTooOldToAct(at) {
+		return false
+	}
+	var result mailResponseResult
+	if len(d.findings) > 0 {
+		result = respondToMailboxCompromise(cfg, r.subject, r.check, r.reason, at)
+	} else {
+		c := mailboxCompromise{Subject: r.subject, Check: r.check, Reason: r.reason, Evidence: evidenceSending, At: at}
+		if !r.muted.Load() || !hostHasMailBackend() || c.muted() || !r.muted.CompareAndSwap(true, false) {
+			return false
+		}
+		result = restrictCompromisedMail(cfg, c)
+	}
+	if errors.Is(result.err, errMailMuted) || result.record.OutgoingPending {
+		r.muted.Store(true)
+	}
+	return result.stopped
+}
+
 // respondToMailboxCompromise suspends the abused credential and marks its
 // domain so rate alerts stay quiet while the response settles. The domain
 // marker is correlation state, not an auto-response action, so it is kept
-// even when the suspension is disabled or dry-run gated. It returns true when
-// sending from the mailbox was stopped.
-func respondToMailboxCompromise(cfg *config.Config, authUser, check, reason string, at time.Time) (stopped bool) {
+// even when the suspension is disabled or dry-run gated.
+func respondToMailboxCompromise(cfg *config.Config, authUser, check, reason string, at time.Time) (result mailResponseResult) {
 	domain := extractDomainFromEmail(authUser)
 	if domain == "" {
-		return false
+		return result
 	}
 	if hostHasMailBackend() {
-		stopped = maybeSuspendMailbox(cfg, authUser, check, reason, at)
+		result = maybeSuspendMailbox(cfg, authUser, check, reason, at)
 	} else {
 		fmt.Fprintf(os.Stderr, "[%s] auto-suspend: no mailbox suspension on this mail server; %s left active\n",
 			time.Now().Format("2006-01-02 15:04:05"), authUser)
 	}
 	RecordCompromisedDomain(domain)
-	return stopped
+	return result
 }
 
 // The address lock excludes new sends until the release commits. Flushing

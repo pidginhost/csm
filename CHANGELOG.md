@@ -15,6 +15,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Scheduled and realtime scans skip quarantine for suppressed findings while other checks can still protect the same file.
 - Suppressed findings no longer trigger loader removal or virtual patches for exposed files.
 - Suppressing a reported mail filter or guessed login now stops pending mailbox restrictions and outgoing mail holds.
+- Suppressed mail findings no longer suspend mailboxes or hold outgoing mail. Check existing rules that mute a whole mail check.
 - Muting a compromise alert no longer preserves login standing for the affected mailbox.
 - Muting a compromise alert while CSM waits for the mail server now preserves customer standing for the affected addresses.
 - Suppressions saved during a scan or while alerts are queued can stop pending file, process and database changes, including hardening audit repairs.
@@ -46,6 +47,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Added
 
+- Suppression rules for mail checks can name one mailbox or domain, so a false positive can be muted without affecting other mailboxes.
 - Fedora Server has an experimental signed RPM repository and DNF5 security update checks.
 - CSM recognizes Oracle Linux, Amazon Linux 2023 and compatible derivatives using their own distribution IDs and support dates.
 - Fedora and Oracle Linux hosts get a warning when a newer installed kernel, including Oracle's Unbreakable Enterprise Kernel, waits for a reboot.

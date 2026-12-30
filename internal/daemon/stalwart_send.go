@@ -149,36 +149,34 @@ func (d *Daemon) stalwartSend(ev stalwartlog.Event, s stalwartlog.Session, cfg *
 	}
 	now := logNow()
 	findings := checkEmailRate(account, cfg)
-	for _, f := range senderProfileObserve(cfg, account, signalIP, ev.Lists["to"], now) {
-		if f.Severity == alert.Critical {
-			f.Context = respondToStalwartCompromise(cfg, account, "email_compromised_account", "authenticated sends outside the mailbox's own source and recipient history", ev.Time)
-		} else if !hostHasMailBackend() {
-			f.Context = stalwartNoKeyContext
-		}
-		findings = append(findings, f)
-	}
+	profile := senderProfileObserve(cfg, account, signalIP, ev.Lists["to"], now)
+	findings = append(findings, profile.stalwartFindings(cfg, ev.Time)...)
 	if signalIP != "" {
-		for _, f := range cloudRelayObserve(cfg, account, signalIP, stalwartPTR(signalIP), now) {
-			f.Context = respondToStalwartCompromise(cfg, account, "email_cloud_relay_abuse", "authenticated sends from several cloud-provider addresses", ev.Time)
-			findings = append(findings, f)
-		}
+		relay := cloudRelayObserve(cfg, account, signalIP, stalwartPTR(signalIP), now)
+		findings = append(findings, relay.stalwartFindings(cfg, ev.Time)...)
 	}
 	return findings
 }
 
-// respondToStalwartCompromise responds to a compromised Stalwart account and
-// returns the finding's context saying what CSM did. A bare account name has
-// no domain to mark, and the envelope sender is the sender's own choice:
-// marking its domain would only quiet other mailboxes' rate alerts. The
-// finding stands either way.
-func respondToStalwartCompromise(cfg *config.Config, account, check, reason string, at time.Time) string {
-	if replayTooOldToAct(at) {
-		return ""
+func (d sendDetection) stalwartFindings(cfg *config.Config, at time.Time) []alert.Finding {
+	if d.response != nil && replayTooOldToAct(at) {
+		return d.findings
 	}
-	stopped := false
-	if extractDomainFromEmail(account) != "" {
-		stopped = respondToMailboxCompromise(cfg, account, check, reason, at)
-	} else if hostHasMailBackend() {
+	stopped := d.respond(cfg, at)
+	for i, f := range d.findings {
+		if f.Severity == alert.Critical {
+			d.findings[i].Context = stalwartResponseContext(d.response.subject, stopped)
+		} else if !hostHasMailBackend() {
+			d.findings[i].Context = stalwartNoKeyContext
+		}
+	}
+	return d.findings
+}
+
+// A bare account name has no domain to mark. The envelope sender is the
+// sender's own choice and could quiet other mailboxes' rate alerts.
+func stalwartResponseContext(account string, stopped bool) string {
+	if extractDomainFromEmail(account) == "" && hostHasMailBackend() {
 		fmt.Fprintf(os.Stderr, "[%s] auto-suspend: Stalwart account %s has no domain; not suspended\n",
 			time.Now().Format("2006-01-02 15:04:05"), account)
 	}

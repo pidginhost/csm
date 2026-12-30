@@ -12,6 +12,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // smtpIPEntry tracks failed-auth timestamps and suppression state for one IP.
@@ -641,7 +642,7 @@ func crackMailbox(account string) string {
 	if len(account) > maxSprayMailboxBytes {
 		return ""
 	}
-	if !strings.Contains(account, "@") && strings.ContainsAny(account, cpanelLoginSeparators) {
+	if !strings.Contains(account, "@") && strings.ContainsAny(account, platform.CPanelLoginSeparators) {
 		if key := accountSprayKey(account); key != "" {
 			return key
 		}

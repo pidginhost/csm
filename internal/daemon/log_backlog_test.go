@@ -561,7 +561,11 @@ func TestReplayedEvidenceTooOldToAct(t *testing.T) {
 	if !replayTooOldToAct(old) || replayTooOldToAct(recent) {
 		t.Fatal("replayed evidence is acted on by the wrong age")
 	}
-	if got := respondToStalwartCompromise(&config.Config{}, "user@example.com", "email_compromised_account", "test", old); got != "" {
+	detection := sendDetection{
+		findings: []alert.Finding{{Severity: alert.Critical}},
+		response: &sendResponse{subject: "user@example.com", check: "email_compromised_account", reason: "test"},
+	}
+	if got := detection.stalwartFindings(&config.Config{}, old)[0].Context; got != "" {
 		t.Fatalf("old evidence was responded to: %q", got)
 	}
 }

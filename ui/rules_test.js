@@ -20,6 +20,20 @@ test('a suppression for an unknown check shows the server warning', async () => 
     assert.ok(toasts.some(t => t.kind === 'warning' && t.message.includes(warning)), JSON.stringify(toasts));
 });
 
+test('the rules list distinguishes mail holds from redirect evidence', async () => {
+    const page = loadPage(templateBody('rules'), SHARED.concat(['rules.js']));
+    page.respond('/api/v1/suppressions', 200, items([
+        { check: 'email_spam_outbreak' },
+        { check: 'email_filter_exfil' },
+        { check: 'email_mailbox_compromise', path_pattern: 'alice@example.com' }
+    ]));
+    await settle();
+    const warnings = page.document.querySelectorAll('#suppressions-content .text-warning');
+    assert.equal(warnings.length, 2);
+    assert.match(warnings[0].textContent, /outgoing mail holds/i);
+    assert.match(warnings[1].textContent, /redirect.*evidence/i);
+});
+
 test('a failed suppression list load offers a retry', async () => {
     const page = loadPage(templateBody('rules'), SHARED.concat(['rules.js']));
     page.respond('/api/v1/suppressions', 500, { error: 'boom' });
@@ -66,6 +80,45 @@ test('Import State is reachable from the keyboard', () => {
     const input = page.document.getElementById('import-file');
     assert.equal(input.classList.contains('d-none'), false, 'display:none drops the input from the tab order');
     assert.ok(input.classList.contains('visually-hidden'));
+});
+
+test('import warns before applying whole mail checks and lets the operator cancel', async () => {
+    const bundle = { suppressions: [
+        { check: 'email_cloud_relay_abuse', path_pattern: '*' },
+        { check: 'email_compromised_account', path_pattern: 'alice@example.com' },
+        { check: 'email_spam_outbreak' },
+        { check: 'email_filter_exfil', path_pattern: '' }
+    ] };
+    class Reader {
+        readAsText() { this.onload({ target: { result: JSON.stringify(bundle) } }); }
+    }
+    const page = loadPage(templateBody('rules'), SHARED.concat(['rules.js']), { globals: { FileReader: Reader } });
+    const input = page.document.getElementById('import-file');
+    Object.defineProperty(input, 'files', { value: [{ name: 'state.json' }] });
+    const warnings = [], toasts = [];
+    page.window.CSM.toast = message => toasts.push(message);
+    page.window.CSM.confirm = message => {
+        warnings.push(message);
+        return warnings.length === 1 ? Promise.reject(page.window.CSM.cancelError()) : Promise.resolve();
+    };
+    input.dispatchEvent(new page.window.Event('change'));
+    await settle();
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /every mailbox/);
+    assert.match(warnings[0], /email_spam_outbreak/);
+    assert.match(warnings[0], /email_filter_exfil/);
+    assert.doesNotMatch(warnings[0], /email_cloud_relay_abuse|email_compromised_account/);
+    assert.equal(page.pending('/api/v1/import').length, 0);
+    assert.equal(input.disabled, false);
+    assert.deepEqual(toasts, []);
+
+    input.dispatchEvent(new page.window.Event('change'));
+    await settle();
+    assert.equal(warnings.length, 2);
+    const req = page.respond('/api/v1/import', 200, { ok: true, imported: 4, skipped: 0 });
+    assert.deepEqual(req.body, bundle);
+    await settle();
+    assert.equal(input.disabled, false);
 });
 
 // A reload that leaves no rule files replaces the table body with a notice.
