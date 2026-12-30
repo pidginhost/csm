@@ -2669,6 +2669,9 @@ func judgePHPExecution(source, structure string) phpExecution {
 		decoder:       phpDecoderByExecution(lowered),
 	}
 	judged.flow = judged.suspectFlow && confirmedPHPFlow.matches([]byte(checks.MaskPHPServerValues(source, builtins)))
+	request := checks.JudgePHPRequestCode(source, structure)
+	judged.suspectFlow = judged.suspectFlow || request.Found()
+	judged.flow = judged.flow || request.Proven
 	return judged
 }
 
@@ -2692,9 +2695,13 @@ func phpDecoderByExecution(lowered string) string {
 }
 
 // phpWindowAnchorRE finds text that is PHP code if it is a call of an execution
-// primitive or an assignment of request input.
+// primitive, an assignment of request input, a call that request input names or
+// a shell command in backticks that holds request input.
 var phpWindowAnchorRE = regexp.MustCompile(`(?i)\b(?:eval|assert|create_function|system|passthru|exec|shell_exec|popen|proc_open|pcntl_exec)` + phpGap + `\(` +
-	`|\$\w+` + phpGap + `=` + phpGap + `@?` + phpGap + `(?:\$[_{G\s]|file_get_contents)`)
+	`|\$\w+` + phpGap + `=` + phpGap + `@?` + phpGap + `(?:\$[_{G\s]|file_get_contents)` +
+	`|\$_(?:GET|POST|REQUEST|COOKIE|SERVER)` + phpGap + `\[[^\]]{0,64}\]` + phpGap + `\(` +
+	`|\bcall_user_func(?:_array)?` + phpGap + `\(` + phpGap + `@?` + phpGap + `\$_` +
+	`|(?:=|\b(?:echo|print|return))` + phpGap + "`[^`<]{0,256}\\$_(?:GET|POST|REQUEST|COOKIE|SERVER)\\b")
 
 // phpWindowBudget bounds the bytes read again in a window that keeps opening
 // strings and comments around calls.

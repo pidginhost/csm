@@ -36,14 +36,17 @@ func exposePHPInterpolations(structure, code string) string {
 
 // Walk the same lexical contexts for both code and variable reads. A dollar
 // sign in a double-quoted string can interpolate, but a comment or literal
-// inside its nested PHP expression cannot.
-func walkPHPInterpolations(code string, out []byte, dollar func(int)) {
+// inside its nested PHP expression cannot. dollar also gets the context that
+// holds the dollar sign, 0 for code outside strings and '{' for an expression
+// in a string, and whether the text around it is a shell command in backticks.
+func walkPHPInterpolations(code string, out []byte, dollar func(at int, context byte, shell bool)) {
 	// The open contexts: 0 is top-level code, '{' an expression in a string,
 	// '<' a heredoc and any other byte the quote of a string. Each one ends no
 	// later than the heredoc around it.
 	type context struct {
-		kind byte
-		end  int
+		kind  byte
+		end   int
+		shell bool
 	}
 	contexts := []context{{end: len(code)}}
 	heredocs := indexPHPHeredocEnds(code)
@@ -54,7 +57,7 @@ func walkPHPInterpolations(code string, out []byte, dollar func(int)) {
 			continue
 		}
 		if dollar != nil && code[i] == '$' {
-			dollar(i)
+			dollar(i, current.kind, current.shell)
 		}
 		if current.kind != 0 && current.kind != '{' {
 			switch {
@@ -64,7 +67,7 @@ func walkPHPInterpolations(code string, out []byte, dollar func(int)) {
 				contexts = contexts[:len(contexts)-1]
 				i++
 			case strings.HasPrefix(code[i:], "{$"), strings.HasPrefix(code[i:], "${"):
-				contexts = append(contexts, context{'{', current.end})
+				contexts = append(contexts, context{'{', current.end, current.shell})
 				// The brace of "{$" opens the expression, not a block in it.
 				next := i + strings.IndexByte(code[i:], '{') + 1
 				if out != nil {
@@ -81,7 +84,7 @@ func walkPHPInterpolations(code string, out []byte, dollar func(int)) {
 			if strings.Contains(code[i:body], "'") {
 				i = end
 			} else {
-				contexts = append(contexts, context{'<', end})
+				contexts = append(contexts, context{'<', end, false})
 				i = body
 			}
 			continue
@@ -98,7 +101,7 @@ func walkPHPInterpolations(code string, out []byte, dollar func(int)) {
 			if end := i + len(`"php://input"`); out != nil && current.kind != 0 && end <= len(code) && isPHPRequestBodyLiteral(code[i:end]) {
 				copy(out[i:end], code[i:end])
 			}
-			contexts = append(contexts, context{code[i], current.end})
+			contexts = append(contexts, context{code[i], current.end, code[i] == '`'})
 			i++
 			continue
 		case strings.HasPrefix(code[i:], "/*"):

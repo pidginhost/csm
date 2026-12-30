@@ -164,6 +164,22 @@ Automatic and manual cleaning remove whole directives, so the file stays valid:
 
 The PHP content analysis reports a shell call that takes request input as High `suspicious_php_content`. The input can be in the arguments of the call or on the line that starts it. Uploaded files and the raw request body count as request input. That includes the temporary path of an upload, because the command can run the uploaded file. A script that passes this path straight to a converter is therefore reported too. A value the web server sets itself, such as the client address, counts when the script also reads other request data. Spaces, comments and line breaks inside the call do not hide it. Calls that PHP runs from inside a string, such as `"{${system (...)}}"`, count too. A second indicator in the same file makes the finding Critical `obfuscated_php`.
 
+### Request input that runs as code
+
+The realtime monitor and the PHP content analysis follow request input through the variables of one function. They report a script that lets the request:
+
+- name the function it calls with other request input, directly, through a variable or as the callback of `call_user_func()` and similar functions,
+- supply a shell command in backticks, directly or through a variable.
+
+| What the content shows | Realtime | Scheduled scan |
+|------------------------|----------|----------------|
+| The request alone picks the function or the program | Critical, file quarantined at once | Critical `obfuscated_php`, file quarantined |
+| The script asks whether the function exists, may answer the callback itself, or only adds input to its own command | Critical, file stays | High `suspicious_php_content`, file stays |
+
+Quarantine needs `auto_response.enabled` and `auto_response.quarantine_files`. In the end part of a large file these flows are reported but not proven.
+
+Input that the script checks before use is not reported: a comparison with a fixed value, a lookup in a list, or a call to a function that may validate it. Method names from the request and backticks with a fixed command are not reported either. CSM does not follow input through properties, function parameters, `list()` or `extract()`.
+
 ### Hidden function names
 
 The PHP content analysis works out which function a script calls through a variable or an expression. It reads names that are:

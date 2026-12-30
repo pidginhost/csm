@@ -30,6 +30,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - With automatic quarantine on, CSM now quarantines WordPress backdoor plugins that create a hidden administrator. Delete the unknown administrator yourself.
 - CSM reports more `.htaccess` rules that send only search engine crawlers to another site.
 - With automatic quarantine on, CSM now quarantines more PHP web shells and droppers that match its shipped YARA rules. Plugins that only store malware signatures stay in place.
+- CSM now reports small web shells that run a function or shell command chosen by the visitor, and quarantines them when automatic quarantine is on.
 
 ## [4.26.0] - 2026-12-30
 

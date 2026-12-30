@@ -314,7 +314,7 @@ func yaraRequestRuns(code, structure string, named []int) bool {
 	tests := yaraExistence.FindAllStringIndex(structure, -1)
 	values := map[string]*yaraRequestValue{}
 	assigned := -1
-	walkPHPInterpolations(code, nil, func(at int) {
+	walkPHPInterpolations(code, nil, func(at int, _ byte, _ bool) {
 		key, end := yaraValueAt(code, at)
 		if end == 0 || at == assigned {
 			return
@@ -408,7 +408,7 @@ func hasPHPVariableInclude(code, structure string) bool {
 		}
 		// A string that opens the path is blank in structure.
 		target, variable := code[skipPHPWhitespaceBack(structure, 0, start):end], false
-		walkPHPInterpolations(target, nil, func(int) { variable = true })
+		walkPHPInterpolations(target, nil, func(int, byte, bool) { variable = true })
 		if variable || yaraStream.MatchString(target) || yaraAnyCall.MatchString(yaraOwnPath.ReplaceAllString(structure[start:end], "")) {
 			return true
 		}

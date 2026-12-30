@@ -1,0 +1,64 @@
+{
+  "name": "request_named_call",
+  "category": "webshell",
+  "kind": "malicious",
+  "source": "synthetic",
+  "description": "A one-line shell that calls the function named by one GET parameter with another, in WordPress uploads.",
+  "provenance": "written for the corpus",
+  "files": [
+    {
+      "path": "public_html/wp-content/uploads/2026/11/view.php",
+      "b64": "view.php.b64"
+    }
+  ],
+  "expect": {
+    "realtime": {
+      "findings": [
+        {
+          "check": "php_in_uploads_realtime",
+          "file": "public_html/wp-content/uploads/2026/11/view.php",
+          "min_severity": "critical"
+        }
+      ],
+      "remediation": {
+        "public_html/wp-content/uploads/2026/11/view.php": "quarantined"
+      },
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
+      }
+    },
+    "tier": {
+      "findings": [
+        {
+          "check": "obfuscated_php",
+          "file": "public_html/wp-content/uploads/2026/11/view.php",
+          "min_severity": "critical"
+        }
+      ],
+      "remediation": {
+        "public_html/wp-content/uploads/2026/11/view.php": "quarantined"
+      },
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
+      }
+    },
+    "fullscan": {
+      "findings": [
+        {
+          "check": "obfuscated_php",
+          "file": "public_html/wp-content/uploads/2026/11/view.php",
+          "min_severity": "critical"
+        }
+      ],
+      "remediation": {
+        "public_html/wp-content/uploads/2026/11/view.php": "quarantined"
+      },
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
+      }
+    }
+  }
+}
