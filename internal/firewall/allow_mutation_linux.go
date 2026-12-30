@@ -12,14 +12,19 @@ import (
 // Persist intent before touching the kernel so a restart converges to the
 // requested policy. A failed atomic kernel batch restores the previous intent.
 // The caller holds e.mu across both writes and the kernel transaction.
-func (e *Engine) commitAllowedRemovals(prior, next FirewallState, removeIPs []string, req ActionRequest) error {
+func (e *Engine) commitAllowedRemovals(prior, next FirewallState, removeIPs []string, req ActionRequest) (resultErr error) {
 	if e.lifecycle != nil {
 		return e.runDurableLocked(req, nil, next)
 	}
+	act, beginErr := e.beginActionLocked(req, "", prior, next)
+	if beginErr != nil {
+		return beginErr
+	}
+	defer func() { resultErr = act.finish(resultErr) }()
 	if err := e.persistFirewallIntent(prior, next); err != nil {
 		return fmt.Errorf("persisting allow removal: %w", err)
 	}
-	if err := e.deleteAllowedElements(removeIPs, next.Allowed); err != nil {
+	if err := act.flushed(e.deleteAllowedElements(removeIPs, next.Allowed)); err != nil {
 		if restoreErr := e.saveState(&prior); restoreErr != nil {
 			return fmt.Errorf("partial failure: %w (state restore failed: %w)", err, restoreErr)
 		}

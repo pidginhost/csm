@@ -66,7 +66,7 @@ func (e *Engine) RemoveBlockActionRows(actions []string, replaced ...string) (in
 	if err == nil || errors.As(err, &visible) {
 		for _, ip := range audit {
 			if ip != "" {
-				e.legacyFileAuditLocked("lift", ip, RangeReplacementReason, SourceAutoResponse, 0)
+				e.legacyFileAuditLocked(nil, "lift", ip, RangeReplacementReason, SourceAutoResponse, 0)
 			}
 		}
 	}

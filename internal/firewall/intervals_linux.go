@@ -222,15 +222,20 @@ func rangeInside(r addrRange, prefixes []netip.Prefix) bool {
 	}
 }
 
-func (e *Engine) updateSubnetMutation(prior, next FirewallState, req ActionRequest, budget *ScanAdmission) error {
+func (e *Engine) updateSubnetMutation(prior, next FirewallState, req ActionRequest, budget *ScanAdmission) (resultErr error) {
 	if e.lifecycle != nil {
 		return e.runDurableLocked(req, budget, next)
 	}
 
+	act, beginErr := e.beginActionLocked(req, "", prior, next)
+	if beginErr != nil {
+		return beginErr
+	}
+	defer func() { resultErr = act.finish(resultErr) }()
 	if err := e.persistFirewallIntent(prior, next); err != nil {
 		return fmt.Errorf("persisting subnet change: %w", err)
 	}
-	if err := e.replaceBlockedSubnetSets(next.BlockedNet); err != nil {
+	if err := act.flushed(e.replaceBlockedSubnetSets(next.BlockedNet)); err != nil {
 		if restoreErr := e.saveState(&prior); restoreErr != nil {
 			return fmt.Errorf("%w (state restore failed: %v)", err, restoreErr)
 		}

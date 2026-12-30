@@ -35,6 +35,8 @@ type ActionRequest struct {
 	// LoginSpray marks an automatic mail spray block: its row is the first
 	// eviction victim at the temporary cap.
 	LoginSpray bool `json:"login_spray,omitempty"`
+
+	op *journalOp
 }
 
 // ScanAdmission uses the existing scan hourly policy. A nil admission is

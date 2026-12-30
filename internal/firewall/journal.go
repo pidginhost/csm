@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/pidginhost/csm/internal/actionlog"
 )
 
 // Phases of a journaled action. Planned and unknown are open: the outcome
@@ -73,6 +75,12 @@ type JournalRecord struct {
 	// UndoneBy names the applied action that undid this one.
 	UndoneBy string `json:"undone_by,omitempty"`
 }
+
+// journalOp tells a public method whether its change was journaled: the
+// journal then writes both audit records, once the outcome is saved.
+type journalOp struct{ recorded bool }
+
+func (op *journalOp) done() bool { return op != nil && op.recorded }
 
 // Open reports whether the outcome is still to be settled.
 func (r JournalRecord) Open() bool { return r.Phase == JournalPlanned || r.Phase == JournalUnknown }
@@ -240,6 +248,75 @@ func containsRows[T any](all, want []T, same func(T, T) bool) bool {
 		left = slices.Delete(left, i, i+1)
 	}
 	return true
+}
+
+// unchanged reports whether the saved rows are still those from before.
+func (r JournalRecord) unchanged(state FirewallState) bool {
+	switch {
+	case r.Request.Operation == "flush":
+		return *summarizeBlocks(state.Blocked) == *r.Summary
+	case summarized(r.Request.Operation):
+		return true // an apply does not change the rows
+	}
+	return journalRows(state, r.Request, r.Evicted).same(r.Before)
+}
+
+// audit renders the outcome for the action log and the firewall's own audit
+// file, which lists only changes that were made.
+func (r JournalRecord) audit() ([]actionlog.Record, []AuditEntry) {
+	req := r.Request
+	action := req.Operation
+	switch action {
+	case "configure_port_allow":
+		action = "allow_port"
+	case "promote":
+		action = "permblock"
+	case "restore_ruleset":
+		return nil, nil // the rollback writes its own record
+	}
+	rec := firewallRecord(action, req.Target, req.Reason, req.Source, req.TTL)
+	if rec.ActorDetail == "" {
+		rec.ActorDetail = req.ActorDetail
+	}
+	if req.Actor != "" {
+		rec.Actor = actionlog.Actor(req.Actor)
+	}
+	switch {
+	case action == "apply":
+		rec.Reason = ""
+	case rec.Actor == actionlog.CLI || rec.Actor == actionlog.WebUI || action == "block" && !req.Automatic:
+		rec.Op = "operate.manual_firewall"
+	case action == "block":
+		rec.Op = "respond.block_ip"
+	}
+	rec.Timestamp = r.UpdatedAt
+	rec.FindingID, rec.IncidentID, rec.UndoOf = req.FindingID, req.IncidentID, req.UndoOf
+	rec.ActionID, rec.ActionVersion = req.ID, r.Version
+	if r.Phase != JournalApplied {
+		rec.Result, rec.Error = actionlog.Failed, r.Detail
+		if action == "flush" {
+			rec.Reason = "" // it says how many blocks were cleared
+		}
+	}
+	entry := AuditEntry{Timestamp: r.UpdatedAt, Action: action, IP: req.Target, Reason: req.Reason, Source: req.Source}
+	if req.TTL > 0 {
+		entry.Duration = req.TTL.String()
+	}
+	records, entries := []actionlog.Record{rec}, []AuditEntry{entry}
+	if action == "lift" {
+		records = nil // the caller of a lift writes its own record
+	}
+	if r.Phase != JournalApplied || action == "apply" {
+		return records, nil
+	}
+	if i := slices.IndexFunc(r.Before.Blocked, func(row BlockedEntry) bool { return r.Evicted != "" && row.IP == journalAddress(r.Evicted) }); i >= 0 {
+		row := r.Before.Blocked[i]
+		evict := firewallRecord("evict_temp", row.IP, evictTempReason, SourceSystem, 0)
+		evict.Timestamp, evict.ActionID, evict.ActionVersion = r.UpdatedAt, req.ID, r.Version
+		records = append([]actionlog.Record{evict}, records...)
+		entries = append([]AuditEntry{{Timestamp: r.UpdatedAt, Action: "evict_temp", IP: row.IP, Reason: evictTempReason, Source: SourceSystem}}, entries...)
+	}
+	return records, entries
 }
 
 // verdict reads the outcome of an open action from the saved rows, which

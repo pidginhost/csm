@@ -23,6 +23,7 @@ func (e *Engine) LiftBlockIfUnchanged(expected BlockedEntry, reason string) erro
 		return err
 	}
 	expected.IP = ip
+	op := e.newOp()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.blockBatchesHeld {
@@ -39,11 +40,11 @@ func (e *Engine) LiftBlockIfUnchanged(expected BlockedEntry, reason string) erro
 	if err := e.checkLiftRowLocked(state, expected); err != nil {
 		return err
 	}
-	req := ActionRequest{Operation: "lift", Target: ip, Reason: reason, Source: SourceAutoResponse, Automatic: true}
+	req := ActionRequest{Operation: "lift", Target: ip, Reason: reason, Source: SourceAutoResponse, Automatic: true, op: op}
 	if err := e.removeBlockedIPLocked(req, &state); err != nil {
 		return err
 	}
-	e.legacyFileAuditLocked("lift", ip, reason, SourceAutoResponse, 0)
+	e.legacyFileAuditLocked(req.op, "lift", ip, reason, SourceAutoResponse, 0)
 	return nil
 }
 
@@ -231,7 +232,7 @@ func (e *Engine) removeLiftRowsLocked(state *FirewallState, named map[BlockActio
 			if m.Net.IsValid() {
 				target = m.Net.String()
 			}
-			e.legacyFileAuditLocked("lift", target, reason, SourceAutoResponse, 0)
+			e.legacyFileAuditLocked(nil, "lift", target, reason, SourceAutoResponse, 0)
 			delete(removed, m)
 		}
 	}

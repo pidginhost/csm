@@ -3,6 +3,7 @@ package firewall
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -22,6 +23,9 @@ type AuditEntry struct {
 	Source    string    `json:"source,omitempty"`
 	Duration  string    `json:"duration,omitempty"`
 }
+
+// evictTempReason is the reason every eviction record gives.
+const evictTempReason = "temp deny limit reached; evicted soonest-expiring entry"
 
 // AppendAudit writes an audit entry to the JSONL audit log.
 // Rotates the log when it exceeds 10 MB.
@@ -48,10 +52,18 @@ func appendAudit(statePath, action, ip, reason, source string, duration time.Dur
 		entry.Duration = duration.String()
 	}
 
+	if err := writeAudit(statePath, entry); err != nil {
+		// Without this log, perm/disk-full/inode-exhaust modes drop the
+		// audit entry with no operator-visible signal.
+		log.Printf("firewall: %v", err)
+	}
+}
+
+func writeAudit(statePath string, entry AuditEntry) error {
 	path := filepath.Join(statePath, "audit.jsonl")
 	data, err := json.Marshal(entry)
 	if err != nil {
-		return
+		return err
 	}
 	data = append(data, '\n')
 
@@ -63,12 +75,7 @@ func appendAudit(statePath, action, ip, reason, source string, duration time.Dur
 	// #nosec G304 -- path is filepath.Join under operator-configured statePath.
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
-		// Without this log, perm/disk-full/inode-exhaust modes drop the
-		// audit entry with no operator-visible signal -- the Write/Close
-		// branches below already log, so a silent Open path was the only
-		// remaining hole in the audit pipeline.
-		log.Printf("firewall: audit open failed for %s: %v", path, err)
-		return
+		return fmt.Errorf("audit open failed for %s: %w", path, err)
 	}
 	// A failed check must not cost the record.
 	if partial, _ := actionlog.EndsInPartialLine(f); partial {
@@ -76,14 +83,14 @@ func appendAudit(statePath, action, ip, reason, source string, duration time.Dur
 	}
 	if _, writeErr := f.Write(data); writeErr != nil {
 		_ = f.Close()
-		log.Printf("firewall: audit write failed for %s: %v", path, writeErr)
-		return
+		return fmt.Errorf("audit write failed for %s: %w", path, writeErr)
 	}
 	// Close error on a writable file is the disk-full / fsync signal --
 	// without it, a dropped audit entry leaves no record anywhere.
 	if closeErr := f.Close(); closeErr != nil {
-		log.Printf("firewall: audit close failed for %s: %v", path, closeErr)
+		return fmt.Errorf("audit close failed for %s: %w", path, closeErr)
 	}
+	return nil
 }
 
 // ReadAuditLog returns the last N audit entries from the log.

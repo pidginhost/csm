@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -56,7 +57,17 @@ func (e *Engine) RestoreRuleset(baseline string, restore func() error) (restoreE
 	// A failed restore command may have lost the reply after committing.
 	e.countryFiles, e.countryLoaded = nil, [sha256.Size]byte{}
 	before := loadedModules()
-	if err := restore(); err != nil {
+	var state FirewallState
+	if e.journalOn {
+		state = e.loadStateFile()
+	}
+	act, beginErr := e.beginActionLocked(ActionRequest{Operation: "restore_ruleset", Target: "csm", Source: SourceSystem}, "", state, state)
+	if beginErr != nil {
+		return beginErr, nil
+	}
+	if err := act.finish(act.flushed(restore())); errors.Is(err, ErrActionAuditPending) {
+		fmt.Fprintf(os.Stderr, "firewall: ruleset restored: %v\n", err)
+	} else if err != nil {
 		return err, nil
 	}
 	// The saved rules can differ from the current configuration.

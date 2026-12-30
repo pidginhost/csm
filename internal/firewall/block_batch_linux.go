@@ -1266,14 +1266,14 @@ func (e *Engine) ApplyBlockBatch(members []BlockMember) ([]BlockResult, error) {
 		case read.has(m.Victim.IP):
 			if _, live := found[m.Victim.IP]; !live {
 				victim = VictimRemoved
-				e.legacyFileAuditLocked("evict_temp", m.Victim.IP, evictTempReason, SourceSystem, 0)
+				e.legacyFileAuditLocked(nil, "evict_temp", m.Victim.IP, evictTempReason, SourceSystem, 0)
 			}
 		}
 		// An unproven removal leaves the member unknown even when its add is
 		// proven: the victim may still hold the slot.
 		if el, ok := found[m.IP]; ok && readbackMatches(el, encoded[i], window) && victim != VictimUnproven {
 			results[i] = BlockResult{Effect: BlockApplied, Victim: victim}
-			e.legacyFileAuditLocked("block", m.IP, m.Reason, SourceAutoResponse, encoded[i])
+			e.legacyFileAuditLocked(nil, "block", m.IP, m.Reason, SourceAutoResponse, encoded[i])
 			continue
 		}
 		results[i] = BlockResult{Effect: BlockUnknown, Err: err, Victim: victim}
@@ -1371,7 +1371,7 @@ func (e *Engine) applyPrefixLocked(m BlockMember, snap blockSnapshot) ([]BlockRe
 			e.blockBatchStateErr = errors.Join(ErrBlockBatchState, err)
 			return []BlockResult{{Effect: BlockUnknown, Err: e.blockBatchStateErr}}, nil
 		}
-		e.legacyFileAuditLocked("block_subnet", m.Net.String(), m.Reason, SourceAutoResponse, m.ExpiresAt.Sub(now))
+		e.legacyFileAuditLocked(nil, "block_subnet", m.Net.String(), m.Reason, SourceAutoResponse, m.ExpiresAt.Sub(now))
 		return []BlockResult{{Effect: BlockApplied}}, nil
 	}
 	return []BlockResult{{Effect: BlockUnknown, Err: err}}, nil

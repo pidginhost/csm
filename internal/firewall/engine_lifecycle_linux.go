@@ -620,6 +620,7 @@ func (e *Engine) ReplayBlockIPRequest(req ActionRequest) (bool, error) {
 // policy through the existing automatic and manual safety gates.
 func (e *Engine) BlockIPRequest(req ActionRequest, budget *ScanAdmission) (BlockOutcome, error) {
 	req, err := normalizeBlockRequest(req)
+	req.op = e.newOp()
 	if err != nil {
 		recordBlockOutcome(req.Target, req.Reason, req.Source, req.TTL, BlockOutcomeNoop, err, !req.Automatic, req.FindingID)
 		return BlockOutcomeNoop, err
@@ -638,7 +639,7 @@ func (e *Engine) BlockIPRequest(req ActionRequest, budget *ScanAdmission) (Block
 		return e.blockIPOutcomeRequest(req, budget)
 	}
 	outcome, err := e.blockIPLockedRequest(req.Target, req.Reason, req.TTL, false, false, req, budget)
-	if e.shouldLegacyOutcome(err) {
+	if e.legacyOutcome(req.op, err) {
 		recordBlockOutcome(req.Target, req.Reason, req.Source, req.TTL, outcome, err, true, req.FindingID)
 	}
 	return outcome, err
@@ -898,21 +899,21 @@ func (k engineActionKernel) PrepareFirewallUndo(plan *FirewallAction) error {
 }
 
 // The caller holds e.mu. Durable paths deliver their versioned journal event.
-func (e *Engine) legacyActionAuditLocked(action, target, reason, source string, ttl time.Duration) {
-	if e.lifecycle == nil {
+func (e *Engine) legacyActionAuditLocked(op *journalOp, action, target, reason, source string, ttl time.Duration) {
+	if e.lifecycle == nil && !op.done() {
 		AppendAudit(e.statePath, action, target, reason, source, ttl)
 	}
 }
-func (e *Engine) legacyFileAuditLocked(action, target, reason, source string, ttl time.Duration) {
-	if e.lifecycle == nil {
+func (e *Engine) legacyFileAuditLocked(op *journalOp, action, target, reason, source string, ttl time.Duration) {
+	if e.lifecycle == nil && !op.done() {
 		appendAudit(e.statePath, action, target, reason, source, ttl)
 	}
 }
 
 // Failure defers run after the engine lock is released. Cleanup loops already
 // hold that lock and use their durable outcome instead.
-func (e *Engine) legacyFirewallFailure(action, target, reason, source string, ttl time.Duration, err error) {
-	if e.shouldLegacyOutcome(err) {
+func (e *Engine) legacyFirewallFailure(op *journalOp, action, target, reason, source string, ttl time.Duration, err error) {
+	if e.legacyOutcome(op, err) {
 		recordFirewallFailure(action, target, reason, source, ttl, err)
 	}
 }
@@ -959,7 +960,11 @@ func (e *Engine) savePortPolicyLocked(state *FirewallState, req ActionRequest) e
 	if e.lifecycle != nil {
 		return e.runDurableLocked(req, nil, *state)
 	}
-	return e.saveState(state)
+	act, err := e.beginActionLocked(req, "", e.loadStateFile(), *state)
+	if err != nil {
+		return err
+	}
+	return act.finish(e.saveState(state))
 }
 
 // An admitted action owns its versioned outcome; rejected attempts retain the
@@ -978,6 +983,9 @@ func durableActionOutcome(a FirewallAction, err error) error {
 		return &durableAttemptError{err}
 	}
 	return err
+}
+func (e *Engine) legacyOutcome(op *journalOp, err error) bool {
+	return !op.done() && e.shouldLegacyOutcome(err)
 }
 func (e *Engine) shouldLegacyOutcome(err error) bool {
 	if !e.lifecycleEnabled() {

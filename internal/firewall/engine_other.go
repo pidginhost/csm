@@ -130,6 +130,8 @@ func (e *Engine) UnblockIP(_ string) error                           { return Er
 func (e *Engine) UnbanIP(_ string) error                             { return ErrUnsupportedPlatform }
 func (e *Engine) IsBlocked(_ string) bool                            { return false }
 func (e *Engine) StateSetAside() string                              { return "" }
+func (e *Engine) AttachJournal(_ Journal)                            {}
+func (e *Engine) JournalError() error                                { return nil }
 func (e *Engine) SetBlockActionsUnproven(_ error)                    {}
 func (e *Engine) BlockActionsUnproven() error                        { return nil }
 func (e *Engine) HoldBlockBatches(_ bool)                            {}
