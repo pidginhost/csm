@@ -3,6 +3,7 @@
 package checks
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -84,8 +86,20 @@ func TestSuppressionNoticeSharedForOneHour(t *testing.T) {
 	if paused := SuppressionsPause(cfg, err, []alert.Finding{yara}); paused != nil {
 		t.Fatalf("YARA raised a pause: %+v", paused)
 	}
-	if paused := SuppressionsPause(cfg, err, []alert.Finding{yara, f}); paused == nil || paused.DedupKey != "suppressions" {
+	paused := SuppressionsPause(cfg, err, []alert.Finding{yara, f})
+	if paused == nil || paused.DedupKey != "suppressions" {
 		t.Fatalf("mixed batch pause = %+v", paused)
+	}
+	other := *paused
+	other.Check = "other"
+	ReleaseSuppressionPause(cfg, other)
+	limit := fileResponseNotice(cfg.StatePath, now, "host_limit", "", "Limit reached")
+	if limit == nil {
+		t.Fatal("missing host limit notice")
+	}
+	ReleaseSuppressionPause(cfg, *limit)
+	if again := fileResponseNotice(cfg.StatePath, now, "host_limit", "", "Limit reached"); again != nil {
+		t.Error("dropped suppression warning released another rate limit")
 	}
 	rules := readResponseRules(st.Directory())
 	now = now.Add(time.Hour - time.Nanosecond)
@@ -96,6 +110,40 @@ func TestSuppressionNoticeSharedForOneHour(t *testing.T) {
 	if skip, notice := rules.suppressed(&f, ""); !skip || notice == nil || notice.DedupKey != "suppressions" {
 		t.Fatalf("after one hour: skip = %t, notice = %+v", skip, notice)
 	}
+	ReleaseSuppressionPause(cfg, *paused)
+	if again := SuppressionsPause(cfg, err, []alert.Finding{f}); again != nil {
+		t.Errorf("a late release cleared the next reminder: %+v", again)
+	}
+}
+
+func TestHourlySuppressionPauseDelivery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := &config.Config{StatePath: t.TempDir()}
+		cfg.AutoResponse.Enabled = true
+		st := storeForConfig(t, cfg)
+		for i := range 3 {
+			notice := SuppressionsPause(cfg, os.ErrPermission, []alert.Finding{{Check: "webshell"}})
+			if notice == nil {
+				t.Fatalf("no pause notice at hour %d", i)
+			}
+			batch := []alert.Finding{*notice}
+			if got := st.FilterNew(batch); len(got) != 1 {
+				t.Errorf("hour %d: missing from history", i)
+			}
+			send, finish := st.BeginDelivery(batch)
+			finish(send)
+			if len(send) != 1 {
+				t.Errorf("hour %d: no delivery", i)
+			}
+			st.Update(batch)
+			replay, finish := st.BeginDelivery(batch)
+			finish(replay)
+			if len(replay) != 0 || len(st.FilterNew(batch)) != 0 {
+				t.Fatalf("hour %d: the same notice was offered twice", i)
+			}
+			time.Sleep(time.Hour)
+		}
+	})
 }
 
 func TestShellLoaderCleaningHonorsSuppressions(t *testing.T) {
@@ -284,47 +332,92 @@ func TestVirtualPatchPauseIsNotAnAction(t *testing.T) {
 func TestHtaccessRulesChangeDuringAdmission(t *testing.T) {
 	for _, restored := range []bool{false, true} {
 		t.Run(fmt.Sprintf("restored=%t", restored), func(t *testing.T) {
-			suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
-				cfg.AutoResponse.CleanHtaccess = true
-				cfg.AutoResponse.QuarantineFiles = true
-				t.Cleanup(SetHtaccessBackupDirForTest(t.TempDir()))
-				homes := t.TempDir()
-				withAccountHomeRoots(t, homes)
-				content := []byte("Options -Indexes\nSecRuleEngine Off\n")
-				path := responseFile(t, homes, "alice", ".htaccess", content).FilePath
-				batch, _ := AuditHtaccessFile(path)
-				if restored {
-					rememberRemovedFile(path, hashBytes(content), int64(len(content)), "clean")
-					batch = []alert.Finding{restoredFinding(path)}
-				}
-				changed := false
-				quarantineSteps[1].at(t, sync.OnceFunc(func() {
-					rule(batch[0])
-					changed = true
-				}))
-				var got []alert.Finding
-				if restored {
-					got = AutoQuarantineFiles(cfg, batch)
-				} else {
-					got = AutoCleanHtaccessWithPolicy(cfg, batch, func(alert.Finding) bool { return true })
-				}
-				if !changed {
-					t.Fatal("did not reach admission")
-				}
-				assertPauses(t, got, unreadable)
-				want := 1
-				if kept {
-					want = 0
-					assertResponseFile(t, path, content)
-				} else {
-					assertResponseFile(t, path, []byte("Options -Indexes\n"))
-				}
-				if n := fileResponseAttempts(t, cfg.StatePath); n != want || len(got)-responsePauses(got) != want || batch[0].AutoFileResponseEvaluated == kept {
-					t.Errorf("attempts = %d, actions = %+v, evaluated = %t, want %d cleanups", n, got, batch[0].AutoFileResponseEvaluated, want)
-				}
-			})
+			testHtaccessSuppression(t, restored, false)
 		})
 	}
+}
+
+func TestHtaccessAutomaticCleanupReadsRulesWithoutCallerFilter(t *testing.T) {
+	testHtaccessSuppression(t, false, true)
+}
+
+func testHtaccessSuppression(t *testing.T, restored, before bool) {
+	t.Helper()
+	suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
+		cfg.AutoResponse.CleanHtaccess = true
+		cfg.AutoResponse.QuarantineFiles = true
+		t.Cleanup(SetHtaccessBackupDirForTest(t.TempDir()))
+		homes := t.TempDir()
+		withAccountHomeRoots(t, homes)
+		content := []byte("Options -Indexes\nSecRuleEngine Off\n")
+		path := responseFile(t, homes, "alice", ".htaccess", content).FilePath
+		batch, _ := AuditHtaccessFile(path)
+		if len(batch) != 1 {
+			t.Fatalf("findings = %+v", batch)
+		}
+		if restored {
+			rememberRemovedFile(path, hashBytes(content), int64(len(content)), "clean")
+			batch = []alert.Finding{restoredFinding(path)}
+		}
+		var got []alert.Finding
+		if before {
+			rule(batch[0])
+			got = AutoCleanHtaccess(cfg, batch)
+		} else {
+			changed := false
+			quarantineSteps[1].at(t, sync.OnceFunc(func() {
+				rule(batch[0])
+				changed = true
+			}))
+			if restored {
+				got = AutoQuarantineFiles(cfg, batch)
+			} else {
+				got = AutoCleanHtaccessWithPolicy(cfg, batch, func(alert.Finding) bool { return true })
+			}
+			if !changed {
+				t.Fatal("did not reach admission")
+			}
+		}
+		assertPauses(t, got, unreadable)
+		want := 1
+		if kept {
+			want = 0
+			assertResponseFile(t, path, content)
+		} else {
+			assertResponseFile(t, path, []byte("Options -Indexes\n"))
+		}
+		if n := fileResponseAttempts(t, cfg.StatePath); n != want || len(got)-responsePauses(got) != want || batch[0].AutoFileResponseEvaluated == kept {
+			t.Errorf("attempts = %d, actions = %+v, evaluated = %t, want %d cleanups", n, got, batch[0].AutoFileResponseEvaluated, want)
+		}
+	})
+}
+
+func TestSuppressionPauseSurvivesFailedRefund(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "")
+	f := responseFile(t, homes, "alice", "kept.php", []byte("test"))
+	batch := []alert.Finding{f}
+	write := writeFileResponseState
+	t.Cleanup(func() { writeFileResponseState = write })
+	writes := 0
+	writeFileResponseState = func(path string, mode os.FileMode, v any) error {
+		writes++
+		if writes > 1 {
+			return os.ErrPermission
+		}
+		if err := os.WriteFile(filepath.Join(cfg.StatePath, "suppressions.json"), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return write(path, mode, v)
+	}
+	got := AutoQuarantineFiles(cfg, batch)
+	if len(got) != 1 || got[0].Check != "auto_response_paused" || got[0].DedupKey != "suppressions" ||
+		!strings.Contains(got[0].Details, "suppression rules") || !strings.Contains(got[0].Details, "remains charged") {
+		t.Errorf("want one notice explaining the pause and the failed refund, got %+v", got)
+	}
+	if writes != 2 || batch[0].AutoFileResponseEvaluated || fileResponseAttempts(t, cfg.StatePath) != 1 {
+		t.Errorf("writes = %d, evaluated = %t", writes, batch[0].AutoFileResponseEvaluated)
+	}
+	assertResponseFile(t, f.FilePath, []byte("test"))
 }
 
 func TestWPCronMigrationHonorsSuppressions(t *testing.T) {
@@ -569,36 +662,94 @@ func TestScanUsesConfiguredBudgetWithOpenStoreRules(t *testing.T) {
 	})
 }
 
+func permissionFixFinding(t *testing.T, cfg *config.Config) alert.Finding {
+	t.Helper()
+	cfg.AutoResponse.EnforcePermissions = true
+	dir := t.TempDir()
+	withFixPermissionsAllowedRoots(t, dir)
+	path := filepath.Join(dir, "index.php")
+	mustWrite(t, path, "test")
+	if err := os.Chmod(path, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	return alert.Finding{Check: "world_writable_php", FilePath: path, Severity: alert.High}
+}
+
 func TestPermissionFixRechecksSuppression(t *testing.T) {
+	testPermissionFixSuppression(t, false)
+}
+
+func TestPermissionFixRulesDuringPathResolution(t *testing.T) {
+	testPermissionFixSuppression(t, true)
+}
+
+func testPermissionFixSuppression(t *testing.T, duringResolution bool) {
+	t.Helper()
 	suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
-		cfg.AutoResponse.EnforcePermissions = true
-		dir := t.TempDir()
-		withFixPermissionsAllowedRoots(t, dir)
-		path := filepath.Join(dir, "index.php")
-		mustWrite(t, path, "test")
-		if err := os.Chmod(path, 0o666); err != nil {
-			t.Fatal(err)
+		f := permissionFixFinding(t, cfg)
+		changed := false
+		save := func() { rule(f); changed = true }
+		if duringResolution {
+			withFixAfterPathResolved(t, func(string) { save() })
+		} else {
+			save()
 		}
-		f := alert.Finding{Check: "world_writable_php", FilePath: path, Severity: alert.High}
-		rule(f)
 		got, fixed := AutoFixPermissions(cfg, []alert.Finding{f})
+		if !changed {
+			t.Fatal("path was never resolved")
+		}
 		assertPauses(t, got, unreadable)
 		want, mode := 1, os.FileMode(0o644)
 		if kept {
 			want, mode = 0, 0o666
 		}
-		info, err := os.Stat(path)
+		info, err := os.Stat(f.FilePath)
 		if err != nil || info.Mode().Perm() != mode || len(fixed) != want || len(got)-responsePauses(got) != want {
 			t.Errorf("file = %v, %v, actions = %+v, fixed = %v, want mode %o and %d changes", info, err, got, fixed, mode, want)
 		}
 	})
 }
 
+func TestPermissionFixWhenRuleDirectoryDisappears(t *testing.T) {
+	cfg := &config.Config{StatePath: filepath.Join(t.TempDir(), "state")}
+	cfg.AutoResponse.Enabled = true
+	st := storeForConfig(t, cfg)
+	f := permissionFixFinding(t, cfg)
+	if err := st.SaveSuppressions([]state.SuppressionRule{{Check: f.Check}}); err != nil {
+		t.Fatal(err)
+	}
+	away := cfg.StatePath + ".away"
+	if err := os.Rename(cfg.StatePath, away); err != nil {
+		t.Fatal(err)
+	}
+	got, fixed := AutoFixPermissions(cfg, []alert.Finding{f})
+	assertPauses(t, got, true)
+	info, err := os.Stat(f.FilePath)
+	if err != nil || info.Mode().Perm() != 0o666 || len(fixed) != 0 || len(got) != 1 {
+		t.Errorf("lost state directory: file = %v, %v, actions = %+v, fixed = %v", info, err, got, fixed)
+	}
+	if err := os.Rename(away, cfg.StatePath); err != nil {
+		t.Fatal(err)
+	}
+	if got, fixed := AutoFixPermissions(cfg, []alert.Finding{f}); len(got) != 0 || len(fixed) != 0 {
+		t.Fatalf("restored suppression ignored: actions = %+v, fixed = %v", got, fixed)
+	}
+}
+
 func TestPreloadRetryReportsUnreadableRules(t *testing.T) {
+	testPreloadRetry(t, func(path string) error { return os.WriteFile(path, []byte("{"), 0o600) })
+}
+
+func TestPreloadRetryWithBrokenRuleLink(t *testing.T) {
+	testPreloadRetry(t, func(path string) error { return os.Symlink("missing", path) })
+}
+
+func testPreloadRetry(t *testing.T, breakRules func(string) error) {
+	t.Helper()
 	h, st := newPreloadHost(t), newTestStore(t)
 	cfg := preloadCfg()
 	RecordPreloadEntries(st)
-	if err := os.WriteFile(filepath.Join(st.Directory(), "suppressions.json"), []byte("{"), 0o600); err != nil {
+	if err := breakRules(filepath.Join(st.Directory(), "suppressions.json")); err != nil {
 		t.Fatal(err)
 	}
 	if due, paused := preloadRemovalDue(t.Context(), debianHost, cfg, st); due || paused != nil {
@@ -621,7 +772,7 @@ func TestPreloadRetryReportsUnreadableRules(t *testing.T) {
 }
 
 func TestPreloadRulesDuringPackageCheck(t *testing.T) {
-	for _, when := range []string{"before worker", "first query", "backup", "confirmation"} {
+	for _, when := range []string{"before worker", "first query", "backup", "journal", "confirmation", "confirmation reply"} {
 		t.Run(when, func(t *testing.T) {
 			suppressionCases(t, func(t *testing.T, cfg *config.Config, st *state.Store, rule func(alert.Finding), kept, unreadable bool) {
 				cfg.AutoResponse.QuarantineFiles = true
@@ -631,7 +782,13 @@ func TestPreloadRulesDuringPackageCheck(t *testing.T) {
 				run := runPreloadWorker
 				runPreloadWorker = func(ctx context.Context, cfg *config.Config, req PreloadRequest) (PreloadResult, error) {
 					req.RulesDir = cfg.StatePath
-					return run(ctx, cfg, req)
+					result, err := run(ctx, cfg, req)
+					if req.Finish && when == "confirmation reply" {
+						if saveErr := st.SaveSuppressions([]state.SuppressionRule{}); saveErr != nil {
+							t.Fatal(saveErr)
+						}
+					}
+					return result, err
 				}
 				known := h.library(t, "known.so") + "\n"
 				putFile(t, h.file, known)
@@ -645,20 +802,27 @@ func TestPreloadRulesDuringPackageCheck(t *testing.T) {
 				switch when {
 				case "before worker":
 					save()
-				case "backup":
+				case "backup", "journal":
 					syncUndo := hardeningUndoSync
 					t.Cleanup(func() { hardeningUndoSync = syncUndo })
 					hardeningUndoSync = func(file *os.File) error {
+						if when == "journal" && !preloadCheckOpen() {
+							return syncUndo(file)
+						}
 						hardeningUndoSync = syncUndo
 						save()
 						return syncUndo(file)
 					}
 				default:
 					h.onQuery = func() {
-						if !changed && (h.content(t) == known) == (when == "confirmation") {
+						if !changed && (h.content(t) == known) == strings.HasPrefix(when, "confirmation") {
 							save()
 						}
 					}
+				}
+				before, err := os.Stat(h.file)
+				if err != nil {
+					t.Fatal(err)
 				}
 				got := RespondToPreload(t.Context(), cfg, st, f)
 				assertPauses(t, got, unreadable)
@@ -668,8 +832,16 @@ func TestPreloadRulesDuringPackageCheck(t *testing.T) {
 					switch when {
 					case "before worker":
 						workers = 0
-					case "first query", "backup":
+					case "first query", "backup", "journal":
 						workers = 1
+					}
+					if workers < 2 {
+						if after, err := os.Stat(h.file); err != nil || !os.SameFile(before, after) {
+							t.Errorf("the worker replaced the list while changes were paused: %v", err)
+						}
+					}
+					if len(got) != responsePauses(got) {
+						t.Errorf("unexpected findings after policy refusal: %+v", got)
 					}
 				}
 				removed := slices.ContainsFunc(got, func(f alert.Finding) bool { return f.Check == "auto_response" })
@@ -687,8 +859,114 @@ func TestPreloadRulesDuringPackageCheck(t *testing.T) {
 				if !slices.Equal(fresh, pending) {
 					t.Errorf("new entries after clearing rules = %q, should retry only for unreadable rules", fresh)
 				}
+				if due, paused := preloadRemovalDue(t.Context(), debianHost, cfg, st); due != unreadable || paused != nil {
+					t.Errorf("after repair: due = %t, notice = %+v, want retry = %t", due, paused, unreadable)
+				}
+				if unreadable {
+					retry := RespondToPreload(t.Context(), cfg, st, f)
+					if *calls != workers+2 || h.content(t) != known || preloadCheckOpen() || len(retry) != 1 || retry[0].Check != "auto_response" {
+						t.Errorf("retry after repair: workers = %d, list = %q, open = %t, actions = %+v", *calls, h.content(t), preloadCheckOpen(), retry)
+					}
+				}
 			})
 		})
+	}
+}
+
+// A change of state_path needs a restart. A worker can already see that
+// edit when the running daemon still saves suppressions in the old store.
+func TestPreloadWorkerWithPendingStatePath(t *testing.T) {
+	for _, step := range []string{"hold", "confirmation"} {
+		t.Run(step, func(t *testing.T) {
+			h, st := newPreloadHost(t), newTestStore(t)
+			cfg := preloadCfg()
+			cfg.StatePath = st.Directory()
+			next := t.TempDir()
+			captureActions(t)
+			known := h.library(t, "known.so") + "\n"
+			putFile(t, h.file, known)
+			RecordPreloadEntries(st)
+			body := known + h.library(t, "added.so") + "\n"
+			putFile(t, h.file, body)
+
+			prev := runPreloadWorker
+			t.Cleanup(func() { runPreloadWorker = prev })
+			calls := 0
+			runPreloadWorker = func(ctx context.Context, cfg *config.Config, req PreloadRequest) (PreloadResult, error) {
+				look := func(string) (string, error) { return "/usr/bin/systemd-run", nil }
+				run := func(_ context.Context, input []byte, _ string, args ...string) ([]byte, error) {
+					if slices.Contains(args, "/bin/true") {
+						return nil, nil
+					}
+					var out bytes.Buffer
+					err := HandlePreload(bytes.NewReader(input), &out, func(r PreloadRequest) (PreloadResult, error) {
+						calls++
+						r.RulesDir = st.Directory()
+						if r.Finish == (step == "confirmation") {
+							r.RulesDir = next
+							if err := os.WriteFile(filepath.Join(st.Directory(), "suppressions.json"), []byte("{"), 0o600); err != nil {
+								t.Fatal(err)
+							}
+						}
+						if r.Finish {
+							return r.FinishEntries(ctx, debianHost, nil), nil
+						}
+						return RemoveNewPreloadEntries(ctx, debianHost, r, false), nil
+					})
+					return out.Bytes(), err
+				}
+				return launchPreloadWorker(ctx, "/usr/sbin/csm", cfg, look, run, req)
+			}
+			got := RespondToPreload(t.Context(), cfg, st, preloadFinding(h.file))
+			assertPauses(t, got, true)
+			want := 1
+			if step == "confirmation" {
+				want = 2
+			}
+			if calls != want || len(got) != 1 || h.content(t) != body || preloadCheckOpen() {
+				t.Fatalf("workers = %d, list = %q, open = %t, notices = %+v", calls, h.content(t), preloadCheckOpen(), got)
+			}
+			if err := st.SaveSuppressions([]state.SuppressionRule{}); err != nil {
+				t.Fatal(err)
+			}
+			if due, paused := preloadRemovalDue(t.Context(), debianHost, cfg, st); !due || paused != nil {
+				t.Errorf("after repair: due = %t, notice = %+v", due, paused)
+			}
+		})
+	}
+}
+
+func TestPrivilegeBitsWorkerWithPendingStatePath(t *testing.T) {
+	cfg := liveCfg()
+	cfg.StatePath = t.TempDir()
+	st := storeForConfig(t, cfg)
+	worker := *cfg
+	worker.StatePath = t.TempDir()
+	const mode = 0o755 | os.ModeSetuid
+	path := packagedProgram(t, mode)
+	packageOwning(t, "100755", path)
+	sink := captureActions(t)
+	stubPrivilegeBitsWorker(t, func(files []PrivilegeBitsFile) ([]PrivilegeBitsResult, error) {
+		look := func(string) (string, error) { return "/usr/bin/systemd-run", nil }
+		run := func(ctx context.Context, input []byte, _ string, args ...string) ([]byte, error) {
+			if slices.Contains(args, "/bin/true") {
+				return nil, nil
+			}
+			if err := st.SaveSuppressions([]state.SuppressionRule{{Check: "rpm_integrity", PathPattern: path}}); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			err := HandlePrivilegeBits(bytes.NewReader(input), &out, func(batch []PrivilegeBitsFile) ([]PrivilegeBitsResult, error) {
+				return RemoveAddedPrivilegeBits(ctx, almaHost, batch, &worker), nil
+			})
+			return out.Bytes(), err
+		}
+		return launchPrivilegeBitsWorker(t.Context(), "/usr/sbin/csm", cfg, look, run, files)
+	})
+	got, fixed := AutoRemovePrivilegeBits(t.Context(), cfg, []alert.Finding{privilegeFinding(path)})
+	assertPauses(t, got, true)
+	if fileMode(t, path) != mode || len(fixed) != 0 || len(got) != 1 || len(sink.records) != 1 || sink.records[0].Result != "refused" {
+		t.Fatalf("mode = %v, fixed = %v, actions = %+v, records = %+v", fileMode(t, path), fixed, got, sink.records)
 	}
 }
 

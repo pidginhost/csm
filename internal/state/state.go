@@ -2008,9 +2008,11 @@ func (s *Store) SuppressionsForResponse() ([]SuppressionRule, error) {
 // one for operations that must leave the host alone on a read error.
 func (s *Store) LoadSuppressionsChecked() ([]SuppressionRule, error) {
 	path := filepath.Join(s.path, "suppressions.json")
-	// Only an absent entry means no rules. A dangling link is a read error.
+	// Only an absent entry in an available directory means no rules. A
+	// dangling link or a lost state directory must stop automatic changes.
 	if _, err := os.Lstat(path); os.IsNotExist(err) {
-		return nil, nil
+		_, dirErr := os.Stat(filepath.Dir(path))
+		return nil, dirErr
 	} else if err != nil {
 		return nil, err
 	}

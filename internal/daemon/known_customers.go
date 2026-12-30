@@ -840,6 +840,14 @@ func (d *Daemon) revokeCompromisedStanding(findings []alert.Finding) {
 		if expiredLogFinding(f) || !revokesCustomerStanding(f) {
 			continue
 		}
+		// A spray verdict can also withdraw the mailbox's login standing.
+		// Waiting for mailbox response would let muted logins excuse later
+		// blocks. The tracker already handled High signs at login time.
+		if f.Check == "mail_account_compromised" && f.Severity == alert.Critical {
+			for _, name := range mailCrackNames(mailCrackKey(f.Mailbox)) {
+				d.loginStanding.Revoke(name)
+			}
+		}
 		account := f.Mailbox
 		if account == "" {
 			account = f.LoginAccount

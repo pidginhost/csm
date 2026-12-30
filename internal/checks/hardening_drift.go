@@ -259,6 +259,63 @@ func hardeningBlocked(cfg *config.Config, name string) string {
 	return ""
 }
 
+// A manual apply has no policy. The scheduled worker needs the exact
+// regression the daemon reserved, including paths in its original text.
+// The worker's fresh audit can describe the same loss differently.
+type hardeningPolicy struct {
+	cfg   *config.Config
+	drift hardeningDrift
+}
+
+func hardeningWorkerPolicy(cfg *config.Config) hardeningPolicy {
+	raw, err := state.ReadRawAt(cfg.StatePath, hardeningDriftStateKey)
+	if err != nil {
+		return hardeningPolicy{cfg: cfg}
+	}
+	return hardeningPolicy{cfg: cfg, drift: decodeHardeningDrift(raw)}
+}
+
+func (p hardeningPolicy) refusal(r store.AuditResult) *HardeningFixResult {
+	if p.cfg == nil {
+		return nil
+	}
+	if reason := hardeningBlocked(p.cfg, r.Name); reason != "" {
+		fix := skipped(r, reason)
+		return &fix
+	}
+	matches, err := state.SuppressionMatcherAt(p.cfg.StatePath)
+	if err != nil {
+		fix := skipped(r, "Cannot read suppression rules.")
+		fix.RulesUnreadable = true
+		return &fix
+	}
+	h := p.drift[r.Name]
+	if h == nil || h.Lost == nil || len(h.Reapplied) == 0 || h.Stopped || h.Undone {
+		fix := skipped(r, "Cannot confirm the scheduled hardening repair.")
+		return &fix
+	}
+	if matches(h.finding(r.Name)) {
+		fix := skipped(r, "Hardening regression suppressed.")
+		return &fix
+	}
+	return nil
+}
+
+// Only an untouched setting gets its attempt back. A partial fix keeps
+// its undo record and counts as an interrupted attempt.
+func (p hardeningPolicy) stop(r store.AuditResult, progress string, out *[]HardeningFixResult) bool {
+	refused := p.refusal(r)
+	if refused == nil {
+		return false
+	}
+	if progress != "" {
+		refused.Status = "failed"
+		refused.Message = progress + " " + refused.Message
+	}
+	*out = append(*out, *refused)
+	return true
+}
+
 func (d hardeningDrift) reapply(ctx context.Context, cfg *config.Config, st *state.Store, results []store.AuditResult) (map[string]hardeningAttempt, *alert.Finding) {
 	targets := make(map[string][]string)
 	for _, r := range results {
@@ -288,7 +345,7 @@ func (d hardeningDrift) reapply(ctx context.Context, cfg *config.Config, st *sta
 			// Hold the lock for each worker's full lifetime even if
 			// the scan times out midway through a change.
 			workerCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), HardeningApplyWorkerTimeout+time.Minute)
-			fixes, err := hardeningDriftReapply(workerCtx, cfg, HardeningApplyRequest{Category: category, Names: names})
+			fixes, err := hardeningDriftReapply(workerCtx, cfg, HardeningApplyRequest{Category: category, Names: names, reapply: rulesID(st.Directory())})
 			cancel()
 			if errors.Is(err, systemdrun.ErrUnavailable) {
 				d.uncount(prior, "CSM did not apply this fix again because systemd-run is not available.")
@@ -306,6 +363,9 @@ func (d hardeningDrift) reapply(ctx context.Context, cfg *config.Config, st *sta
 				}
 				tried[name] = hardeningAttempt{fix: fix, lost: *d[name].Lost}
 				d.logReapply(name, fix)
+			}
+			if slices.ContainsFunc(fixes, func(f HardeningFixResult) bool { return f.RulesUnreadable }) {
+				return tried, suppressionsPause(st.Directory(), errors.New("worker could not read hardening suppressions"))
 			}
 		}
 	}
@@ -506,6 +566,10 @@ func loadHardeningDrift(st *state.Store) hardeningDrift {
 	if !ok {
 		return hardeningDrift{}
 	}
+	return decodeHardeningDrift(raw)
+}
+
+func decodeHardeningDrift(raw string) hardeningDrift {
 	var drift hardeningDrift
 	if err := json.Unmarshal([]byte(raw), &drift); err != nil {
 		fmt.Fprintf(os.Stderr, "hardening_audit: unreadable history, starting over: %v\n", err)

@@ -195,14 +195,17 @@ A suppression rule mutes matching alerts. IP blocking, challenges, attack scorin
 
 - The findings in the table above still block. To exempt an address, add it to the allowlist.
 - Incident blocking, credential-spray containment and central threat responses stay active. They receive suppressed findings and findings from checks that send no notification. Duplicate observations in one batch count once.
+- When one scanner hits several sites in a batch, the alert names the first site you have not muted. Enforcement still uses the first report.
 - With database response enabled, a suppression does stop database cleanup and session revocation. The notice listing the session addresses is still sent.
 - To mute an action's notification, suppress the action's own check type. The action still runs.
 - A suppression also stops automatic changes to files and processes for the matching check and path. This includes virtual patches, loader removal, PHP Shield repairs and updates to existing WP-Cron jobs. Manual actions still work.
 - If you save a suppression while a response is waiting, it can still stop the pending change. It does not undo a change already made. After a reload, the running daemon reads rules from the state directory it opened at startup.
+- If you change `state_path`, restart CSM. Until then, workers that see the new directory pause automatic hardening, preload removal and package permission fixes.
 - If CSM cannot read the suppression rules, any finding could have a rule. It then pauses automatic changes to files, processes and databases, PHP relay freezing, and mailbox responses to reported mail filters and guessed logins. Alerts are still sent, including suppressed ones, and blocking continues. The live mail monitor does not read these rules and can still suspend a mailbox.
-- During that pause CSM raises `auto_response_paused` at most once an hour. A YARA match alone stays available for review without raising this notice. Repair `suppressions.json` in the state directory to end the pause.
+- If the state directory is unavailable, the same pause applies. An available directory with no `suppressions.json` means there are no rules.
+- While the problem persists, CSM sends another `auto_response_paused` notice on the first affected response after an hour. A YARA match alone stays available for review without raising this notice. Restore access to the state directory and repair `suppressions.json` to end the pause.
 - CSM then checks held PHP scripts again. It releases exempt scripts and freezes eligible mail from other scripts still over the limit. Removing an exemption later does not revive a released hold. CSM makes the same checks for findings queued before a restart.
-- Mail filter and guessed login findings seen during the pause add no mailbox evidence. Review one-time reports by hand.
+- Mail filter and guessed login findings seen during the pause add no mailbox evidence. Review one-time reports by hand. A confirmed password guess still revokes [login standing](detection-realtime.md#login-standing) on that mailbox, even when its alert is muted.
 - Cross-account correlation uses only unsuppressed sources. Its derived alerts can be muted with their own suppression rules and stay in enforcement.
 
 ### What every block records
@@ -711,7 +714,7 @@ CSM removes an entry only when all of these hold:
 
 Otherwise the entry stays, the finding stays open, and the [action log](action-log.md) gives the reason. CSM checks the entry again every ten minutes, in case its library appears later. A path diverted with `dpkg-divert` counts as unowned unless a package lists it. CSM treats entries observed with the response off, in dry run or under suppression as known. Turning on live response later leaves them in place.
 
-CSM checks suppressions again after each package lookup. If the rules become unreadable, CSM keeps the entry eligible for another check. A matching rule accepts the entry even if you remove the rule later.
+CSM checks suppressions again after each package lookup. If the rules become unreadable, CSM retries at the next scheduled check after you repair them. This also applies during independent confirmation. A matching rule accepts the entry even if you remove the rule later.
 
 CSM checks names along the chain of directory and library links, including links to a specific version. It checks both `/lib` and `/usr/lib` spellings when they refer to the same directory and file. If the package manager cannot answer for one name, CSM keeps the affected entries and checks the others separately.
 
@@ -756,7 +759,7 @@ CSM applies a fix again only when all of these hold:
 - The audit, the regression finding and the individual check are all enabled.
 - No suppression rule matches the `hardening_regression` finding, and CSM can read the rules.
 
-If unreadable rules prevent a repair, CSM reports the [pause](#suppression-rules-and-blocking) and keeps the attempt for a later audit.
+CSM checks the original finding against the current rules before each change. A suppression saved during the audit can still stop pending changes. A shared service reload runs only if at least one eligible repair needs it. If the rules become unreadable, CSM reports the [pause](#suppression-rules-and-blocking). A repair that never started costs no attempt. A partial repair counts as an attempt and keeps its undo records.
 
 When the check passes again, CSM reports the change as an `auto_response` finding with both values. If the fix fails or does not hold, the `hardening_regression` finding stays and says so.
 
@@ -962,6 +965,8 @@ CSM opens the `cpdoveauthd` socket on a short interval. During a `cpdoveauthd` o
 When the socket is unreachable, CSM raises `mail_auth_backend_degraded` and pauses automatic blocking for both mail and SMTP brute force, so customers are not blocked for the outage.
 
 With `auto_response.mail_auth_recovery.restart_enabled`, CSM can restart the mail service even with auto-response disabled or in dry run. It attempts recovery after the backend has been down without a break for `down_grace` (10 minutes by default). Restarts are rate-limited, and a short interruption during maintenance does not trigger one. Changes to the mail auth recovery settings need a daemon restart.
+
+Suppressing `mail_auth_backend_degraded` pauses restarts during the outage. Unreadable suppressions have the same effect. Probes continue, and skipped restarts do not count against the limit.
 
 The log-based outage signals are described in [Real-time detection](detection-realtime.md#mail-auth-brute-force-tracker).
 

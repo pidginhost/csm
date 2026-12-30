@@ -461,5 +461,5 @@ func (l *AFAlgAuditListener) handleLine(line string) {
 	}
 	// Optional reactions (kill, quarantine) gated by config; implemented
 	// in af_alg_react.go so the BPF path can reuse the same logic.
-	reactToAFAlgEvent(l.cfg, ev)
+	reactToAFAlgEvent(l.cfg, ev, l.alertCh)
 }

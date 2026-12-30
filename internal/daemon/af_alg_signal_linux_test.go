@@ -17,6 +17,27 @@ import (
 	"github.com/pidginhost/csm/internal/processhandle"
 )
 
+func TestAFAlgVerifiesIdentityAfterRuleRead(t *testing.T) {
+	const exe = "/tmp/offender"
+	fakeAFAlgProc(t, 4242, exe, 1000, 100)
+	ev := checks.AFAlgEvent{PID: "4242", Exe: exe, UID: currentUID(), Timestamp: eventTimestamp(time.Second)}
+	if _, valid, why := afAlgKillTarget(ev); !valid {
+		t.Fatal(why)
+	}
+	read := false
+	err := verifyAFAlgSignal(ev, func() error {
+		read = true
+		status := filepath.Join(procRootDir, ev.PID, "status")
+		if err := os.WriteFile(status, []byte("Uid:\t1001\t0\t1001\t1001\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	})
+	if !read || err == nil {
+		t.Fatalf("changed process accepted or rules not read: read = %t, err = %v", read, err)
+	}
+}
+
 func TestAFAlgReactionVerifiesAfterAcquiringHandle(t *testing.T) {
 	for _, reason := range []string{"eligible", "root transition", "stale", "unsupported"} {
 		t.Run(reason, func(t *testing.T) {
@@ -55,7 +76,11 @@ func TestAFAlgReactionVerifiesAfterAcquiringHandle(t *testing.T) {
 			}
 			cfg := &config.Config{}
 			cfg.AutoResponse.CopyFailKillProcess = true
-			reactToAFAlgEvent(cfg, ev)
+			notices := make(chan alert.Finding, 1)
+			reactToAFAlgEvent(cfg, ev, notices)
+			if len(notices) != 0 {
+				t.Fatal("readable rules raised a pause")
+			}
 			wantResult := actionlog.Refused
 			if reason == "eligible" {
 				wantResult = actionlog.Applied

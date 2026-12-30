@@ -428,7 +428,7 @@ func New(cfg *config.Config, store *state.Store, lock *state.LockFile, binaryPat
 		time.Now,
 		dialMailAuthBackend,
 		func() error { return restartMailAuthBackend(restartCmd) },
-		cfg.AutoResponse.MailAuthRecovery.RestartEnabled,
+		checks.ResponseConfig(cfg, store),
 		graceDur,
 		mailAuthRestartCooldown,
 		cfg.AutoResponse.MailAuthRecovery.MaxRestartsPerHour,
@@ -1972,14 +1972,20 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 		return rulesErr == nil && !d.store.IsSuppressed(f, suppressions)
 	}
 	htaccessActions := autoCleanHtaccess(responseCfg, findings, mayChange)
-	findings = alert.Deduplicate(findings)
 	for i := range findings {
 		if expiredLogFinding(findings[i]) {
 			findings[i].AutoIPResponseEvaluated = true
 		}
 	}
+	// A scanner visiting several sites has one alert key. Keep its first
+	// report for enforcement and its first unmuted report for alerts.
+	observations := findings
+	findings = alert.Deduplicate(observations)
 	d.noteFTPCustomers(findings)
-	unsuppressed := filterUnsuppressedFindings(d.store, findings, suppressions)
+	unsuppressed := findings
+	if len(suppressions) > 0 {
+		unsuppressed = alert.Deduplicate(filterUnsuppressedFindings(d.store, observations, suppressions))
+	}
 	remediable := unsuppressed
 	if rulesErr != nil {
 		remediable = nil
@@ -2034,15 +2040,11 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 
 	// Filter through state - only new findings get alerted and logged
 	unfilteredNew := d.store.FilterNew(findings)
-
-	// responseFindings is every new observation and action, suppressed or not:
-	// incidents and central enforcement act on it. newFindings drops what
-	// suppression rules match, which mutes notifications and remediation.
-	// Suppressions are stored in state/suppressions.json, not in rule files.
-	responseFindings := append([]alert.Finding(nil), unfilteredNew...)
-	responseFindings = append(responseFindings, blockActions...)
-	responseFindings = append(responseFindings, challengeActions...)
-	responseFindings = append(responseFindings, permActions...)
+	notifyNew := unfilteredNew
+	if len(suppressions) > 0 {
+		notifyNew = d.store.FilterNew(unsuppressed)
+	}
+	actions := slices.Concat(blockActions, challengeActions, permActions)
 
 	// PHP-relay AutoFreeze: emit any new findings produced by post-emit
 	// freeze decisions back into the dispatched batch so operators see
@@ -2064,22 +2066,22 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 				freezeErr = err
 				return func(f alert.Finding) bool { return d.store.IsSuppressed(f, current) }, err
 			}
-			responseFindings = append(responseFindings, freezer.Apply(read, relayFindings)...)
+			actions = append(actions, freezer.Apply(read, relayFindings)...)
 		}
 		if freezeErr != nil {
 			if paused := checks.SuppressionsPause(responseCfg, freezeErr, relayFindings); paused != nil {
-				responseFindings = append(responseFindings, *paused)
+				actions = append(actions, *paused)
 			}
 		}
 	}
 	// The mail server can take a minute per mailbox, so apply blocks first.
 	mailResponses := d.respondToMailEvidence(responseCfg, remediable, stolenLoginResponses, mailFilterEvidence)
-	responseFindings = append(responseFindings, mailResponses...)
+	actions = append(actions, mailResponses...)
 	// An account whose mailbox suspensions hit the hourly limit is reported
 	// once, whichever response held a mailbox back.
-	responseFindings = append(responseFindings, drainMailboxCapNotices()...)
+	actions = append(actions, drainMailboxCapNotices()...)
 
-	if len(responseFindings) == 0 {
+	if len(unfilteredNew) == 0 && len(notifyNew) == 0 && len(actions) == 0 {
 		queueEscalations(nil)
 		// A scan applies its own blocks and hands them over as findings,
 		// which the repeat filter may have judged seen.
@@ -2092,8 +2094,10 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 		return
 	}
 
-	// Copy: with no rules the filter returns its input, and both slices grow.
-	newFindings := append([]alert.Finding(nil), filterUnsuppressedFindings(d.store, responseFindings, suppressions)...)
+	// Incidents and central enforcement receive all new evidence. Only
+	// unmuted findings and actions may notify or trigger remediation.
+	responseFindings := slices.Concat(unfilteredNew, actions)
+	newFindings := slices.Concat(notifyNew, filterUnsuppressedFindings(d.store, actions, suppressions))
 	d.store.AppendHistory(missingRewriteHistory(newFindings))
 	recorded := len(newFindings)
 	// Periodic scans run their own auto-response, so their blocks arrive in
@@ -2462,7 +2466,9 @@ func (d *Daemon) enqueueScanAlertsWithin(findings []alert.Finding, label string,
 		// Shared changes have already advanced both detectors' references.
 		// Nothing will rediscover them after a stopped or wedged queue.
 		var pending []alert.Finding
+		responseCfg := checks.ResponseConfig(d.currentCfg(), d.store)
 		for _, unsent := range findings[i:] {
+			checks.ReleaseSuppressionPause(responseCfg, unsent)
 			if checks.IsSharedFileFinding(unsent) {
 				pending = append(pending, unsent)
 			}

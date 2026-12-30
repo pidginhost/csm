@@ -3,6 +3,7 @@ package checks
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -23,9 +24,9 @@ import (
 // The daemon runs under ProtectSystem=strict and ProtectKernelTunables, so
 // sshd_config, /etc/sysctl.d, /etc/shadow, the PHP scan directories and
 // /proc/sys are read-only to it. Hardening fixes run in a root worker that
-// PID 1 starts as a transient unit outside that sandbox. The daemon hands it
-// only a section and check names; every path and value comes from the
-// fixer tables in the worker.
+// PID 1 starts as a transient unit outside that sandbox. The daemon selects
+// checks and identifies scheduled repairs. Every path and value comes from
+// the fixer tables in the worker.
 
 // HardeningApplyWorkerCommand is the csm subcommand that applies fixes.
 const HardeningApplyWorkerCommand = "hardening-apply-worker"
@@ -40,10 +41,35 @@ const (
 
 var hardeningCheckNamePattern = regexp.MustCompile(`^[a-z0-9_]{1,80}$`)
 
-// HardeningApplyRequest is the one request the worker reads from stdin.
+// Workers reload configuration from disk, including a state_path change
+// pending restart. A digest lets them reject the wrong store without
+// accepting a directory to open from the request.
+type workerRulesID string
+
+func rulesID(dir string) workerRulesID {
+	if dir == "" {
+		return ""
+	}
+	return workerRulesID(fmt.Sprintf("%x", sha256.Sum256([]byte(filepath.Clean(dir)))))
+}
+
+func (id workerRulesID) matches(dir string) bool {
+	return id == "" || id == rulesID(dir)
+}
+
+var errWorkerRulesMismatch = errors.New("state directory changed, restart CSM before applying automatic repairs")
+
+// HardeningApplyRequest selects the checks. Only the scheduled audit marks
+// a request as a reapplication. The HTTP request cannot set that field.
 type HardeningApplyRequest struct {
 	Category string   `json:"category"`
 	Names    []string `json:"names,omitempty"`
+	reapply  workerRulesID
+}
+
+type hardeningApplyInput struct {
+	HardeningApplyRequest
+	Reapply workerRulesID `json:"reapply,omitempty"`
 }
 
 type hardeningApplyReply struct {
@@ -58,6 +84,9 @@ func (r HardeningApplyRequest) Validate() error {
 	if len(r.Names) > hardeningApplyMaxNames {
 		return fmt.Errorf("too many checks: %d, at most %d", len(r.Names), hardeningApplyMaxNames)
 	}
+	if r.reapply != "" && len(r.Names) == 0 {
+		return errors.New("reapplying hardening requires named checks")
+	}
 	for _, n := range r.Names {
 		if !hardeningCheckNamePattern.MatchString(n) {
 			return fmt.Errorf("invalid check name %q", n)
@@ -66,9 +95,13 @@ func (r HardeningApplyRequest) Validate() error {
 	return nil
 }
 
-// ReadHardeningApplyRequest checks the complete request at both the HTTP
-// and worker boundaries. Omitted names and an empty list select the section.
+// ReadHardeningApplyRequest checks the complete HTTP request. Omitted names
+// and an empty list select the section.
 func ReadHardeningApplyRequest(in io.Reader) (HardeningApplyRequest, error) {
+	return readHardeningApplyRequest(in, false)
+}
+
+func readHardeningApplyRequest(in io.Reader, worker bool) (HardeningApplyRequest, error) {
 	var req HardeningApplyRequest
 	body, err := io.ReadAll(io.LimitReader(in, hardeningApplyRequestLimit+1))
 	if err != nil {
@@ -78,10 +111,17 @@ func ReadHardeningApplyRequest(in io.Reader) (HardeningApplyRequest, error) {
 		return req, errors.New("hardening apply request exceeds limit")
 	}
 	// Distinguish an omitted selection from an explicit JSON null.
-	req.Names = []string{}
-	if err = jsonv2.Unmarshal(body, &req, jsonv2.RejectUnknownMembers(true)); err != nil {
+	var wire hardeningApplyInput
+	wire.Names = []string{}
+	var input any = &wire.HardeningApplyRequest
+	if worker {
+		input = &wire
+	}
+	if err = jsonv2.Unmarshal(body, input, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return req, errors.New("invalid hardening apply request")
 	}
+	req = wire.HardeningApplyRequest
+	req.reapply = wire.Reapply
 	if req.Names == nil {
 		return req, errors.New("names must be an array")
 	}
@@ -90,12 +130,12 @@ func ReadHardeningApplyRequest(in io.Reader) (HardeningApplyRequest, error) {
 
 // HandleHardeningApply reads one request from in, applies it, and writes the
 // results to out as JSON. Nothing is applied unless the whole request is valid.
-func HandleHardeningApply(in io.Reader, out io.Writer, apply func(category string, names []string) ([]HardeningFixResult, error)) error {
-	req, err := ReadHardeningApplyRequest(in)
+func HandleHardeningApply(in io.Reader, out io.Writer, apply func(HardeningApplyRequest) ([]HardeningFixResult, error)) error {
+	req, err := readHardeningApplyRequest(in, true)
 	if err != nil {
 		return err
 	}
-	results, err := apply(req.Category, req.Names)
+	results, err := apply(req)
 	if err != nil {
 		return err
 	}
@@ -120,7 +160,7 @@ func runHardeningApplyWorker(ctx context.Context, binary string, cfg *config.Con
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	body, err := json.Marshal(req)
+	body, err := json.Marshal(hardeningApplyInput{HardeningApplyRequest: req, Reapply: req.reapply})
 	if err != nil {
 		return nil, err
 	}

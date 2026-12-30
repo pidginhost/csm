@@ -336,11 +336,6 @@ func stolenLoginResponses(cfg *config.Config, findings []alert.Finding) []alert.
 		if subject == "" {
 			continue
 		}
-		// A High sign comes only from the tracker, which already revoked
-		// standing. Delayed delivery must not revoke it a second time.
-		if f.Severity == alert.Critical {
-			mailboxResponseStanding.Load().Revoke(subject)
-		}
 		if !strings.Contains(subject, "@") {
 			// The cPanel account's own login opens cPanel and every mailbox.
 			// Guessed after a brute-force run, its outgoing mail is held; a

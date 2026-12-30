@@ -44,9 +44,10 @@ var privilegeBitsFindingID = regexp.MustCompile(`^[0-9a-f]{0,64}$`)
 
 // PrivilegeBitsFile is a packaged file reported with an added bit.
 type PrivilegeBitsFile struct {
-	Path      string `json:"path"`
-	Package   string `json:"package"`
-	FindingID string `json:"finding_id,omitempty"`
+	Path      string        `json:"path"`
+	Package   string        `json:"package"`
+	FindingID string        `json:"finding_id,omitempty"`
+	RulesID   workerRulesID `json:"rules_id,omitempty"`
 }
 
 const privilegeBitsUnchanged = "unchanged"
@@ -128,6 +129,7 @@ func RemoveAddedPrivilegeBits(ctx context.Context, info platform.Info, files []P
 	}
 	inventories := map[string]inventory{}
 	tools, toolsErr := privilegeBitsTools(info)
+	source := rulesID(suppressionDir(cfg))
 	results := make([]PrivilegeBitsResult, 0, len(files))
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
@@ -142,6 +144,10 @@ func RemoveAddedPrivilegeBits(ctx context.Context, info platform.Info, files []P
 		}
 		result := PrivilegeBitsResult{Path: file.Path}
 		err := toolsErr
+		if file.RulesID != "" && file.RulesID != source {
+			err = errWorkerRulesMismatch
+			result.RulesUnreadable = true
+		}
 		if err == nil && !checkedPackage(info, file.Package) {
 			err = errors.New("package outside the checked inventory")
 		}
@@ -436,12 +442,13 @@ func AutoRemovePrivilegeBits(ctx context.Context, cfg *config.Config, findings [
 	}
 	var files []PrivilegeBitsFile
 	var keys []string
+	source := rulesID(suppressionDir(cfg))
 	for _, f := range findings {
 		if f.ScanCarryForward || (f.Check != rpmTools.check && f.Check != debianTools.check) {
 			continue
 		}
 		path, pkg, ok := parsePkgIntegrityFinding(privilegedPackageFile, f.Message)
-		file := PrivilegeBitsFile{Path: path, Package: pkg, FindingID: alert.FindingID(f)}
+		file := PrivilegeBitsFile{Path: path, Package: pkg, FindingID: alert.FindingID(f), RulesID: source}
 		if !ok || file.validate() != nil || (f.FilePath != "" && f.FilePath != path) {
 			continue
 		}

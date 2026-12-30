@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
 )
 
 // healthFixture wires an authBackendHealth to a controllable probe result and a
@@ -24,11 +25,13 @@ func newHealthFixture(t *testing.T, restartEnabled bool, downGrace, cooldown tim
 		clock:   &staticClock{t: time.Date(2026, 4, 14, 12, 0, 0, 0, time.UTC)},
 		healthy: true,
 	}
+	cfg := &config.Config{StatePath: t.TempDir()}
+	cfg.AutoResponse.MailAuthRecovery.RestartEnabled = restartEnabled
 	f.h = newAuthBackendHealth(
 		f.clock.Now,
 		func() bool { return f.healthy },
 		func() error { f.restarts++; return f.restartErr },
-		restartEnabled, downGrace, cooldown, maxPerHour,
+		cfg, downGrace, cooldown, maxPerHour,
 	)
 	return f
 }
@@ -187,7 +190,7 @@ func TestAuthBackendHealth_DegradedDoesNotWaitForBlockedProbe(t *testing.T) {
 			return false
 		},
 		nil,
-		false,
+		&config.Config{},
 		10*time.Minute,
 		2*time.Minute,
 		3,

@@ -18,7 +18,7 @@ func runHardeningApplyWorker() {
 // hardeningApplyWorker applies one hardening request for a root caller and
 // writes the results to stdout. The daemon starts it outside its sandbox,
 // which leaves the files the fixes change read-only.
-func hardeningApplyWorker(euid int, args []string, in io.Reader, out, errOut io.Writer, apply func(string, []string) ([]checks.HardeningFixResult, error)) int {
+func hardeningApplyWorker(euid int, args []string, in io.Reader, out, errOut io.Writer, apply func(checks.HardeningApplyRequest) ([]checks.HardeningFixResult, error)) int {
 	if euid != 0 || !hardeningWorkerArgs(checks.HardeningApplyWorkerCommand, args) {
 		_, _ = fmt.Fprintln(errOut, "hardening apply worker requires root and reads one request from stdin")
 		return 1
@@ -42,12 +42,12 @@ func hardeningWorkerArgs(command string, args []string) bool {
 	return false
 }
 
-func applyHardeningWithConfig(category string, names []string) ([]checks.HardeningFixResult, error) {
+func applyHardeningWithConfig(req checks.HardeningApplyRequest) ([]checks.HardeningFixResult, error) {
 	cfg, err := loadHardeningWorkerConfig()
 	if err != nil {
 		return nil, err
 	}
-	return checks.ApplyHardening(cfg, category, names)
+	return req.ApplyHardening(cfg)
 }
 
 // loadHardeningWorkerConfig loads the configuration the daemon passed and

@@ -13,9 +13,11 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - Scheduled and realtime scans skip quarantine for suppressed findings while other checks can still protect the same file.
 - Suppressed findings no longer lead to loader removal or virtual patches, and automatic changes pause with a warning while suppression rules are unreadable.
-- Muting a compromise alert no longer preserves customer standing for addresses that used the affected account.
-- Suppressions saved during a scan or while alerts are queued can still stop pending file, process, database and mailbox changes.
-- Operators get the same hourly warning when unreadable suppressions interrupt a background response or an automatic account scan.
+- Muting a compromise alert no longer preserves login standing for the affected mailbox or customer standing for its addresses.
+- Suppressions saved during a scan or while alerts are queued can stop pending file, process, database and mailbox changes, including hardening repairs and mail service restarts.
+- Operators keep getting hourly warnings while unreadable suppressions interrupt automatic responses, including background work and account scans.
+- Muting alerts for one site no longer hides alerts about other sites hit by the same scanner.
+- CSM retries pending preload checks once it can read suppressions again.
 - After a restart or a pause, CSM freezes queued mail only for eligible scripts still over their sending limit.
 - Scan previews leave kernel hardening settings and web firewall files unchanged.
 - CMS scans and rechecks follow operator links to account homes while keeping customer links within the account.

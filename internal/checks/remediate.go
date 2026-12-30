@@ -211,6 +211,10 @@ func fixError(err error) RemediationResult {
 //
 // It also returns the mode it replaced, or 0 when it changed nothing.
 func (s SiteTarget) fixPermissions(path, checkType string) (RemediationResult, os.FileMode) {
+	return s.fixPermissionsIf(path, checkType, nil)
+}
+
+func (s SiteTarget) fixPermissionsIf(path, checkType string, mayChange func(string) bool) (RemediationResult, os.FileMode) {
 	if path == "" {
 		return RemediationResult{Error: "could not extract file path from finding"}, 0
 	}
@@ -229,6 +233,9 @@ func (s SiteTarget) fixPermissions(path, checkType string) (RemediationResult, o
 	}
 	defer target.Close()
 
+	if mayChange != nil && !mayChange(path) {
+		return fixError(refuseFileResponse(errFileResponseSuppressed)), 0
+	}
 	oldMode := target.Info.Mode().Perm()
 	dangerBit, label := os.FileMode(0002), "world-writable"
 	if checkType == "group_writable_php" {

@@ -21,6 +21,7 @@ import (
 	"github.com/pidginhost/csm/internal/challenge"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // breakSuppressions leaves rules nobody can read in the daemon's store.
@@ -28,6 +29,56 @@ func breakSuppressions(t *testing.T, d *Daemon) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(d.store.Directory(), "suppressions.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSuppressionDuringAuthBackendOutage(t *testing.T) {
+	const check = "mail_auth_backend_degraded"
+	for _, mode := range []string{"muted", "unreadable"} {
+		t.Run(mode, func(t *testing.T) {
+			// Service recovery has its own switch, even with auto-response off.
+			cfg := &config.Config{StatePath: t.TempDir()}
+			cfg.AutoResponse.MailAuthRecovery.RestartEnabled = true
+			cfg.AutoResponse.MailAuthRecovery.DownGrace = "1m"
+			cfg.AutoResponse.MailAuthRecovery.MaxRestartsPerHour = 1
+			d := suppressionTestDaemon(t, cfg, nil)
+			now := time.Now()
+			restarts := 0
+			d.authBackend.now = func() time.Time { return now }
+			d.authBackend.probe = func() bool { return false }
+			d.authBackend.restart = func() error { restarts++; return nil }
+			probe := func() []alert.Finding {
+				t.Helper()
+				if !d.emitAuthBackendFindings() || !d.authBackend.Degraded() {
+					t.Fatal("outage tracking stopped")
+				}
+				return drainAlertCh(d)
+			}
+			if got := probe(); len(got) != 1 || got[0].Check != check {
+				t.Fatalf("initial outage findings = %+v", got)
+			}
+			wantPause := 0
+			if mode == "unreadable" {
+				breakSuppressions(t, d)
+				wantPause = 1
+			} else if err := d.store.SaveSuppressions(checkWideSuppression(check)); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(time.Minute)
+			got := probe()
+			now = now.Add(mailAuthProbeInterval)
+			got = append(got, probe()...)
+			if restarts != 0 || len(got) != wantPause || countCheck(got, "auto_response_paused") != wantPause {
+				t.Fatalf("while paused: restarts = %d, findings = %+v", restarts, got)
+			}
+			if err := d.store.SaveSuppressions(checkWideSuppression("auto_response")); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(mailAuthProbeInterval)
+			if got := probe(); restarts != 1 || len(got) != 1 || got[0].Check != "auto_response" {
+				t.Fatalf("after repair: restarts = %d, findings = %+v", restarts, got)
+			}
+		})
 	}
 }
 
@@ -149,6 +200,50 @@ func TestUnreadableRulesKeepScoringChallengesAndIncidents(t *testing.T) {
 	}
 }
 
+type suppressionEvents []alert.Finding
+
+func (events *suppressionEvents) Publish(f alert.Finding) { *events = append(*events, f) }
+
+// PHP Shield groups all sites visited by one scanner. A rule for one site
+// must not mute the others or change which evidence reaches enforcement.
+func TestPathSuppressionBeforeAlertDeduplication(t *testing.T) {
+	for _, path := range []string{"dispatch", "startup", "control", "replay"} {
+		t.Run(path, func(t *testing.T) {
+			cfg, hook := emailRepeatSetup(t)
+			muted, visible := phpShieldReReport("BLOCK_WEBSHELL")(t)
+			if muted.Key() != visible.Key() || muted.FilePath == visible.FilePath {
+				t.Fatal("expected reports for different sites with one alert key")
+			}
+			rules := checkWideSuppression(muted.Check)
+			rules[0].PathPattern = muted.FilePath
+			d := suppressionTestDaemon(t, cfg, rules)
+			previous, bus := alert.CentralHook, alert.FindingBus
+			t.Cleanup(func() {
+				alert.SetCentralHook(previous)
+				alert.FindingBus = bus
+			})
+			var events suppressionEvents
+			alert.FindingBus = &events
+			var enforced []string
+			alert.SetCentralHook(func(f alert.Finding) {
+				if f.Check == muted.Check {
+					enforced = append(enforced, f.FilePath)
+				}
+			})
+			runSuppressionBatch(t, d, path, []alert.Finding{muted, visible, visible})
+			if hook.count(muted.FilePath) != 0 || hook.count(visible.FilePath) != 1 {
+				t.Errorf("webhooks for muted and visible paths = %d, %d", hook.count(muted.FilePath), hook.count(visible.FilePath))
+			}
+			if len(events) != 1 || events[0].FilePath != visible.FilePath {
+				t.Errorf("event stream got %+v, want only the visible path", events)
+			}
+			if !slices.Equal(enforced, []string{muted.FilePath}) {
+				t.Errorf("enforcement received %v, want the first report once", enforced)
+			}
+		})
+	}
+}
+
 // Standing decides whether an address may be blocked. Suppressions do not
 // gate blocking, so a compromised login loses it while the rules are broken.
 func TestUnreadableRulesStillRevokeStanding(t *testing.T) {
@@ -159,8 +254,118 @@ func TestUnreadableRulesStillRevokeStanding(t *testing.T) {
 	aliceLostStanding(t, d)
 }
 
+// A spray verdict can be the first report of a stolen login. Its mailbox
+// must lose the trust that excuses IP blocks even without a ledger entry.
+func TestSuppressionKeepsLoginStandingDecisions(t *testing.T) {
+	useHost(t, platform.PanelCPanel, platform.MTAExim)
+	for _, mode := range []string{"allowed", "muted", "unreadable"} {
+		t.Run(mode, func(t *testing.T) {
+			db, calls := evidenceCase(t)
+			clock := &staticClock{t: standingBase}
+			d := loginResponseDaemon(t, eximAutoHoldConfig(), newLoginStanding(clock.Now))
+			const mailbox = "real@victim.example"
+			const alias = "real+victim.example"
+			earnStanding(t, d.loginStanding, standingIP, mailbox, alias, otherBox)
+			f := sprayFinding(protoSMTP, "192.0.2.61", &sprayVerdict{
+				Mailbox: mailbox, Rule: sprayRuleCompromise, Block: true,
+			}, sprayEnforce, time.Now())
+			f.Observation = alert.Observation{Producer: string(checks.ProducerMailJournal)}
+			want := 0
+			switch mode {
+			case "muted":
+				if err := d.store.SaveSuppressions(checkWideSuppression(f.Check)); err != nil {
+					t.Fatal(err)
+				}
+			case "unreadable":
+				breakSuppressions(t, d)
+			case "allowed":
+				want = 1
+			}
+			untrusted := f
+			untrusted.Observation = fileMailObs
+			d.dispatchBatch([]alert.Finding{untrusted})
+			if !hasRow(d.loginStanding, standingIP, mailbox) || !hasRow(d.loginStanding, standingIP, alias) {
+				t.Fatal("a file log revoked standing")
+			}
+			d.dispatchBatch([]alert.Finding{f})
+			if hasRow(d.loginStanding, standingIP, mailbox) || !hasRow(d.loginStanding, standingIP, otherBox) {
+				t.Error("expected only the compromised mailbox to lose login standing")
+			}
+			if hasRow(d.loginStanding, standingIP, alias) {
+				t.Error("the compromised mailbox kept standing under a cPanel alias")
+			}
+			if e, err := db.GetMailboxEvidence(mailbox); err != nil || len(e.Signals) != want || e.ReportedAt != nil || len(*calls) != 0 {
+				t.Errorf("evidence = %+v, err = %v, mail calls = %v", e, err, *calls)
+			}
+		})
+	}
+}
+
+// A scan timeout discards the rest of the batch. A notice in that tail
+// must not prevent dispatch from warning about the queued findings.
+func TestSuppressionPauseDroppedFromScan(t *testing.T) {
+	cfg, hook := emailRepeatSetup(t)
+	cfg.AutoResponse.Enabled = true
+	d := openRepeatDaemon(t, cfg)
+	breakSuppressions(t, d)
+	d.alertCh = make(chan alert.Finding, 1)
+	batch := []alert.Finding{{Check: "world_writable_php", Severity: alert.High, Message: "Writable file"}}
+	_, err := d.store.SuppressionsForResponse()
+	paused := checks.SuppressionsPause(cfg, err, batch)
+	if paused == nil {
+		t.Fatal("scan did not report unreadable rules")
+	}
+	d.enqueueScanAlertsWithin(append(batch, alert.Finding{Check: "other"}, *paused), "scan", time.Millisecond)
+	got := drainAlertCh(d)
+	if len(got) != 1 || got[0].Check != batch[0].Check || d.DroppedAlerts() != 2 {
+		t.Fatalf("queued = %+v, dropped = %d", got, d.DroppedAlerts())
+	}
+	d.dispatchBatch(got)
+	if hook.count(batch[0].Check) != 1 || hook.count("auto_response_paused") != 1 {
+		t.Errorf("delivered detections = %d, pauses = %d", hook.count(batch[0].Check), hook.count("auto_response_paused"))
+	}
+}
+
+// The detection can take the last place in the nonblocking monitor queue.
+// The dispatcher must still be able to report the failed read that hour.
+func TestInlineSuppressionPauseWithFullQueue(t *testing.T) {
+	for _, test := range []struct{ check, body string }{
+		{"webshell_content_realtime", quarantineShell},
+		{"signature_match_realtime", "<?php /* EVIL_MARKER_C " + string(variedText(4096)) + " */"},
+	} {
+		t.Run(test.check, func(t *testing.T) {
+			cfg, hook := emailRepeatSetup(t)
+			useRealtimeRules(t, realtimeOrderedRules)
+			fm, root := quarantineMonitor(t)
+			fm.cfg.Alerts = cfg.Alerts
+			d := openRepeatDaemon(t, fm.cfg)
+			breakSuppressions(t, d)
+			d.alertCh = make(chan alert.Finding, 1)
+			fm.alertCh = d.alertCh
+			path := filepath.Join(root, "reported.php")
+			if err := os.WriteFile(path, []byte(test.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if !fm.checkPHPContent(openRawFd(t, path), path, "") {
+				t.Fatal("no detection")
+			}
+			batch := drainAlertCh(d)
+			if len(batch) != 1 || batch[0].Check != test.check || fm.droppedAlerts != 1 {
+				t.Fatalf("batch = %+v, dropped = %d, want only the pause dropped", batch, fm.droppedAlerts)
+			}
+			d.dispatchBatch(batch)
+			if hook.count(test.check) != 1 || hook.count("auto_response_paused") != 1 {
+				t.Errorf("delivered detections = %d, pauses = %d", hook.count(test.check), hook.count("auto_response_paused"))
+			}
+			if body, err := os.ReadFile(path); err != nil || string(body) != test.body {
+				t.Errorf("file changed while rules were unreadable: %v", err)
+			}
+		})
+	}
+}
+
 func TestAFAlgReactionHonorsSuppression(t *testing.T) {
-	for _, test := range []string{"check", "unverified path", "unreadable"} {
+	for _, test := range []string{"check", "unverified path", "unreadable", "repaired before dispatch", "full queue"} {
 		t.Run(test, func(t *testing.T) {
 			cfg, _, rec := suppressionResponseSetup(t)
 			cfg.AutoResponse.Enabled = false
@@ -180,10 +385,14 @@ func TestAFAlgReactionHonorsSuppression(t *testing.T) {
 			if test == "unverified path" {
 				rules[0].PathPattern = "/tmp/exploit"
 			}
-			if test == "unreadable" {
+			unreadable := test == "unreadable" || test == "repaired before dispatch" || test == "full queue"
+			if unreadable {
 				breakSuppressions(t, d)
 			} else if err := d.store.SaveSuppressions(rules); err != nil {
 				t.Fatal(err)
+			}
+			if test == "full queue" {
+				d.alertCh = make(chan alert.Finding, 1)
 			}
 			l := &AFAlgAuditListener{cfg: cfg, alertCh: d.alertCh}
 			l.handleLine(sampleAFAlgLine)
@@ -191,13 +400,66 @@ func TestAFAlgReactionHonorsSuppression(t *testing.T) {
 			if len(findingsOf(got, check)) != 1 {
 				t.Fatalf("lost detection: %+v", got)
 			}
+			if test == "repaired before dispatch" {
+				if err := d.store.SaveSuppressions(nil); err != nil {
+					t.Fatal(err)
+				}
+			}
 			d.dispatchBatch(got)
 			want := 0
 			if test == "unverified path" {
 				want = 1
 			}
-			if attempts != want || rec.delivered(check) != (test != "check") || rec.delivered("auto_response_paused") != (test == "unreadable") {
+			if attempts != want || rec.delivered(check) != (test != "check") || rec.delivered("auto_response_paused") != unreadable {
 				t.Errorf("attempts = %d, alert = %t, pause = %t", attempts, rec.delivered(check), rec.delivered("auto_response_paused"))
+			}
+		})
+	}
+}
+
+func TestAFAlgReactionRulesDuringSignal(t *testing.T) {
+	for _, change := range []string{"unrelated", "suppressed", "unreadable"} {
+		t.Run(change, func(t *testing.T) {
+			cfg, _, _ := suppressionResponseSetup(t)
+			cfg.AutoResponse.CopyFailKillProcess = true
+			d := suppressionTestDaemon(t, cfg, nil)
+			cfg.StatePath = d.store.Directory()
+			sink := captureActionRecords(t)
+			line := strings.NewReplacer("1761826283.452", eventTimestamp(time.Second), "uid=1001", "uid="+currentUID()).Replace(sampleAFAlgLine)
+			fakeAFAlgProc(t, 4242, "/tmp/exploit", 1000, 100)
+			old := signalAFAlgProcess
+			t.Cleanup(func() { signalAFAlgProcess = old })
+			attempted, signaled := false, false
+			signalAFAlgProcess = func(_ context.Context, _ int, _ syscall.Signal, verify func() error) error {
+				attempted = true
+				if change == "unreadable" {
+					breakSuppressions(t, d)
+				} else {
+					check := "af_alg_socket_use"
+					if change == "unrelated" {
+						check = "suspicious_process"
+					}
+					if err := d.store.SaveSuppressions(checkWideSuppression(check)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				err := verify()
+				signaled = err == nil
+				return err
+			}
+			listener := &AFAlgAuditListener{cfg: cfg, alertCh: d.alertCh}
+			listener.handleLine(line)
+			got := drainAlertCh(d)
+			pauses := findingsOf(got, "auto_response_paused")
+			if len(findingsOf(got, "af_alg_socket_use")) != 1 || (change == "unreadable" && (len(pauses) != 1 || pauses[0].DedupKey != "suppressions")) || (change != "unreadable" && len(pauses) != 0) {
+				t.Errorf("reaction alerts = %+v", got)
+			}
+			want := actionlog.Refused
+			if change == "unrelated" {
+				want = actionlog.Applied
+			}
+			if !attempted || signaled != (change == "unrelated") || len(sink.records) != 1 || sink.records[0].Result != want {
+				t.Fatalf("attempted = %t, signaled = %t, actions = %+v", attempted, signaled, sink.records)
 			}
 		})
 	}

@@ -25,7 +25,7 @@ func TestHardeningApplyWorkerRefusesBeforeReading(t *testing.T) {
 			var out, errOut bytes.Buffer
 			calls := 0
 			code := hardeningApplyWorker(tc.euid, tc.args, strings.NewReader(`{"category":"ssh"}`), &out, &errOut,
-				func(string, []string) ([]checks.HardeningFixResult, error) { calls++; return nil, nil })
+				func(checks.HardeningApplyRequest) ([]checks.HardeningFixResult, error) { calls++; return nil, nil })
 			if code != 1 || calls != 0 || out.Len() != 0 || !strings.Contains(errOut.String(), "requires root") {
 				t.Errorf("code=%d calls=%d out=%q err=%q", code, calls, out.String(), errOut.String())
 			}
@@ -41,8 +41,8 @@ func TestHardeningApplyWorkerWritesResults(t *testing.T) {
 	} {
 		var out, errOut bytes.Buffer
 		code := hardeningApplyWorker(0, args, strings.NewReader(`{"category":"ssh","names":["ssh_use_dns"]}`), &out, &errOut,
-			func(cat string, names []string) ([]checks.HardeningFixResult, error) {
-				return []checks.HardeningFixResult{{Name: names[0], Status: "applied"}}, nil
+			func(req checks.HardeningApplyRequest) ([]checks.HardeningFixResult, error) {
+				return []checks.HardeningFixResult{{Name: req.Names[0], Status: "applied"}}, nil
 			})
 		if code != 0 || !strings.Contains(out.String(), `"status":"applied"`) || errOut.Len() != 0 {
 			t.Errorf("%v: code=%d out=%q err=%q", args, code, out.String(), errOut.String())
@@ -53,7 +53,7 @@ func TestHardeningApplyWorkerWritesResults(t *testing.T) {
 func TestHardeningApplyWorkerReportsFailure(t *testing.T) {
 	var out, errOut bytes.Buffer
 	code := hardeningApplyWorker(0, []string{"hardening-apply-worker"}, strings.NewReader(`{"category":"ssh"}`), &out, &errOut,
-		func(string, []string) ([]checks.HardeningFixResult, error) {
+		func(checks.HardeningApplyRequest) ([]checks.HardeningFixResult, error) {
 			return nil, errors.New("loading config: boom")
 		})
 	if code != 1 || out.Len() != 0 || !strings.Contains(errOut.String(), "loading config: boom") {

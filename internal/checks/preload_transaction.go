@@ -39,21 +39,35 @@ func checkPreloadDir(path string, owner int) error {
 // CheckPreloadState checks the directory and the files that supply the
 // baseline, previous answers and suppressions before a live response.
 func CheckPreloadState(path string, owner int) error {
+	if err := checkPreloadBaseline(path, owner); err != nil {
+		return err
+	}
+	return checkPreloadStateFile(path, "suppressions.json", owner)
+}
+
+// A retry needs a trusted baseline to tell whether an unreadable rule
+// file is actually holding up a new entry.
+func checkPreloadBaseline(path string, owner int) error {
 	if err := checkPreloadDir(path, owner); err != nil {
 		return err
 	}
-	for _, name := range []string{"state.json", "state.json.bak", "suppressions.json"} {
-		var st unix.Stat_t
-		err := unix.Lstat(filepath.Join(path, name), &st)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != owner || st.Mode&0022 != 0 || st.Nlink != 1 {
-			return fmt.Errorf("unsafe preload state file %s", name)
-		}
+	if err := checkPreloadStateFile(path, "state.json", owner); err != nil {
+		return err
+	}
+	return checkPreloadStateFile(path, "state.json.bak", owner)
+}
+
+func checkPreloadStateFile(path, name string, owner int) error {
+	var st unix.Stat_t
+	err := unix.Lstat(filepath.Join(path, name), &st)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != owner || st.Mode&0022 != 0 || st.Nlink != 1 {
+		return fmt.Errorf("unsafe preload state file %s", name)
 	}
 	return nil
 }

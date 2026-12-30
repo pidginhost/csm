@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/config"
 )
 
 const (
@@ -51,15 +53,15 @@ func restartMailAuthBackend(command string) error {
 // gate brute-force auto-block on Degraded() to avoid mass-blocking legitimate
 // users. chkservd only checks dovecot's listen ports, which stay up during a
 // cpdoveauthd outage, so this probe covers a failure mode cPanel's own
-// monitoring misses. When restartEnabled, a sustained outage (continuously down
-// for at least downGrace) triggers a rate-limited service restart to self-heal.
+// monitoring misses. With recovery enabled, an outage lasting at least
+// downGrace triggers a rate-limited service restart.
 type authBackendHealth struct {
 	mu      sync.Mutex
 	now     func() time.Time
 	probe   func() bool  // true = backend reachable
 	restart func() error // run the configured restart command
 
-	restartEnabled     bool
+	policy             *config.Config
 	downGrace          time.Duration
 	restartCooldown    time.Duration
 	maxRestartsPerHour int
@@ -75,7 +77,7 @@ func newAuthBackendHealth(
 	now func() time.Time,
 	probe func() bool,
 	restart func() error,
-	restartEnabled bool,
+	policy *config.Config,
 	downGrace time.Duration,
 	restartCooldown time.Duration,
 	maxRestartsPerHour int,
@@ -87,7 +89,7 @@ func newAuthBackendHealth(
 		now:                now,
 		probe:              probe,
 		restart:            restart,
-		restartEnabled:     restartEnabled,
+		policy:             policy,
 		downGrace:          downGrace,
 		restartCooldown:    restartCooldown,
 		maxRestartsPerHour: maxRestartsPerHour,
@@ -119,32 +121,41 @@ func (h *authBackendHealth) Observe() []alert.Finding {
 	}
 
 	var out []alert.Finding
-	var runRestart bool
-	var restart func() error
 	if h.downSince.IsZero() {
 		h.downSince = now
 	}
+	const check = "mail_auth_backend_degraded"
 	if !h.alerted {
 		h.alerted = true
 		out = append(out, alert.Finding{
 			Severity:  alert.Warning,
-			Check:     "mail_auth_backend_degraded",
+			Check:     check,
 			Message:   "Mail auth backend (cpdoveauthd) unreachable; mail and SMTP brute-force auto-block paused",
 			Details:   "CSM could not connect to the cPanel dovecot auth socket. Logins fail regardless of password. Dovecot's listen ports stay up during this fault, so chkservd does not catch it; investigate the auth daemon.",
 			Timestamp: now,
 		})
 	}
 
-	if h.restartEnabled && h.restart != nil && now.Sub(h.downSince) >= h.downGrace && h.allowRestart(now) {
-		h.lastRestart = now
-		h.restartsThisHour++
-		restart = h.restart
-		runRestart = true
-	}
+	outage := h.downSince
+	due := h.policy.AutoResponse.MailAuthRecovery.RestartEnabled && h.restart != nil &&
+		now.Sub(outage) >= h.downGrace && h.allowRestart(now)
 	h.mu.Unlock()
 
+	// The alert fires only once. Consult the current rules on each eligible
+	// probe, outside the lock used by login trackers, before spending a retry.
+	if !due || checks.SkipProcessResponse(h.policy, &alert.Finding{Check: check}, &out) {
+		return out
+	}
+	h.mu.Lock()
+	now = h.now()
+	runRestart := h.downSince.Equal(outage) && h.allowRestart(now)
 	if runRestart {
-		if err := restart(); err != nil {
+		h.lastRestart = now
+		h.restartsThisHour++
+	}
+	h.mu.Unlock()
+	if runRestart {
+		if err := h.restart(); err != nil {
 			out = append(out, alert.Finding{
 				Severity:  alert.High,
 				Check:     "auto_response",

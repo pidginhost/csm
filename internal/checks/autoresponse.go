@@ -125,7 +125,7 @@ func AutoKillProcesses(ctx context.Context, cfg *config.Config, findings []alert
 		// A scan hands its findings to alert delivery, which must not
 		// signal the same process again.
 		findings[i].AutoProcessResponseEvaluated = true
-		maySignal := func() bool { return !skipResponse(cfg, &findings[i], "", &actions) }
+		maySignal := func() bool { return !SkipProcessResponse(cfg, &findings[i], &actions) }
 		if !maySignal() {
 			continue
 		}
@@ -318,6 +318,12 @@ func (rules responseRules) suppressed(f *alert.Finding, path string) (bool, *ale
 	return true, suppressionsPause(rules.dir, rules.err)
 }
 
+// SkipProcessResponse checks the current suppression rules before an enabled
+// process action and adds the shared pause notice on a read failure.
+func SkipProcessResponse(cfg *config.Config, f *alert.Finding, actions *[]alert.Finding) bool {
+	return skipResponse(cfg, f, "", actions)
+}
+
 // A batch can take minutes to reach a target. Check the current rules at
 // the action as well as filtering the original batch for notification.
 func skipResponse(cfg *config.Config, f *alert.Finding, path string, actions *[]alert.Finding) bool {
@@ -409,7 +415,12 @@ func runQuarantineAttempt(cfg *config.Config, f *alert.Finding, path string, inf
 	if event != nil {
 		event.Store(f.AutoFileResponseEvaluated)
 	}
-	return cmp.Or(paused, notice), f.AutoFileResponseEvaluated
+	// Inline callers can deliver only one notice. A failed refund must
+	// not swallow the shared suppression warning for the entire hour.
+	if notice != nil && paused != nil {
+		notice.Details += "\n" + paused.Details
+	}
+	return cmp.Or(notice, paused), f.AutoFileResponseEvaluated
 }
 
 // AutoQuarantineFiles moves malicious files to quarantine directory.
@@ -675,7 +686,9 @@ func AutoFixPermissions(cfg *config.Config, findings []alert.Finding) (actions [
 			continue
 		}
 
-		result, oldMode := SiteTarget{}.fixPermissions(path, f.Check)
+		result, oldMode := SiteTarget{}.fixPermissionsIf(path, f.Check, func(resolved string) bool {
+			return !skipResponse(cfg, &findings[i], resolved, &actions)
+		})
 		if !result.Success {
 			continue
 		}
@@ -1327,7 +1340,7 @@ func extractCategory(details string) string {
 	return ""
 }
 
-// AutoCleanHtaccess is AutoCleanHtaccessWithPolicy without suppressions.
+// AutoCleanHtaccess reads the rules when the caller has no batch filter.
 func AutoCleanHtaccess(cfg *config.Config, findings []alert.Finding) []alert.Finding {
 	return AutoCleanHtaccessWithPolicy(cfg, findings, nil)
 }
@@ -1384,8 +1397,8 @@ func runHtaccessVersionOnce(cfg *config.Config, path string, info os.FileInfo, a
 //
 // The file is judged as it is now, not as it was reported: every byte no
 // detector flags is kept, and an injection that changes between report and
-// response is still removed. A nil canClean permits every check; directives
-// flagged only by checks it refuses stay in place.
+// response is still removed. Directives flagged only by suppressed checks
+// stay in place.
 func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, canClean func(alert.Finding) bool) []alert.Finding {
 	if cfg == nil || !cfg.AutoResponse.Enabled || !cfg.AutoResponse.CleanHtaccess || cfg.ObserveMode() {
 		return nil
@@ -1398,7 +1411,17 @@ func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, c
 		if f.AutoFileResponseEvaluated || (!isHtaccessHardenedFinding(f.Check) && !restored) {
 			continue
 		}
-		if canClean != nil && !canClean(f) {
+		if canClean == nil {
+			rules := readResponseRules(suppressionDir(cfg))
+			if rules.err != nil {
+				if paused := suppressionsPause(rules.dir, rules.err); paused != nil {
+					return []alert.Finding{*paused}
+				}
+				return nil
+			}
+			canClean = func(f alert.Finding) bool { return !rules.matches(f) }
+		}
+		if !canClean(f) {
 			continue
 		}
 		// Quarantine also answers restores, so keep this decision for delivery.
@@ -1447,13 +1470,10 @@ func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, c
 		if err != nil || !ok {
 			continue
 		}
-		var allow func(check string) bool
 		var newSuppression func(alert.Finding) bool
-		if canClean != nil {
-			allow = func(check string) bool {
-				directive := alert.Finding{Check: check, FilePath: path}
-				return canClean(directive) && (newSuppression == nil || !newSuppression(directive))
-			}
+		allow := func(check string) bool {
+			directive := alert.Finding{Check: check, FilePath: path}
+			return canClean(directive) && (newSuppression == nil || !newSuppression(directive))
 		}
 		directives, ranges := auditHtaccessPatternsContext(context.Background(), path, content, allow)
 		if len(ranges) == 0 {
@@ -1468,24 +1488,22 @@ func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, c
 			}
 			// Admission can wait on disk. A restore rule cancels the entire
 			// response, while a directive rule protects only its own ranges.
-			if canClean != nil {
-				rules := readResponseRules(suppressionDir(cfg))
-				if suppressed, notice := rules.suppressed(&findings[i], path); suppressed {
-					findings[i].AutoFileResponseEvaluated = false
-					if notice != nil {
-						actions = append(actions, *notice)
-					}
-					if restored || rules.err != nil {
-						delete(seen, path)
-						return errFileResponseSuppressed
-					}
+			rules := readResponseRules(suppressionDir(cfg))
+			if suppressed, notice := rules.suppressed(&findings[i], path); suppressed {
+				findings[i].AutoFileResponseEvaluated = false
+				if notice != nil {
+					actions = append(actions, *notice)
 				}
-				newSuppression = rules.matches
-				if slices.ContainsFunc(directives, newSuppression) {
-					if _, remaining := auditHtaccessPatternsContext(context.Background(), path, content, allow); len(remaining) == 0 {
-						seen[path] = false
-						return errFileResponseSuppressed
-					}
+				if restored || rules.err != nil {
+					delete(seen, path)
+					return errFileResponseSuppressed
+				}
+			}
+			newSuppression = rules.matches
+			if slices.ContainsFunc(directives, newSuppression) {
+				if _, remaining := auditHtaccessPatternsContext(context.Background(), path, content, allow); len(remaining) == 0 {
+					seen[path] = false
+					return errFileResponseSuppressed
 				}
 			}
 			result := SiteTarget{}.cleanHtaccessFile(path, info, allow)

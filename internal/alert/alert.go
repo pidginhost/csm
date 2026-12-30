@@ -324,6 +324,11 @@ func (f Finding) String() string {
 // Key returns a unique key for deduplication.
 func (f Finding) Key() string {
 	if f.DedupKey != "" {
+		// The producer limits these reminders to one per rolling hour.
+		// Keep a receipt for replays without silencing the next reminder.
+		if f.Check == "auto_response_paused" && f.DedupKey == "suppressions" {
+			return fmt.Sprintf("dedup:%s:%s:%d", f.Check, f.DedupKey, f.Timestamp.Truncate(time.Hour).Unix())
+		}
 		// Keep explicit identities in a leading namespace. Putting the marker
 		// after Check would still collide with an ordinary finding from that
 		// check whose Message happens to start with "dedup:".
