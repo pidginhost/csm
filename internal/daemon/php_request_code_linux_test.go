@@ -33,6 +33,21 @@ func TestRealtimeRequestCodeIsConfirmed(t *testing.T) {
 	}
 }
 
+func TestRealtimeRequestCodeNeedsReview(t *testing.T) {
+	_, confirmed := countResponses(t)
+	for _, body := range []string{
+		"$_GET[$key] = 'trim'; $_GET['filter']($_POST['text']);",
+		"$_GET['text'] = 'label'; $_GET['filter']($_GET['text']);",
+		"check($_GET); foreach ($_GET as $f => $v) $f($v);",
+	} {
+		*confirmed = 0
+		got := realtimePHPChecks(t, "<?php\n"+body)
+		if got["webshell_content_realtime"] != alert.Critical || *confirmed != 0 {
+			t.Errorf("%q: findings %v, quarantine asked %d times", body, got, *confirmed)
+		}
+	}
+}
+
 func TestRealtimeRequestDispatchStaysQuiet(t *testing.T) {
 	filler := strings.Repeat("$a[] = 'some filler text';\n", 4500)
 	for _, body := range []string{

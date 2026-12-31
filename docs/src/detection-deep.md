@@ -178,7 +178,9 @@ The realtime monitor and the PHP content analysis follow request input through t
 
 Quarantine needs `auto_response.enabled` and `auto_response.quarantine_files`. In the end part of a large file these flows are reported but not proven.
 
-Input that the script checks before use is not reported: a comparison with a fixed value, a lookup in a list, or a call to a function that may validate it. Method names from the request and backticks with a fixed command are not reported either. CSM does not follow input through properties, function parameters, `list()` or `extract()`.
+If the script writes to a request array or passes the whole array to another function, CSM still reports the call. The call alone cannot trigger quarantine. A callback handler that passes the array entries as arguments still counts as a call with request input.
+
+CSM leaves a checked callback alone. The script can compare the name with a fixed value, look it up in a list or pass it to a validator. A check on a copy of the field counts too. A check on the old value need not cover a replacement. CSM does not report method names from the request or backticks with a fixed command. It does not follow input through properties, function parameters, `list()` or `extract()`.
 
 CSM follows captured variables and their array entries into closures and arrow functions. A check through `$_REQUEST` can cover the same field in `$_GET`, `$_POST` or `$_COOKIE`. Checking a GET field alone does not validate a POST field with the same name.
 

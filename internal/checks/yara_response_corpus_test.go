@@ -162,6 +162,9 @@ class Example_Scanner {
 		"plugin-callback.php":   scannerPlugin("$callback = $options['filter'];\n$text = $callback($text);"),
 		"plugin-dispatch.php":   scannerPlugin("$handler = $handlers[$_GET['tab']];\n$handler();"),
 		"plugin-allowed.php":    scannerPlugin("$action = $_GET['action'];\nif (in_array($action, array('list', 'edit'), true)) { $action(); }"),
+		"plugin-request.php":    scannerPlugin("if (valid_options($_GET)) $_GET['filter']($_POST['text']);"),
+		"plugin-default.php":    scannerPlugin("$_GET[$key] = 'trim';\n$_GET['filter']($_POST['text']);"),
+		"plugin-copy.php":       scannerPlugin("$r = $_GET;\nif (in_array($r['filter'], $allowed)) $_GET['filter']($text);"),
 		"plugin-include.php":    scannerPlugin("include $directory . '/view.php';"),
 		"plugin-command.php":    scannerPlugin("exec('convert ' . escapeshellarg($file));"),
 		"plugin-runner.php":     scannerPlugin("$run = 'exec';\n$run('convert ' . escapeshellarg($_POST['file']));"),
@@ -244,6 +247,64 @@ func TestYARAResponseConfirmsRuleOnCode(t *testing.T) {
 	}
 }
 
+// One half of a joined sample can stop inside a PHP string. Either read the
+// entire literal expression or leave it out, including parenthesized parts.
+func appendYARASample(b *strings.Builder, expr ast.Expr) bool {
+	switch x := ast.Unparen(expr).(type) {
+	case *ast.BasicLit:
+		if x.Kind == token.STRING {
+			text, err := strconv.Unquote(x.Value)
+			b.WriteString(text)
+			return err == nil
+		}
+	case *ast.BinaryExpr:
+		return x.Op == token.ADD && appendYARASample(b, x.X) && appendYARASample(b, x.Y)
+	}
+	return false
+}
+
+func collectYARARuleSamples(tree ast.Node, samples map[string]bool) {
+	ast.Inspect(tree, func(n ast.Node) bool {
+		var b strings.Builder
+		switch x := n.(type) {
+		case *ast.BinaryExpr:
+			if x.Op != token.ADD {
+				return true
+			}
+			if !appendYARASample(&b, x) {
+				return false
+			}
+		case *ast.BasicLit:
+			if !appendYARASample(&b, x) {
+				return false
+			}
+		default:
+			return true
+		}
+		if text := b.String(); strings.Contains(text, "<?") {
+			samples[text] = true
+		}
+		return false
+	})
+}
+
+func TestYARARuleSamplesKeepCompleteExpressions(t *testing.T) {
+	tree, err := parser.ParseFile(token.NewFileSet(), "samples.go", `package examples
+var a = []byte("<?php " + ("echo " + "1;"))
+var b = ("<?php echo '") + dynamic + "';"
+var c = []byte("<?php echo 2;")
+var d = text == "<?php echo 3;"
+`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples := map[string]bool{}
+	collectYARARuleSamples(tree, samples)
+	if len(samples) != 3 || !samples["<?php echo 1;"] || !samples["<?php echo 2;"] || !samples["<?php echo 3;"] {
+		t.Fatalf("want just the three complete samples, got %v", samples)
+	}
+}
+
 // TestYARAEvidenceOnRuleSamples states how many of the PHP samples in the rule
 // tests carry evidence. Samples are short, so varied text in a comment takes
 // them over the content check, which is not what this measures.
@@ -259,19 +320,7 @@ func TestYARAEvidenceOnRuleSamples(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fragments := map[ast.Node]bool{}
-		ast.Inspect(tree, func(n ast.Node) bool {
-			// One half of a joined sample can stop inside a PHP string.
-			if joined, ok := n.(*ast.BinaryExpr); ok {
-				fragments[joined.X], fragments[joined.Y] = true, true
-			}
-			if lit, ok := n.(*ast.BasicLit); ok && !fragments[lit] && lit.Kind == token.STRING {
-				if text, err := strconv.Unquote(lit.Value); err == nil && strings.Contains(text, "<?") {
-					samples[text] = true
-				}
-			}
-			return true
-		})
+		collectYARARuleSamples(tree, samples)
 	}
 	for _, payload := range []string{"eval(base64_decode('%s'));", "eval(gzinflate(base64_decode('%s')));", "EVAL(BASE64_DECODE(\"%s\"));"} {
 		samples["<?php /* Plugin Name: Cache Helper */ "+strings.Replace(payload, "%s", strings.Repeat("QUJD", 80), 1)] = true

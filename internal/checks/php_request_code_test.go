@@ -2,6 +2,7 @@ package checks
 
 import (
 	"math/rand/v2"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -28,6 +29,7 @@ func TestPHPRequestCodeProven(t *testing.T) {
 		`<?php $row['filter'] = $_GET['filter']; $render = function () use ($row) { $row['filter'] = 'trim'; }; $row['filter']($_POST['text']);`,
 		"<?php $task = $_GET['task']; $cmd = \"{$task} {$args}\"; echo `$cmd`;",
 		`<?php $_GET['a']($_GET['b']);`,
+		`<?php $_GET['a'](($_POST['text'] ?? $_POST));`,
 		`<?php @$_GET["a"]/* x */ (/* y */ $_GET["b"]);`,
 		`<?php $_POST[0]($_POST[1]);`,
 		`<?php echo foo($_GET['a']($_GET['b']));`,
@@ -40,6 +42,8 @@ func TestPHPRequestCodeProven(t *testing.T) {
 		`<?php echo "{$_GET['a']($_GET['b'])}";`,
 		`<?php $_GET[` + strings.Repeat(" ", 1000) + `'a']($_GET['b']);`,
 		`<?php $f=$_GET['a'];$f($_GET['b']);`,
+		`<?php $f =& $_GET['a']; $f($_POST['text']);`,
+		`<?php $r =& $_GET; $r['a']($r['b']);`,
 		`<?php $f = $_GET['filter']; $cb = $f(...); $cb($_POST['text']);`,
 		`<?php $cb = $_GET['filter'](...); $cb($_POST['text']);`,
 		`<?php $f = $_GET['filter']; call_user_func($f(...), $_POST['text']);`,
@@ -54,6 +58,7 @@ func TestPHPRequestCodeProven(t *testing.T) {
 		`<?php $p = $_POST; $p['a']($p['b']);`,
 		`<?php $f['x'] = $_GET['a']; $f['x']($_GET['b']);`,
 		`<?php foreach ($_GET as $f => $v) $f($v);`,
+		`<?php if (isset($_GET['filter'])) $_GET['filter']($_POST['text']);`,
 		`<?php foreach ($_POST['f'] as $f) { $f($_POST['v']); }`,
 		// An assignment that may not run hides nothing.
 		`<?php $f = $_GET['a']; if (0) $f = 'trim'; $f($_GET['b']);`,
@@ -68,6 +73,7 @@ func TestPHPRequestCodeProven(t *testing.T) {
 		`<?php $f = $_GET['a']; \call_user_func($f, $_GET['b']);`,
 		`<?php call_user_func_array($_GET['a'], array($_GET['b']));`,
 		`<?php call_user_func_array($_GET['a'], $_POST);`,
+		`<?php array_filter($_POST, $_GET['a']);`,
 		`<?php array_map($_GET['a'], array($_GET['b']));`,
 		`<?php array_filter(array($_GET['b']), $_GET['a']);`,
 		"<?php $c = $_GET['c']; echo `$c`;",
@@ -84,6 +90,34 @@ func TestPHPRequestCodeProven(t *testing.T) {
 	} {
 		if got := judgePHPRequest(src); !got.Proven || !got.Found() {
 			t.Errorf("%.200q: %+v, want proof", src, got)
+		}
+	}
+}
+
+// Plain nesting must not reserve a full call, assignment and scope for
+// each byte of a scan window, or hide a call on either side of the brackets.
+func TestPHPRequestCodeDeepGroups(t *testing.T) {
+	const n = 1 << 14
+	for open, close := range map[string]string{"(": ")", "[": "]", "{": "}", "([": "])", "$x[": "]"} {
+		value := "0"
+		if open == "{" {
+			value = "0;"
+		}
+		group := strings.Repeat(open, n) + value + strings.Repeat(close, n) + ";"
+		const call = "$_GET['filter']($_POST['text']);"
+		for _, src := range []string{call + strings.Repeat(open, n), group + call} {
+			code := PHPExecutableCode("<?php " + src)
+			structure := PHPRequestFlowStructure("<?php " + src)
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			got := JudgePHPRequestCode(code, structure)
+			runtime.ReadMemStats(&after)
+			if got != (PHPRequestCode{Call: true, Proven: true}) {
+				t.Errorf("nesting %q changed the call: %+v", open, got)
+			}
+			if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 256*uint64(len(src)) {
+				t.Errorf("nesting %q allocated %d bytes for %d bytes of input", open, allocated, len(src))
+			}
 		}
 	}
 }
@@ -134,6 +168,7 @@ func TestPHPRequestCodeQuiet(t *testing.T) {
 		`<?php $row['filter'] = $_GET['filter']; if ($default) { $row['filter'] = 'trim'; $row['filter']($_POST['text']); }`,
 		`<?php $row = $_GET; if ($default) { $row['filter'] = 'trim'; $row['filter']($_POST['text']); }`,
 		`<?php $row = $_GET; $row['filter'] = 'trim'; $render = function () use ($row) { $row['filter']($_POST['text']); };`,
+		`<?php $row = $_GET; $copy =& $row; $copy['filter'] = 'trim'; $copy['filter']($_POST['text']);`,
 		`<?php $row = $_GET; $render = function () use ($other) { $row['filter']($_POST['text']); };`,
 		`<?php $row['filter'] = $_GET['filter']; if ($debug) { $row = []; $x = fn($arg }`,
 		`<?php $filter = $_GET['filter']; $params = $_REQUEST; if (isset($allowed[$params['filter']])) $filter($_POST['text']);`,
@@ -158,6 +193,7 @@ func TestPHPRequestCodeQuiet(t *testing.T) {
 		// A fixed list of callbacks.
 		`<?php $f = $_GET['a']; if (in_array($f, ['x', 'y'], true)) $f($_GET['b']);`,
 		`<?php if (!in_array($_GET['a'], $list)) exit; $f = $_GET['a']; $f($_GET['b']);`,
+		`<?php foreach ($_GET as $f => $v) if (in_array($f, $allowed)) $f($v);`,
 		`<?php $f = $_GET['a']; if (isset($map[$f])) $f($_GET['b']);`,
 		`<?php $map = ['a' => 'show']; $map[$_GET['a']]($_GET['b']);`,
 		`<?php $f = $map[$_GET['a']]; $f($_GET['b']);`,
@@ -181,6 +217,7 @@ func TestPHPRequestCodeQuiet(t *testing.T) {
 		`<?php $_GET['a']();`,
 		`<?php $f = $_GET['a']; $f($data);`,
 		`<?php $f = $_GET['a']; $f($_POST);`,
+		`<?php $f = $_GET['a']; $f(($_POST));`,
 		`<?php $f = $_GET['a']; $f((int) $_GET['b'], isset($_GET['c']));`,
 		`<?php function a() { $f = $_GET['a']; } function b($f) { $f($_GET['b']); }`,
 		`<?php echo $_GET['callback'] . '(' . json_encode($_GET['x']) . ')';`,
@@ -214,6 +251,8 @@ func TestPHPContentReportsRequestCode(t *testing.T) {
 		{"call", "<?php $_GET['a']($_GET['b']);", "obfuscated_php", alert.Critical},
 		{"variable", "<?php $f=$_GET['a'];$f($_GET['b']);", "obfuscated_php", alert.Critical},
 		{"callback", "<?php call_user_func($_GET['a'],$_GET['b']);", "obfuscated_php", alert.Critical},
+		{"written argument", "<?php $_GET['b'] = 'text'; $_GET['a']($_GET['b']);", "suspicious_php_content", alert.High},
+		{"request passed on", "<?php check($_GET); foreach ($_GET as $f => $v) $f($v);", "suspicious_php_content", alert.High},
 		{"backticks", "<?php $c=$_GET['c'];echo `$c`;", "obfuscated_php", alert.Critical},
 		{"argument", "<?php $h=$_GET['h'];echo `ping $h`;", "suspicious_php_content", alert.High},
 		// The skipped middle can hold a check or open a string.
@@ -264,6 +303,17 @@ func TestPHPRequestCodeRequestPassedOnOrWritten(t *testing.T) {
 	}{
 		{`if (array_key_exists('a', $_GET)) ` + call, PHPRequestCode{Call: true}},
 		{`extract($_GET); ` + call, PHPRequestCode{Call: true}},
+		{`check($_GET); foreach ($_GET as $f => $v) $f($v);`, PHPRequestCode{Call: true}},
+		{`$r = $_GET; check($r); foreach ($r as $f) $f($_POST['text']);`, PHPRequestCode{Call: true}},
+		{`check($_SERVER); $_SERVER['HTTP_FILTER']($_POST['text']);`, PHPRequestCode{Call: true}},
+		{`array_map('trim', $_GET); ` + call, PHPRequestCode{Call: true}},
+		{`call_user_func('check', $_GET); ` + call, PHPRequestCode{Call: true}},
+		{`count($_GET); ` + call, PHPRequestCode{Call: true}},
+		{`count(($_GET)); ` + call, PHPRequestCode{Call: true}},
+		{`$_GET['a']($_POST, $_GET['b']);`, PHPRequestCode{Call: true}},
+		{`call_user_func($_GET['a'], $_POST, $_GET['b']);`, PHPRequestCode{Call: true}},
+		{`register_shutdown_function($_GET['a'], $_POST, $_GET['b']);`, PHPRequestCode{Call: true}},
+		{`foreach ($_GET as $value) check($value); ` + call, PHPRequestCode{Call: true}},
 		{call + ` extract($_GET);`, PHPRequestCode{Call: true}},
 		{`$_GET = array_map('stripslashes', $_GET); ` + call, PHPRequestCode{Call: true}},
 		{`$_GET = $_GET; ` + call, PHPRequestCode{Call: true}},
@@ -271,6 +321,27 @@ func TestPHPRequestCodeRequestPassedOnOrWritten(t *testing.T) {
 		// Nothing proves that a write runs, comes first or stays in place.
 		{`$_GET = ['a' => 'show']; ` + call, PHPRequestCode{Call: true}},
 		{`$_GET['a'] = 'show'; ` + call, PHPRequestCode{Call: true}},
+		{`$_GET[$key] = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`$_GET['b'] = 'text'; ` + call, PHPRequestCode{Call: true}},
+		{`$_GET['a'] = sanitize_key($_GET['a']); ` + call, PHPRequestCode{Call: true}},
+		{`$_GET['options'] = ['filter' => 'trim']; $_GET['options']['filter']($_POST['text']);`, PHPRequestCode{Call: true}},
+		{`$_GET['a'] = 'trim'; foreach ($_GET as $f) $f($_POST['text']);`, PHPRequestCode{Call: true}},
+		{`foreach ($filters as $_GET['a']) { ` + call + ` }`, PHPRequestCode{Call: true}},
+		{`foreach ($_GET as &$v) $v = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`unset($_GET['a']); ` + call, PHPRequestCode{Call: true}},
+		{`$_GET['b']++; ` + call, PHPRequestCode{Call: true}},
+		{`$_GET['b'] **= 2; ` + call, PHPRequestCode{Call: true}},
+		{`--$_GET['b']; ` + call, PHPRequestCode{Call: true}},
+		{`list($_GET['a']) = $defaults; ` + call, PHPRequestCode{Call: true}},
+		{`[$_GET['a']] = $defaults; ` + call, PHPRequestCode{Call: true}},
+		{`$r =& $_GET; $r['a'] = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`$r =& $_GET; $r['a'] = 'trim'; $r['a']($r['b']);`, PHPRequestCode{Call: true}},
+		{`$r =& $_GET; unset($r['a']); ` + call, PHPRequestCode{Call: true}},
+		{`$r =& $_GET; $r['b']++; ` + call, PHPRequestCode{Call: true}},
+		{`$f =& $_GET['a']; $f = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`$f =& $_GET['a']; $f = 'trim'; $f($_GET['b']);`, PHPRequestCode{Call: true}},
+		{`$x ? $f =& $_GET['a'] : $f .= 'text'; $f = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`$_GET['a'] = sanitize_key($_GET['a']); $_REQUEST['a']($_POST['text']);`, PHPRequestCode{Call: true}},
 		{`$_GET = []; parse_str($_SERVER['QUERY_STRING'], $_GET); ` + call, PHPRequestCode{Call: true}},
 		{call + ` $_GET['a'] = 'show';`, PHPRequestCode{Call: true}},
 		{call + ` $_GET = [];`, PHPRequestCode{Call: true}},
@@ -288,6 +359,8 @@ func TestPHPRequestCodeRequestPassedOnOrWritten(t *testing.T) {
 
 // The scan reads files that any account can write, so no text may break it.
 func TestPHPRequestScansSurviveBrokenCode(t *testing.T) {
+	// Short snippets rarely reach YARA's PHP checks on their own.
+	prefix := strings.Repeat("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-", 8)
 	tokens := []string{
 		"function", " use ", "(", ")", "{", "}", "[", "]", "$a", "$_GET['a']", "$_POST[b]", ",", ";", "fn", "=>", "=", "&",
 		"\xff\xff\xff", "\u212a", "::", "->", "?", ":", "'x'", `"$_GET[a]"`, "`$a`", "call_user_func", `"{$a}"`, "if", "foreach",
@@ -308,8 +381,16 @@ func TestPHPRequestScansSurviveBrokenCode(t *testing.T) {
 					t.Fatalf("%q: %v", source, err)
 				}
 			}()
-			judgePHPRequest(source)
-			yaraExecutableEvidence("a.php", []byte(source), int64(len(source)))
+			if got := judgePHPRequest(source); got.Proven && !got.Found() {
+				t.Fatalf("proof without a finding for %q", source)
+			}
+			data := []byte(prefix + source)
+			if !packedRealtimeContent(string(data)) {
+				t.Fatalf("sample did not reach the evidence check: %q", source)
+			}
+			if _, code := yaraExecutableEvidence("a.php", data, int64(len(data))); code != nil && len(code) != len(data) {
+				t.Fatalf("YARA offsets changed for %q", source)
+			}
 		}()
 	}
 }

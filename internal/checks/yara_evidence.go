@@ -431,7 +431,6 @@ type yaraRequestBindings struct {
 	scopes          []yaraRequestScope
 	fields          map[string]*yaraRequestField
 	values          []*yaraRequestValue
-	replaced        map[string]bool
 	boundaries      []phpScopeEvent
 }
 
@@ -505,9 +504,6 @@ func (b *yaraRequestBindings) value(key string, at int, bind byte) *yaraRequestV
 func (b *yaraRequestBindings) assign(v *yaraRequestValue, key string, end int) int {
 	code, structure := b.code, b.structure
 	if isPHPRequestArray(key) {
-		if _, direct, _, _ := phpAssignmentOperator(code, skipPHPWhitespace(code, end)); direct {
-			b.replaced[key] = true
-		}
 		return -1
 	}
 	m := yaraAssigned.FindStringSubmatchIndex(code[end:])
@@ -550,29 +546,43 @@ func (b *yaraRequestBindings) assign(v *yaraRequestValue, key string, end int) i
 	return assigned
 }
 
-func (b *yaraRequestBindings) proven() bool {
+func (b *yaraRequestBindings) proven(calls *phpIndirectScan) bool {
 	// A check on one copy limits the same key read again or through
 	// $_REQUEST. Propagate it before judging any call, in either order.
+	request := false
 	for _, v := range b.values {
 		if v.other && v.source != nil {
 			v.source.other = true
 		}
+		if v.run && !v.other {
+			if v.decoded && v.eval {
+				return true
+			}
+			request = true
+		}
 	}
-	for _, field := range b.fields {
+	if !request {
+		return false
+	}
+	// Consult the request scan once, only for request-based evidence.
+	// It also follows copies of the whole array and computed writes.
+	scan := scanPHPRequest(b.code, b.structure, calls)
+	if scan.uncertainRequest() {
+		return false
+	}
+	for index, field := range b.fields {
+		// Share each scan's checks only once. Going through REQUEST
+		// twice would let a check on POST cover GET.
 		field.shareChecks()
-	}
-	for _, v := range b.values {
-		if !v.run || v.other {
-			continue
-		}
-		if v.array != "" && !b.replaced[v.array] || v.decoded && v.eval {
-			return true
-		}
-		if source := v.source; source != nil && !source.other && !b.replaced[source.array] {
-			return true
+		for _, v := range field.sources {
+			if in := scan.inputs[v.array+index]; in != nil && (in.checked || in.uncertain) {
+				v.other = true
+			}
 		}
 	}
-	return false
+	return slices.ContainsFunc(b.values, func(v *yaraRequestValue) bool {
+		return v.run && !v.other && (v.array != "" || v.source != nil && !v.source.other)
+	})
 }
 
 // yaraRequestRuns reports whether a request names the function PHP calls, or
@@ -594,7 +604,6 @@ func yaraRequestRuns(code, structure string, calls *phpIndirectScan) bool {
 		code: code, structure: structure, redirects: redirects, decoders: calls.decoders,
 		scopes:     []yaraRequestScope{{values: make(map[string]*yaraRequestValue)}},
 		fields:     make(map[string]*yaraRequestField),
-		replaced:   make(map[string]bool),
 		boundaries: calls.boundaries,
 	}
 	assigned, runsDecoder := -1, false
@@ -651,7 +660,7 @@ func yaraRequestRuns(code, structure string, calls *phpIndirectScan) bool {
 			v.other = true
 		}
 	})
-	return runsDecoder || b.proven()
+	return runsDecoder || b.proven(calls)
 }
 
 // yaraValueAt returns a name for the variable at dollar and the offset behind

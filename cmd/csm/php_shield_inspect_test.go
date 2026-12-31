@@ -106,9 +106,14 @@ echo (int) ($o->$name[0] === 'x'), " ", (int) is_string("2" . 3 - 1), " ",
 	// Unwritten sources can be dropped. Reads of a written variable
 	// exercise the large graph search even with that optimization.
 	var copies, reads strings.Builder
+	var deepReads string
 	for i := 0; i < 21000; i++ {
 		fmt.Fprintf(&copies, "$f = $v%d;", i)
 		fmt.Fprintf(&reads, "$x[%d]();", i)
+		if i == 10999 {
+			// Fewer starts than the budget, but each visits both the root and $x.
+			deepReads = "$x = $other;" + reads.String()
+		}
 	}
 	manyReads := "$x = $other;" + reads.String()
 	const own = `class P { static function t($v) { return $v; } public function m($v) { return trim($v); } } function same($v) { return $v; } `
@@ -142,15 +147,18 @@ echo (int) ($o->$name[0] === 'x'), " ", (int) is_string("2" . 3 - 1), " ",
 		{"copy before a stored suffix", `$a = $_GET['page']; $f = $a . $x . $suffix; $f();`, false},
 		{"many copies", `$a = $_GET['q']; $f = $a;` + copies.String() + `$f('x');`, true},
 		{"many unrelated copies", `$a = $_GET['q'];` + copies.String() + `$f('x');`, false},
-		// Past the budget of the exact search a variable counts as a whole, so
-		// padding a script cannot hide which of its fields is called.
 		{"many copies and a computed key", `$a[$i] = $_GET['q']; $b = $a;` + copies.String() + `$b[$j]('x');`, true},
 		{"many copies and a computed read", `$a['filter'] = $_GET['q']; $f = $a[$j];` + copies.String() + `$f('x');`, true},
 		{"many copies keep fields apart", `$a = array('title' => $_GET['q'], 'filter' => 'trim'); $f = $a;` + copies.String() + `$f['filter']('x');`, false},
 		{"many copies of one field", `$a = array('filter' => $_GET['q']); $f = $a['filter'];` + copies.String() + `$f('x');`, true},
 		{"many copies of a record", `$a = array('filter' => $_GET['q']); $f = $a;` + copies.String() + `$f['filter']('x');`, true},
+		// Unlike unwritten copies, these reads exhaust the exact search. A
+		// variable then counts as a whole, even across a computed key or a cycle.
+		{"many starts and a computed write", manyReads + `$a[$i] = $_GET['q']; $b = $a; $b[$j]('x');`, true},
+		{"many steps and a computed read", deepReads + `$a['filter'] = $_GET['q']; $f = $a[$j]; $f('x');`, true},
+		{"many steps and a cycle with input", deepReads + `$a = $b; $b = $a; $a[$i] = $_GET['q']; $b['filter']('x');`, true},
 		{"many reads of copied records", manyReads + `$a = array('filter' => $_GET['q']); $b = $a; $f = $b; $f['filter']('x');`, true},
-		{"many reads keep copied fields apart", manyReads + `$a = array('title' => $_GET['q']); $b = $a; $f = $b; $f['filter']('x');`, true},
+		{"many reads combine copied fields", manyReads + `$a = array('title' => $_GET['q']); $b = $a; $f = $b; $f['filter']('x');`, true},
 		{"many reads with a cycle", manyReads + `$a = $b; $b = $a; $title = $_GET['q']; $a['filter']('x');`, false},
 		{"copied command function", `$a = 'exec'; $f = $a; $f($_GET['q']);`, true},
 		{"reference to copied command", `$a = 'exec'; $f = $a; $page = $_GET['page'];` + unpack(`$ref = $f(...);`, `$ref = $f;`), false},
