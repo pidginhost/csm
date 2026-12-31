@@ -39,6 +39,8 @@ func TestSavedRowsWithTheFirewallOff(t *testing.T) {
 	unproven := false
 	d, _, _ := gatedFirewall(t, &unproven)
 	d.cfg.Firewall.Enabled = false
+	firewall.SetStateSource(d.fwJournal.readRows)
+	t.Cleanup(func() { firewall.SetStateSource(store.ReadFirewallRows) })
 	applied := false
 	d.startFirewallUsing(firewallStartupOps{newEngine: firewall.NewEngine, open: openedAtLast(1), apply: func(*firewall.Engine) error { applied = true; return nil }})
 	if applied || d.fwEngine != nil || d.fwJournal.isOpen() {
@@ -46,6 +48,22 @@ func TestSavedRowsWithTheFirewallOff(t *testing.T) {
 	}
 	if _, err := d.fwJournal.status(); !errors.Is(err, errRowsFault) {
 		t.Fatalf("the fault is not reported: %v", err)
+	}
+	if got, err := askForRows(t, d); !errors.Is(err, errRowsFault) {
+		t.Errorf("the failed open answered with rows %+v, %v", got, err)
+	}
+	if _, err := firewall.LoadRows(d.cfg.StatePath); !errors.Is(err, errRowsFault) {
+		t.Errorf("in-process read lost the fault: %v", err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(d.cfg.StatePath, alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := firewall.LoadRows(alias); !errors.Is(err, errRowsFault) {
+		t.Errorf("an alias for the failed database lost the fault: %v", err)
+	}
+	if _, err := firewall.LoadRows(t.TempDir()); !errors.Is(err, firewall.ErrStateUninitialized) {
+		t.Errorf("an unrelated directory inherited the fault: %v", err)
 	}
 	for range 2 {
 		d.maintainFirewallJournal()
@@ -56,6 +74,12 @@ func TestSavedRowsWithTheFirewallOff(t *testing.T) {
 	got, err := askForRows(t, d)
 	if err != nil || got.Fresh || got.StatePath != d.cfg.StatePath || len(got.State.Blocked) != 3 {
 		t.Fatalf("answer = %+v, %v", got, err)
+	}
+	if rows, err := firewall.LoadRows(d.cfg.StatePath); err != nil || len(rows.Blocked) != 3 {
+		t.Errorf("in-process read after retry: %+v, %v", rows, err)
+	}
+	if rows, err := firewall.LoadRows(alias); err != nil || len(rows.Blocked) != 3 {
+		t.Errorf("read through alias after retry: %+v, %v", rows, err)
 	}
 	d.fwJournal.close()
 	d.maintainFirewallJournal()
@@ -124,5 +148,26 @@ func TestStartupWithANewerDatabase(t *testing.T) {
 	}
 	if string(mustRead(t, path)) != string(before) {
 		t.Fatal("the newer database was changed")
+	}
+}
+
+func TestDaemonReadsItsOpenDatabaseAfterStateLinkChanges(t *testing.T) {
+	unproven := false
+	d, _, start := gatedFirewall(t, &unproven)
+	link := filepath.Join(t.TempDir(), "state")
+	if err := os.Symlink(d.cfg.StatePath, link); err != nil {
+		t.Fatal(err)
+	}
+	d.cfg.StatePath = link
+	start()
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatal(err)
+	}
+	got, err := askForRows(t, d)
+	if err != nil || got.Fresh || len(got.State.Blocked) != 3 {
+		t.Fatalf("read a different directory: %+v, %v", got, err)
 	}
 }

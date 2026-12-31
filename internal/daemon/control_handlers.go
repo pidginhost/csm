@@ -464,7 +464,7 @@ func (d *Daemon) exportStore(cfg *config.Config, dstPath string, include func(st
 		RulesPath:    cfg.Signatures.RulesDir,
 		DstPath:      dstPath,
 		IncludeFile:  include,
-		CopyFirewall: func(dir string) error { return d.fwJournal.copyTo(cfg.StatePath, dir) },
+		CopyFirewall: func(dir string, pin func() error) error { return d.fwJournal.copyTo(cfg.StatePath, dir, pin) },
 		Manifest: store.Manifest{
 			CSMVersion:     d.version,
 			SourceHostname: hostname,

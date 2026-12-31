@@ -77,6 +77,18 @@ func (h settleHost) olderMarker(t *testing.T) {
 func (h settleHost) olderFinish(t *testing.T) {
 	t.Helper()
 	before := filesOf(t, h.dir)
+	// The released finisher ignores fields added with the database.
+	if data, ok := before["clock_reset.json"]; ok {
+		var marker map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(data), &marker); err != nil {
+			t.Fatal(err)
+		}
+		for _, field := range []string{"revision", "saved_lease", "moved"} {
+			delete(marker, field)
+		}
+		legacy, err := json.Marshal(marker)
+		h.write(t, "clock_reset.json", legacy, err)
+	}
 	if err := firewall.FinishClockReset(h.path, nil, resetMark.Add(-resetBack)); err != nil {
 		t.Fatal(err)
 	}
@@ -154,9 +166,18 @@ func (c *crashingStore) SaveLeaseCheckpoint(ck firewall.LeaseCheckpoint) error {
 	return c.save(func() error { return c.FirewallDB.SaveLeaseCheckpoint(ck) })
 }
 
-func (c *crashingStore) ReplaceFirewallState(revision uint64, s firewall.FirewallState) (next uint64, err error) {
-	err = c.save(func() error { next, err = c.FirewallDB.ReplaceFirewallState(revision, s); return err })
-	return next, err
+// Simulate a reset interrupted when the clock and rows were still saved
+// separately. Both versions must also be able to resume that partial step.
+func (c *crashingStore) ResetFirewallClock(revision uint64, s firewall.FirewallState, ck *firewall.LeaseCheckpoint) error {
+	if ck != nil {
+		if err := c.SaveLeaseCheckpoint(*ck); err != nil {
+			return err
+		}
+	}
+	return c.save(func() error {
+		_, err := c.ReplaceFirewallState(revision, s)
+		return err
+	})
 }
 
 // Whichever version starts a reset, and wherever it is interrupted, the next

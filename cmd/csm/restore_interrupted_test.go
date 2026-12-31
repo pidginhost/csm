@@ -241,8 +241,8 @@ func TestInterruptedRestoreKeepsTheOldLearningDirectory(t *testing.T) {
 	}
 }
 
-// A failed restore must not leave the list that would finish it: the next
-// start would delete old files that were just put back.
+// Undo must cancel the forward list. If the old tree is gone, only the
+// forward list can still install a complete set of files.
 func TestFailedRestoreLeavesNoList(t *testing.T) {
 	for _, tc := range []string{"a pipe among the old files", "an old file is lost"} {
 		t.Run(tc, func(t *testing.T) {
@@ -282,10 +282,27 @@ func TestFailedRestoreLeavesNoList(t *testing.T) {
 				return os.Rename(from, to)
 			}
 			t.Cleanup(func() { renameRestorePath = os.Rename })
-			if err := RestoreBackupArchive(archive, BackupSources{StateDir: dst}); err == nil || !strings.Contains(err.Error(), "injected install failure") {
+			err := RestoreBackupArchive(archive, BackupSources{StateDir: dst})
+			if err == nil || !strings.Contains(err.Error(), "injected install failure") {
 				t.Fatalf("restore = %v", err)
 			}
+			if tc == "an old file is lost" {
+				if !errors.Is(err, errRestoreNotUndone) {
+					t.Fatalf("claimed to undo without the old files: %v", err)
+				}
+				wantRestoreHost(t, dst, "archive")
+				if _, err := os.Stat(filepath.Join(dst, "zzz")); !os.IsNotExist(err) {
+					t.Fatalf("stale file after recovery: %v", err)
+				}
+				if data, err := os.ReadFile(filepath.Join(dst, "aaa", "new")); err != nil || string(data) != "x" {
+					t.Fatalf("lost both versions of aaa: %q, %v", data, err)
+				}
+				return
+			}
 			wantRestoreHost(t, dst, "target")
+			if data, err := os.ReadFile(filepath.Join(dst, "aaa", "old")); err != nil || string(data) != "x" {
+				t.Fatalf("old tree not restored: %q, %v", data, err)
+			}
 			if _, err := os.Stat(filepath.Join(dst, "zzz")); err != nil {
 				t.Fatalf("the next start removed an old file: %v", err)
 			}

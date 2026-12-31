@@ -35,25 +35,16 @@ type StoreCompactResult struct {
 	Firewall *StoreCompactResult // the firewall database, nil if it was left alone
 }
 
-// runStoreCompact opens the bbolt store at statePath, snapshots it into a
-// temp file next to the live DB, and (when opts.Preview is false) renames
-// the temp file over the live DB. The operation is designed to run with
-// the daemon stopped: bbolt's file-lock will reject the Open call with a
-// timeout if another process already holds it, while the daemon state lock
-// serializes against startup compaction and another daemon start.
-//
-// The function is deliberately single-purpose and does not touch any
-// global state; it can be called from tests without needing to spin up
-// the full CLI.
+// runStoreCompact compacts existing databases under the same lock as
+// startup. Each database is independent, so report any completed work even
+// when the second one fails.
 func runStoreCompact(statePath string, opts StoreCompactOptions) (*StoreCompactResult, error) {
 	if statePath == "" {
 		return nil, errors.New("state path is empty")
 	}
-
-	// Ensure the dir exists. Open would create it, but we want a clean
-	// error before touching bolt if the path is unusable.
-	if err := os.MkdirAll(statePath, 0700); err != nil {
-		return nil, fmt.Errorf("state dir %q: %w", statePath, err)
+	statePath, err := filepath.EvalSymlinks(statePath)
+	if err != nil {
+		return nil, err
 	}
 	stateLock, err := state.AcquireLock(statePath)
 	if err != nil {
@@ -61,151 +52,57 @@ func runStoreCompact(statePath string, opts StoreCompactOptions) (*StoreCompactR
 	}
 	defer stateLock.Release()
 
-	db, err := store.Open(statePath)
+	always := func(int64, int64) bool { return true }
+	result, err := compactDatabase(store.CompactState, statePath, opts.Preview, always)
 	if err != nil {
-		// bbolt uses fcntl file-locks; a daemon already holding the DB
-		// manifests here as a timeout on the lock-wait. Translate it so
-		// operators know what to do.
-		if strings.Contains(err.Error(), "timeout") {
-			return nil, fmt.Errorf("state DB is locked (daemon likely running); stop with `systemctl stop csm` and retry: %w", err)
+		return nil, fmt.Errorf("compacting state DB: %w", err)
+	}
+	fw, err := compactDatabase(store.CompactFirewall, statePath, opts.Preview, always)
+	if result == nil {
+		if fw == nil {
+			if err == nil {
+				err = errors.New("there are no saved databases to compact")
+			}
+			return nil, err
 		}
-		return nil, fmt.Errorf("opening state DB: %w", err)
+		result = &StoreCompactResult{Preview: opts.Preview}
 	}
-
-	result, err := compactOpenStore(db, opts)
-	if err != nil {
-		return nil, err
-	}
-	result.Firewall, err = compactFirewall(statePath, opts, func(int64, int64) bool { return true })
+	result.Firewall = fw
 	return result, err
 }
 
-func compactFirewall(statePath string, opts StoreCompactOptions, due func(size, free int64) bool) (*StoreCompactResult, error) {
-	src, dst, path, err := store.CompactFirewall(statePath, opts.Preview, due)
+type compactFunc func(string, bool, func(int64, int64) bool) (int64, int64, string, error)
+
+func compactDatabase(compact compactFunc, statePath string, preview bool, due func(size, free int64) bool) (*StoreCompactResult, error) {
+	src, dst, path, err := compact(statePath, preview, due)
 	if err != nil || path == "" {
 		return nil, err
 	}
-	return &StoreCompactResult{SrcSize: src, DstSize: dst, Reclaim: src - dst, Preview: opts.Preview, DstPath: path, Replaced: !opts.Preview}, nil
+	return &StoreCompactResult{SrcSize: src, DstSize: dst, Reclaim: src - dst, Preview: preview, DstPath: path, Replaced: !preview}, nil
 }
 
-func compactOpenStore(db *store.DB, opts StoreCompactOptions) (*StoreCompactResult, error) {
-	if db == nil {
-		return nil, errors.New("state DB is nil")
-	}
-	livePath := db.Path()
-	tmpPath := livePath + ".compact.tmp"
-	// Stale temp file from an aborted previous run: remove before CompactInto
-	// so bolt.Open on dst sees a fresh file.
-	_ = os.Remove(tmpPath)
-
-	srcSize, dstSize, err := db.CompactInto(tmpPath, 0)
-	if err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("compacting: %w", err)
-	}
-	result := &StoreCompactResult{
-		SrcSize: srcSize,
-		DstSize: dstSize,
-		Reclaim: srcSize - dstSize,
-		Preview: opts.Preview,
-		DstPath: tmpPath,
-	}
-
-	if opts.Preview {
-		// Leave the temp snapshot in place for the operator to inspect;
-		// runStoreCompactCLI will print its path.
-		if err := db.Close(); err != nil {
-			_ = os.Remove(tmpPath)
-			return nil, fmt.Errorf("closing source DB: %w", err)
-		}
-		return result, nil
-	}
-
-	// Atomic swap: rename temp over live while the source DB lock is still
-	// held. Callers that promote the snapshot also hold the daemon state lock,
-	// so there is no close-before-rename window for another CSM process.
-	if err := os.Rename(tmpPath, livePath); err != nil {
-		_ = os.Remove(tmpPath)
-		_ = db.Close()
-		return nil, fmt.Errorf("renaming compacted file into place: %w", err)
-	}
-	result.Replaced = true
-	result.DstPath = livePath
-	if err := db.Close(); err != nil {
-		return nil, fmt.Errorf("closing source DB after replace: %w", err)
-	}
-	return result, nil
-}
-
-func openStateDBForCompaction(statePath string) (*store.DB, bool, error) {
-	if statePath == "" {
-		return nil, false, errors.New("state path is empty")
-	}
-	dbPath := filepath.Join(statePath, "csm.db")
-	if info, err := os.Stat(dbPath); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, false, nil
-		}
-		return nil, false, err
-	} else if info.IsDir() {
-		return nil, false, fmt.Errorf("state DB path %q is a directory", dbPath)
-	}
-	db, err := store.Open(statePath)
-	if err != nil {
-		return nil, true, err
-	}
-	return db, true, nil
-}
-
-// maybeCompactStateAtStartup compacts each bbolt state db before the daemon
-// opens it, when the file is both large and mostly free pages. Compaction is
-// non-destructive (it only reclaims freelist slack, never deletes data), so it
-// runs independently of the opt-in retention sweeps -- operators disable it by
-// setting retention.compact_min_size_mb to 0. runDaemon calls this after the
-// daemon process lock is held and before any daemon bbolt handle is open, and
-// each source keeps its bbolt lock through the rename.
-// Returns the results of those that were compacted.
+// Startup already holds the daemon's state lock. The same thresholds apply
+// to both files, independently of the opt-in retention sweeps.
 func maybeCompactStateAtStartup(cfg *config.Config) ([]*StoreCompactResult, error) {
-	if cfg == nil {
+	if cfg == nil || cfg.Retention.CompactMinSizeMB <= 0 || cfg.Retention.CompactFillRatio <= 0 {
 		return nil, nil
 	}
-	var done []*StoreCompactResult
-	main, mainErr := maybeCompactMain(cfg)
-	if main != nil {
-		done = append(done, main)
-	}
 	if cfg.StatePath == "" {
-		return done, mainErr
+		return nil, errors.New("state path is empty")
 	}
-	fw, fwErr := compactFirewall(cfg.StatePath, StoreCompactOptions{}, func(size, free int64) bool {
+	due := func(size, free int64) bool {
 		return store.CompactionDue(size, free, cfg.Retention.CompactMinSizeMB, cfg.Retention.CompactFillRatio)
-	})
-	if fw != nil {
-		done = append(done, fw)
 	}
-	return done, errors.Join(mainErr, fwErr)
-}
-
-func maybeCompactMain(cfg *config.Config) (*StoreCompactResult, error) {
-	db, exists, err := openStateDBForCompaction(cfg.StatePath)
-	if err != nil || !exists {
-		return nil, err
+	var done []*StoreCompactResult
+	var err error
+	for _, compact := range []compactFunc{store.CompactState, store.CompactFirewall} {
+		result, compactErr := compactDatabase(compact, cfg.StatePath, false, due)
+		if result != nil {
+			done = append(done, result)
+		}
+		err = errors.Join(err, compactErr)
 	}
-	size, err := db.Size()
-	if err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	free, err := db.FreeBytes()
-	if err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if !store.CompactionDue(size, free, cfg.Retention.CompactMinSizeMB, cfg.Retention.CompactFillRatio) {
-		return nil, db.Close()
-	}
-	fmt.Fprintf(os.Stderr, "state: auto-compacting bbolt db (size=%d bytes, free=%d bytes) before startup\n", size, free)
-	return compactOpenStore(db, StoreCompactOptions{})
+	return done, err
 }
 
 // runStoreCompactCLI is the thin argv→options wrapper invoked from
@@ -231,7 +128,9 @@ func runStoreCompactCLI() {
 	cfg := loadConfigLite()
 	res, err := runStoreCompact(cfg.StatePath, opts)
 	if res != nil {
-		printStoreCompactResult(res)
+		if res.DstPath != "" {
+			printStoreCompactResult(res)
+		}
 		if res.Firewall != nil {
 			printStoreCompactResult(res.Firewall)
 		}

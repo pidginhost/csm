@@ -23,7 +23,7 @@ type firewallEffects struct {
 // outside writeStateLocked (including a clock reset).
 func (e *firewallEffects) add(name string) {
 	switch name {
-	case firewallStateRef, "writeStateLocked", "writeFirewallStateJSON", "ReplaceFirewallState",
+	case firewallStateRef, "writeStateLocked", "writeFirewallStateJSON", "ReplaceFirewallState", "ResetFirewallClock",
 		"AtomicWrite", "AtomicWriteJSON", "WriteFile", "OpenFile", "Create",
 		"Rename", "Renameat", "Renameat2", "RenameTo", "ExchangeTo", "ReplaceTo", "Remove", "RemoveAll",
 		"Unlink", "Unlinkat", "Truncate", "Write", "WriteAt", "WriteConfig", "ReplaceConfig":

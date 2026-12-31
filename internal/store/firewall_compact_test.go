@@ -1,18 +1,119 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/firewall/statetest"
+	"github.com/pidginhost/csm/internal/safepath"
+	bolt "go.etcd.io/bbolt"
 )
 
 func always(int64, int64) bool { return true }
+
+func TestCompactFirewallRefusesLogicalDamage(t *testing.T) {
+	for _, kind := range []string{"damaged row", "damaged clock"} {
+		h := newSettleHost(t, kind)
+		h.putState(t, "same revision")
+		before := filesOf(t, h.dir)
+		if _, _, _, err := CompactFirewall(h.path, false, always); !errors.Is(err, firewall.ErrStateCorrupt) {
+			t.Errorf("%s: %v", kind, err)
+		}
+		if !reflect.DeepEqual(before, filesOf(t, h.dir)) {
+			t.Errorf("replaced a database with a %s", kind)
+		}
+	}
+}
+
+func TestCompactFirewallKeepsPreviewWhenHeld(t *testing.T) {
+	h, db := newResetHost(t)
+	defer func() { _ = db.Close() }()
+	h.write(t, firewallCompactName, []byte("prior preview"), nil)
+	before := filesOf(t, h.dir)
+	if _, _, _, err := CompactFirewall(h.path, false, always); err == nil {
+		t.Fatal("compacted a live file")
+	}
+	if !reflect.DeepEqual(before, filesOf(t, h.dir)) {
+		t.Error("changed files before acquiring the lock")
+	}
+}
+
+func TestCompactFirewallPinsTheOpenedDirectory(t *testing.T) {
+	h, db := newResetHost(t)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	other := newSettleHost(t, "absent")
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(h.path, alias); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, err := CompactFirewall(alias, false, func(int64, int64) bool {
+		if err := errors.Join(os.Remove(alias), os.Symlink(other.path, alias)); err != nil {
+			t.Fatal(err)
+		}
+		return true
+	})
+	if err != nil {
+		t.Errorf("pinned compaction: %v", err)
+	}
+	if got := filesOf(t, other.dir); len(got) != 0 {
+		t.Errorf("wrote to another state directory: %d files", len(got))
+	}
+	h.wantReset(t, resetRows(0), resetClock(0))
+}
+
+func TestCompactFirewallSettlesOnlyWhenReplaced(t *testing.T) {
+	h, db := newResetHost(t)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	edited := resetRows(0, "192.0.2.58")
+	data, err := json.Marshal(edited)
+	h.write(t, firewallStateCopy, data, err)
+	before := filesOf(t, h.dir)
+	if _, _, _, err = CompactFirewall(h.path, true, always); err != nil {
+		t.Fatal(err)
+	}
+	now := filesOf(t, h.dir)
+	delete(now, firewallCompactName)
+	if !reflect.DeepEqual(now, before) {
+		t.Fatal("preview changed the live database or copies")
+	}
+	if _, _, _, err = CompactFirewall(h.path, false, always); err != nil {
+		t.Fatal(err)
+	}
+	files, err := h.files(t)
+	if err != nil || files.stateStamp == nil || !reflect.DeepEqual(files.state, edited) {
+		t.Errorf("the edited file was not settled: %v", err)
+	}
+	if got := h.wantReset(t, edited, resetClock(0)); got.Imported {
+		t.Fatalf("the compacted database still had the older rows: %+v", got)
+	}
+}
+
+func TestCompactFirewallRefusesUnresolvedReset(t *testing.T) {
+	h, db := newResetHost(t)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h.olderMarker(t)
+	before := filesOf(t, h.dir)
+	if _, _, _, err := CompactFirewall(h.path, false, always); err == nil {
+		t.Error("compacted before the reset could be resolved")
+	}
+	if !reflect.DeepEqual(before, filesOf(t, h.dir)) {
+		t.Fatal("changed the database with an unresolved clock reset")
+	}
+}
 
 // Rows that came and went leave free pages. Only those go.
 func TestCompactFirewall(t *testing.T) {
@@ -119,5 +220,126 @@ func TestCompactFirewallLeavesOthersAlone(t *testing.T) {
 		t.Fatal("compacted a database a daemon has open")
 	} else if errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
+	}
+}
+
+func TestCompactionRefusesAReplacedSource(t *testing.T) {
+	for name, compact := range map[string]func(string, bool, func(int64, int64) bool) (int64, int64, string, error){
+		"csm.db": CompactState, FirewallJournalPath: CompactFirewall,
+	} {
+		dir, other := settledHost(t, "before"), settledHost(t, "after")
+		dst := filepath.Join(dir, name)
+		var before map[string]string
+		_, _, _, err := compact(dir, false, func(int64, int64) bool {
+			if err := os.Rename(filepath.Join(other, name), dst); err != nil {
+				t.Fatal(err)
+			}
+			before = treeText(t, dir)
+			return true
+		})
+		if err == nil || before == nil || !reflect.DeepEqual(before, treeText(t, dir)) {
+			t.Errorf("%s: compacted after the live database changed: %v", name, err)
+		}
+	}
+}
+
+func TestCompactionAfterAnInterruptedFirstSwap(t *testing.T) {
+	dir := settledHost(t, "before")
+	db := openStateLedger(t, dir)
+	if err := errors.Join(db.SetMetaString("origin", "before"), db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := CompactState(dir, false, always); err != nil {
+		t.Fatal(err)
+	}
+	putTree(t, dir, map[string]string{FirewallJournalPath + ".compact.tmp": "unfinished"})
+	if _, _, _, err := CompactFirewall(dir, false, always); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, FirewallJournalPath+".compact.tmp")); !os.IsNotExist(err) {
+		t.Fatalf("unfinished compacted database remained: %v", err)
+	}
+	wantHost(t, dir, "before", "before")
+	if got, err := openStateLedger(t, dir).ReadMetaString("origin"); err != nil || got != "before" {
+		t.Fatalf("ledger after the second swap = %q, %v", got, err)
+	}
+}
+
+func TestCompactionFullDiskAndReplacedTemp(t *testing.T) {
+	original := compactPages
+	t.Cleanup(func() { compactPages = original })
+	for name, compact := range map[string]func(string, bool, func(int64, int64) bool) (int64, int64, string, error){
+		"csm.db": CompactState, FirewallJournalPath: CompactFirewall,
+	} {
+		dir := settledHost(t, "before")
+		live := filepath.Join(dir, name)
+		before := treeText(t, dir)
+		compactPages = func(dst, src *bolt.DB, limit int64) error {
+			return syscall.ENOSPC
+		}
+		if _, _, _, err := compact(dir, false, always); !errors.Is(err, syscall.ENOSPC) || !reflect.DeepEqual(before, treeText(t, dir)) {
+			t.Errorf("%s: full disk changed files or was not reported: %v", name, err)
+		}
+		compactPages = func(dst, src *bolt.DB, limit int64) error {
+			if err := original(dst, src, limit); err != nil {
+				return err
+			}
+			if err := os.Remove(live + ".compact.tmp"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(live+".compact.tmp", []byte("different file"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			return nil
+		}
+		if _, _, _, err := compact(dir, false, always); err == nil {
+			t.Errorf("%s: installed a different file from the one checked", name)
+		}
+		if data, err := os.ReadFile(live); err != nil || string(data) != before[name] {
+			t.Errorf("%s changed after refusing a swap: %v", name, err)
+		}
+		if data, err := os.ReadFile(live + ".compact.tmp"); err != nil || string(data) != "different file" {
+			t.Errorf("%s: removed another file in cleanup: %v", name, err)
+		}
+	}
+}
+
+func TestOfflineMaintenancePreservesPendingDamage(t *testing.T) {
+	for _, database := range []string{"no rows", "rows"} {
+		for _, action := range []string{"compact", "downgrade", "check"} {
+			t.Run(database+"/"+action, func(t *testing.T) {
+				h := newSettleHost(t, database)
+				h.putState(t, "unreadable")
+				// Stop just after the bad file moved, before any database
+				// record could identify the pending finding.
+				sync := syncFirewallAside
+				syncFirewallAside = func(*safepath.Dir) error { return syscall.EIO }
+				t.Cleanup(func() { syncFirewallAside = sync })
+				_, pending, err := OpenFirewall(h.path, noMark)
+				syncFirewallAside = sync
+				if !errors.Is(err, firewall.ErrStateNotKeptAside) || len(pending.SetAside) != 1 {
+					t.Fatalf("no pending damage: %+v, %v", pending, err)
+				}
+				before := filesOf(t, h.dir)
+				switch action {
+				case "compact":
+					_, _, _, err = CompactFirewall(h.path, false, always)
+				case "downgrade":
+					_, err = PrepareFirewallDowngrade(h.path)
+				case "check":
+					err = CheckFirewall(h.path)
+				}
+				if !errors.Is(err, firewall.ErrStateCorrupt) || !reflect.DeepEqual(before, filesOf(t, h.dir)) {
+					t.Errorf("offline command consumed the pending finding: %v", err)
+				}
+				j, settled, err := OpenFirewall(h.path, noMark)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = j.Close(); err != nil || len(settled.SetAside) != 1 || settled.StartedEmpty != (database == "no rows") {
+					t.Errorf("lost damage report: %+v, %v", settled, err)
+				}
+			})
+		}
 	}
 }

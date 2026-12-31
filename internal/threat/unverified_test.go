@@ -28,3 +28,28 @@ func TestLookupDoesNotReviveUnverifiedBlocksFromLegacy(t *testing.T) {
 		}
 	}
 }
+
+func TestLookupCannotClearAnIPWithoutFirewallRows(t *testing.T) {
+	const ip = "192.0.2.65"
+	dir := t.TempDir()
+	writeEngineBlockState(t, dir, []map[string]any{{"ip": ip, "expires_at": "invalid"}})
+	writeBlockedIPsFile(t, dir, []map[string]any{{"ip": ip, "reason": "old bookkeeping"}})
+	results := append([]*IPIntelligence{Lookup(ip, dir)}, LookupBatch([]string{ip}, dir)...)
+	if len(results) != 2 {
+		t.Fatalf("expected single and batch results, got %d", len(results))
+	}
+	for _, intel := range results {
+		if intel.BlockStateError == nil || intel.CurrentlyBlocked || intel.Verdict != "unknown" {
+			t.Errorf("verdict %q, blocked %v", intel.Verdict, intel.CurrentlyBlocked)
+		}
+	}
+}
+
+func mustLoadFullBlockState(t *testing.T, dir string) map[string]*blockEntry {
+	t.Helper()
+	rows, err := loadFullBlockState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}

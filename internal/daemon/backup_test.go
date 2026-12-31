@@ -249,6 +249,34 @@ func TestScheduledBackupRecoversInterruptedExport(t *testing.T) {
 	}
 }
 
+func TestScheduledBackupRecoversInterruptedFirewallSnapshot(t *testing.T) {
+	d, cfg := newBackupTestDaemon(t)
+	plan := backupPlan(t, cfg)
+	name := plan.ArchiveName(backupTestNow)
+	stage := filepath.Join(plan.Dir, ".csm-b-"+name)
+	const snapshot = "csm-export-bbolt-123.snap.journal"
+	for _, parent := range []string{stage, plan.Dir} {
+		dir := filepath.Join(parent, snapshot, "firewall")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeBackupFixture(t, dir, "state.json", "lease.json", "firewall.db", ".csm-journal-"+rand.Text(), ".state.json.777.tmp")
+	}
+	foreign := filepath.Join(plan.Dir, "csm-export-bbolt-987.snap.journal", "firewall")
+	if err := os.MkdirAll(foreign, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeBackupFixture(t, foreign, "notes.txt", "state.json")
+	d.runBackupIfDue(d.currentCfg(), backupTestNow, time.Time{})
+	assertNoAlert(t, d)
+	if got := dirNames(t, plan.Dir); !slices.Equal(got, []string{name, name + ".sha256", "csm-export-bbolt-987.snap.journal"}) {
+		t.Fatalf("after recovery: %v", got)
+	}
+	if got := dirNames(t, foreign); !slices.Equal(got, []string{"notes.txt", "state.json"}) {
+		t.Fatalf("operator's files changed: %v", got)
+	}
+}
+
 func TestScheduledBackupPublicationFailurePreservesFiles(t *testing.T) {
 	d, cfg := newBackupTestDaemon(t)
 	plan := backupPlan(t, cfg)

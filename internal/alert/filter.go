@@ -341,6 +341,9 @@ func loadFirewallRows(statePath string, now time.Time, ips map[string]bool, load
 		return
 	}
 	if err != nil {
+		// An unverified row would override both the tracker and the
+		// injected loader. Neither proves enforcement without this read.
+		clear(ips)
 		csmlog.Warn("alert class split: saved firewall blocks unavailable, they count as unhandled", "err", err)
 		return
 	}

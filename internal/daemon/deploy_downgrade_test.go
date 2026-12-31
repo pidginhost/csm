@@ -14,8 +14,18 @@ func deployVersion(t *testing.T, path, version, token, checkExit string) {
 	t.Helper()
 	writeDeployTestFile(t, path, `#!/bin/bash
 case "$1" in
-version) echo 'csm `+version+`';;
-capabilities) [ '`+token+`' != broken ] || exit 126; echo status.json.v1; [ -z '`+token+`' ] || echo '`+token+`';;
+version) echo 'csm `+version+`'
+    if [[ "${TEST_PARTIAL_VERSION:-}" = 1 && "$0" = "$BINARY_PATH" && ! -e "$TEST_EVENTS" ]]; then exit 1; fi;;
+firewall) [[ "$2" = lookup ]] || exit 1; exit "${TEST_LOOKUP:-0}";;
+capabilities)
+    case '`+token+`' in
+        broken) exit 126;;
+        empty) exit 0;;
+        partial) echo firewall.db.v1; exit 1;;
+    esac
+    echo status.json.v1
+    [ -z '`+token+`' ] || echo '`+token+`';;
+config) [ "$2" = show ] && [ "$3" = --json ] || exit 1; printf '{"state_path":"%s"}\n' "$TEST_STATE_DIR";;
 rehash) echo 'rehash `+version+`' >> "$TEST_EVENTS";;
 doctor) exit 1;;
 store) [ "$2" = prepare-downgrade ] || exit 9; echo 'check `+version+`' >> "$TEST_EVENTS"; exit `+checkExit+`;;
@@ -35,9 +45,25 @@ func TestDeployChecksFirewallRowsBeforeAnOlderVersion(t *testing.T) {
 		name                             string
 		installed, installedToken        string
 		packaged, packagedToken, check   string
-		state                            string
+		state, lease, pending, stopFail  string
+		partialVersion, lookup           string
 		wantEvents, wantVersion, wantOut string
 	}{
+		{name: "downgrade, failed version printed a triple", installed: "1.0.0", installedToken: db1, packaged: "2.0.0", check: "1", partialVersion: "1",
+			wantEvents: "stop\ncheck 1.0.0\nstart csm 1.0.0\n", wantVersion: "1.0.0", wantOut: "nothing was changed"},
+		{name: "downgrade, build metadata contains a triple", installed: "dev (build: 1.0.0)", installedToken: db1, packaged: "2.0.0", check: "1",
+			wantEvents: "stop\ncheck dev (build: 1.0.0)\nstart csm dev (build: 1.0.0)\n", wantVersion: "dev (build: 1.0.0)", wantOut: "nothing was changed"},
+		{name: "downgrade, different build of the same version", installed: "2.0.0 (build: newer)", installedToken: db1, packaged: "2.0.0", check: "1",
+			wantEvents: "stop\ncheck 2.0.0 (build: newer)\nstart csm 2.0.0 (build: newer)\n", wantVersion: "2.0.0 (build: newer)", wantOut: "nothing was changed"},
+		{name: "rollback, checker printed partial capabilities", installed: "1.0.0", packaged: "2.0.0", packagedToken: "partial", check: "1",
+			state:      `{"blocked":[]}`,
+			wantEvents: "stop\nrehash 2.0.0\nstart csm 2.0.0\nstop\n", wantVersion: "2.0.0", wantOut: "in place"},
+		{name: "rollback, target rejects unstamped rows", installed: "1.0.0", packaged: "2.0.0", packagedToken: "broken", check: "1", lookup: "1",
+			state:      `{"blocked":[{"ip":"192.0.2.1","blocked_at":"broken"}]}`,
+			wantEvents: "stop\nrehash 2.0.0\nstart csm 2.0.0\nstop\n", wantVersion: "2.0.0", wantOut: "in place"},
+		{name: "rollback, unreadable unstamped lease", installed: "1.0.0", packaged: "2.0.0", packagedToken: "broken", check: "1",
+			state: `{"blocked":[]}`, lease: `{"lease":"broken","boot_id":"boot","since_boot":2}`,
+			wantEvents: "stop\nrehash 2.0.0\nstart csm 2.0.0\nstop\n", wantVersion: "2.0.0", wantOut: "in place"},
 		{name: "downgrade, same format", installed: "2.1.0", installedToken: db1, packaged: "2.0.0", packagedToken: db1, check: "1",
 			wantEvents: "stop\nrehash 2.0.0\nstart csm 2.0.0\nstop\nrehash 2.1.0\nstart csm 2.1.0\n", wantVersion: "2.1.0"},
 		{name: "downgrade, checked", installed: "2.0.0", installedToken: db1, packaged: "1.0.0", check: "0",
@@ -60,9 +86,31 @@ func TestDeployChecksFirewallRowsBeforeAnOlderVersion(t *testing.T) {
 		{name: "rollback, new version cannot run, a copy", installed: "1.0.0", packaged: "2.0.0", packagedToken: "broken", check: "1",
 			state:      `{"blocked":[], "copy": {"store": "x"}}`,
 			wantEvents: "stop\nrehash 2.0.0\nstart csm 2.0.0\nstop\n", wantVersion: "2.0.0", wantOut: "in place"},
-		{name: "rollback to the same format, new version cannot run", installed: "2.0.0", installedToken: db1, packaged: "2.1.0", packagedToken: "broken", check: "1",
+		{name: "rollback, target format alone does not prove a match", installed: "2.0.0", installedToken: db1, packaged: "2.1.0", packagedToken: "broken", check: "1",
 			state:      `{"blocked":[], "copy": {"store": "x"}}`,
-			wantEvents: "stop\nrehash 2.1.0\nstart csm 2.1.0\nstop\nrehash 2.0.0\nstart csm 2.0.0\n", wantVersion: "2.0.0", wantOut: "rolled back"},
+			wantEvents: "stop\nrehash 2.1.0\nstart csm 2.1.0\nstop\n", wantVersion: "2.1.0", wantOut: "in place"},
+		{name: "rollback, partial target capabilities", installed: "1.0.0", installedToken: "partial", packaged: "2.0.0", packagedToken: db1, check: "1",
+			wantEvents: "stop\nrehash 2.0.0\nstart csm 2.0.0\nstop\ncheck 2.0.0\n", wantVersion: "2.0.0", wantOut: "in place"},
+		{name: "rollback, empty capabilities", installed: "1.0.0", packaged: "2.0.0", packagedToken: "empty", check: "1",
+			wantEvents: "stop\nrehash 2.0.0\nstart csm 2.0.0\nstop\n", wantVersion: "2.0.0", wantOut: "in place"},
+		{name: "rollback, missing file", installed: "1.0.0", packaged: "2.0.0", packagedToken: "broken", check: "1",
+			wantEvents: "stop\nrehash 2.0.0\nstart csm 2.0.0\nstop\n", wantVersion: "2.0.0", wantOut: "in place"},
+		{name: "rollback, truncated file", installed: "1.0.0", packaged: "2.0.0", packagedToken: "broken", check: "1", state: `{"blocked":[`,
+			wantEvents: "stop\nrehash 2.0.0\nstart csm 2.0.0\nstop\n", wantVersion: "2.0.0", wantOut: "in place"},
+		{name: "rollback, split stamp in the effective state directory", installed: "1.0.0", packaged: "2.0.0", packagedToken: "broken", check: "1",
+			state: `{"blocked":[], "copy"
+				: {"store":"x"}}`,
+			wantEvents: "stop\nrehash 2.0.0\nstart csm 2.0.0\nstop\n", wantVersion: "2.0.0", wantOut: "in place"},
+		{name: "rollback, only the lease is stamped", installed: "1.0.0", packaged: "2.0.0", packagedToken: "broken", check: "1",
+			state: `{"blocked":[]}`, lease: `{"copy":{}}`,
+			wantEvents: "stop\nrehash 2.0.0\nstart csm 2.0.0\nstop\n", wantVersion: "2.0.0", wantOut: "in place"},
+		{name: "rollback, unfinished restore", installed: "1.0.0", packaged: "2.0.0", packagedToken: "broken", check: "1",
+			state: `{"blocked":[]}`, pending: "replace_list.json",
+			wantEvents: "stop\nrehash 2.0.0\nstart csm 2.0.0\nstop\n", wantVersion: "2.0.0", wantOut: "in place"},
+		{name: "rollback, stop failed", installed: "1.0.0", packaged: "2.0.0", packagedToken: db1, check: "0", stopFail: "2",
+			wantEvents: "stop\nrehash 2.0.0\nstart csm 2.0.0\nstop\n", wantVersion: "2.0.0", wantOut: "could not stop"},
+		{name: "downgrade, stop failed", installed: "2.0.0", installedToken: db1, packaged: "1.0.0", check: "0", stopFail: "1",
+			wantEvents: "stop\n", wantVersion: "2.0.0", wantOut: "could not stop"},
 	} {
 		for _, rel := range deployScriptPaths {
 			t.Run(rel+"/"+tc.name, func(t *testing.T) {
@@ -76,6 +124,12 @@ func TestDeployChecksFirewallRowsBeforeAnOlderVersion(t *testing.T) {
 				if tc.state != "" {
 					writeDeployTestFile(t, filepath.Join(stateDir, "firewall", "state.json"), tc.state)
 				}
+				if tc.lease != "" {
+					writeDeployTestFile(t, filepath.Join(stateDir, "firewall", "lease.json"), tc.lease)
+				}
+				if tc.pending != "" {
+					writeDeployTestFile(t, filepath.Join(stateDir, tc.pending), "{}")
+				}
 				script := filepath.Join(repoRootFromDaemonTest(), rel)
 				body := []string{
 					"set -euo pipefail", "SERVICE_NAME=csm", "ARTIFACT_NAME=csm-linux-amd64", "CSM_UPGRADE_HEALTH_SETTLE=1",
@@ -83,7 +137,7 @@ func TestDeployChecksFirewallRowsBeforeAnOlderVersion(t *testing.T) {
 					"detect_auth_header() { :; }", "save_token() { :; }", githubReleaseTagResolverStub(rel),
 					"download_package() { command cp \"$TEST_PACKAGE_BINARY\" \"$2/$ARTIFACT_NAME\"; }",
 					"download_and_stage_assets() { :; }", "activate_assets() { :; }", "rollback_assets() { :; }",
-					"stop_services() { echo stop >> \"$TEST_EVENTS\"; }",
+					`stops=0; stop_services() { echo stop >> "$TEST_EVENTS"; stops=$((stops + 1)); [ "$TEST_STOP_FAIL" != "$stops" ]; }`,
 					"start_services() { echo \"start $(\"$BINARY_PATH\" version)\" >> \"$TEST_EVENTS\"; }",
 					"systemctl() { :; }", "sleep() { :; }", "lsattr() { :; }", "chattr() { :; }",
 				}
@@ -94,7 +148,7 @@ func TestDeployChecksFirewallRowsBeforeAnOlderVersion(t *testing.T) {
 				writeDeployTestFile(t, wrapper, strings.Join(append(body, "do_upgrade"), "\n"))
 				cmd := exec.Command("/bin/bash", wrapper)
 				cmd.Env = withEnv(os.Environ(), "INSTALL_DIR="+installDir, "BINARY_PATH="+binary, "TEST_PACKAGE_BINARY="+packaged,
-					"TEST_EVENTS="+events, "CSM_ALLOW_DOWNGRADE=1", "CONFIG_PATH="+config)
+					"TEST_EVENTS="+events, "CSM_ALLOW_DOWNGRADE=1", "CONFIG_PATH="+config, "TEST_STATE_DIR="+stateDir, "TEST_STOP_FAIL="+tc.stopFail, "TEST_PARTIAL_VERSION="+tc.partialVersion, "TEST_LOOKUP="+tc.lookup)
 				out, err := cmd.CombinedOutput()
 				if err == nil {
 					t.Errorf("an unhealthy or refused version was reported as installed:\n%s", out)
@@ -107,6 +161,35 @@ func TestDeployChecksFirewallRowsBeforeAnOlderVersion(t *testing.T) {
 				}
 				if !strings.Contains(string(out), tc.wantOut) {
 					t.Errorf("output does not say %q:\n%s", tc.wantOut, out)
+				}
+			})
+		}
+	}
+}
+
+func TestDeployRequiresStoppedService(t *testing.T) {
+	for _, rel := range deployScriptPaths {
+		for _, tc := range []struct {
+			name             string
+			systemctl, pgrep string
+			wantStopped      bool
+		}{
+			{"stopped", "0", "1", true},
+			{"stop failed", "1", "1", false},
+			{"query failed", "0", "2", false},
+			{"still running", "0", "0", false},
+		} {
+			t.Run(rel+"/"+tc.name, func(t *testing.T) {
+				script := strings.Join([]string{
+					"set -euo pipefail", "SERVICE_NAME=csm", "BINARY_PATH=/test/csm",
+					"systemctl() { return " + tc.systemctl + "; }", "pgrep() { return " + tc.pgrep + "; }",
+					"sleep() { :; }", "pkill() { :; }", "remove_legacy_timers() { :; }",
+					extractShellFunction(t, filepath.Join(repoRootFromDaemonTest(), rel), "stop_services"),
+					"if stop_services; then exit 0; else exit 1; fi",
+				}, "\n")
+				out, err := exec.Command("/bin/bash", "-c", script).CombinedOutput()
+				if (err == nil) != tc.wantStopped {
+					t.Fatalf("stop_services returned %v, want stopped %v: %s", err, tc.wantStopped, out)
 				}
 			})
 		}

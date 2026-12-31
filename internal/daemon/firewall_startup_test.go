@@ -296,3 +296,25 @@ func openedAfterKeeping(kept string) firewallOpen {
 		return db, settled, err
 	}
 }
+
+func TestFirewallOffRetryDoesNotRepeatOldFailure(t *testing.T) {
+	cfg := &config.Config{Firewall: &firewall.FirewallConfig{}, StatePath: t.TempDir()}
+	openStoreForTest(t)
+	st, err := state.Open(cfg.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	d := New(cfg, st, nil, "")
+	t.Cleanup(d.fwJournal.close)
+	d.startFirewallUsing(firewallStartupOps{open: func(string) (*store.FirewallDB, store.FirewallSettled, error) {
+		return nil, store.FirewallSettled{Recovered: &firewall.CopyStamp{Revision: 7}}, errors.New("failed recovery")
+	}})
+	if _, n := st.ReadHistory(10, 0); n != 1 {
+		t.Fatalf("first attempt recorded %d findings", n)
+	}
+	d.maintainFirewallJournal()
+	if _, n := st.ReadHistory(10, 0); n != 1 || !d.fwJournal.isOpen() {
+		t.Fatalf("history after clean retry: %d findings, open %t", n, d.fwJournal.isOpen())
+	}
+}

@@ -10,7 +10,11 @@ CSM keeps stamped copies in `firewall/state.json` and `firewall/lease.json` for 
 
 If the database is damaged, CSM raises a Critical finding and recovers the saved lists from the copy. If the copy is also damaged or missing, CSM keeps the damaged files and starts with empty lists. In that case abuse reports stay paused until CSM restarts.
 
-Backups and restores check the lists and clock in the database copy before closing pending actions. A database with just the journal or with a clock saved before the first list is valid. CSM refuses to change a newer database format.
+Backups and full exports capture both databases at the same instant. They check the lists and clock before closing pending actions in the archive. If a restore or import stops partway through, CSM finishes installing or undoing the replacement before opening the state. Baseline imports leave firewall rows alone.
+
+Clock resets move saved rows and their checkpoint together. If the copies for older versions fall behind, CSM keeps the reset marker until the copies catch up. A failed automatic rollback check leaves CSM stopped with the kernel rules in place.
+
+A database with just the journal or with a clock saved before the first list is valid. CSM refuses to change a newer database format.
 
 ## Target database
 

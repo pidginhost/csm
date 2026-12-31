@@ -183,6 +183,17 @@ func recoverAndListBackupArchives(plan config.BackupPlan) (map[string]time.Time,
 				return nil, err
 			}
 		}
+		if e.IsDir() && store.IsExportScratch(e.Name()) {
+			scratch, err := store.IsExportScratchDir(path)
+			if err != nil {
+				return nil, err
+			}
+			if scratch {
+				if err = os.RemoveAll(path); err != nil {
+					return nil, err
+				}
+			}
+		}
 		if !e.Type().IsRegular() {
 			continue
 		}
@@ -338,6 +349,12 @@ func cleanBackupStage(stage string) error {
 	}
 	for _, entry := range entries {
 		n := entry.Name()
+		if entry.IsDir() {
+			if scratch, checkErr := store.IsExportScratchDir(filepath.Join(stage, n)); checkErr != nil || !scratch {
+				return checkErr
+			}
+			continue
+		}
 		if !entry.Type().IsRegular() || (n != name && n != name+".sha256" && !store.IsExportScratch(n)) {
 			// An operator directory that happens to share our prefix.
 			return nil
@@ -360,7 +377,7 @@ func cleanBackupStage(stage string) error {
 	}
 
 	for _, entry := range entries {
-		if err := os.Remove(filepath.Join(stage, entry.Name())); err != nil {
+		if err := os.RemoveAll(filepath.Join(stage, entry.Name())); err != nil {
 			return err
 		}
 	}

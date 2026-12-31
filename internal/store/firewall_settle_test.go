@@ -451,7 +451,7 @@ func TestSettleSurvivesACrashAtEveryStep(t *testing.T) {
 				before := filesOf(t, h.dir)
 				rows, err := ReadFirewallRows(h.path)
 				if c.empty {
-					if !errors.Is(err, firewall.ErrStateCorrupt) {
+					if !errors.Is(err, firewall.ErrStateCorrupt) || strings.Contains(err.Error(), "%!") {
 						t.Errorf("%s: an interrupted start with lost rows read as %+v, %v", name, rows, err)
 					}
 				} else if fresh := c.rows == "" && errors.Is(err, firewall.ErrStateUninitialized); err != nil && !fresh || !reflect.DeepEqual(rows, c.want()) {

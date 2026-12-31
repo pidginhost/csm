@@ -16,6 +16,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/control"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -156,5 +157,49 @@ func TestCheckSaysWhenTheBlockListWasMissing(t *testing.T) {
 		if (out != "") != want || want && !strings.Contains(out, "no alert was muted because of it: disk fault") {
 			t.Errorf("%q: %q", problem, out)
 		}
+	}
+}
+
+func TestReadFirewallRowsDoesNotIgnoreDaemonErrors(t *testing.T) {
+	dir := switchedState(t)
+	for name, response := range map[string]control.Response{
+		"read failed":  {Error: "disk fault"},
+		"no path":      {OK: true, Result: json.RawMessage(`{}`)},
+		"no rows":      {OK: true, Result: json.RawMessage(fmt.Sprintf(`{"state_path":%q}`, dir))},
+		"null rows":    {OK: true, Result: json.RawMessage(fmt.Sprintf(`{"state_path":%q,"state":null}`, dir))},
+		"invalid rows": {OK: true, Result: json.RawMessage(fmt.Sprintf(`{"state_path":%q,"state":[]}`, dir))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer fakeDaemon(t, func(control.Request) control.Response { return response })()
+			rows, err := readFirewallRows(dir)
+			if err == nil || errors.Is(err, firewall.ErrStateUninitialized) || len(rows.Blocked) != 0 {
+				t.Fatalf("unavailable rows read as %+v, %v", rows, err)
+			}
+			if response.Error != "" && !strings.Contains(err.Error(), response.Error) {
+				t.Fatalf("lost daemon error: %v", err)
+			}
+		})
+	}
+}
+
+func TestReadFirewallRowsWithSilentDaemonAndUnlockedDatabase(t *testing.T) {
+	profileFixture(t)
+	dir := switchedState(t)
+	lock, err := state.AcquireLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := readFirewallRows(dir)
+	lock.Release()
+	if !errors.Is(err, firewall.ErrStateHeld) || !strings.Contains(err.Error(), "daemon did not answer") || len(rows.Blocked) != 0 {
+		t.Errorf("read offline during a running daemon's failed open: %+v, %v", rows, err)
+	}
+
+	// A lock file left after a crash is not a running daemon.
+	if err := os.WriteFile(filepath.Join(dir, daemonStateLockFileName), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := readFirewallRows(dir); err != nil || len(rows.Blocked) != 1 {
+		t.Errorf("stopped daemon: %+v, %v", rows, err)
 	}
 }

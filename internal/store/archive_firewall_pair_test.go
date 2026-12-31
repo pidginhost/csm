@@ -59,7 +59,7 @@ func TestExportDuringChangesIsOneMoment(t *testing.T) {
 			running = false
 		default:
 		}
-		archive := exportHost(t, dir, func(o *ExportOptions) { o.CopyFirewall = j.SnapshotArchive })
+		archive := exportHost(t, dir, func(o *ExportOptions) { o.CopyFirewall = j.SnapshotWithLedger })
 		out := t.TempDir()
 		if err = os.Mkdir(filepath.Join(out, "firewall"), 0o700); err != nil {
 			t.Fatal(err)

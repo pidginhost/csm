@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -28,15 +29,13 @@ type ReplaceStep struct {
 	Keep string `json:"keep,omitempty"`
 }
 
-// restorePrepared matches a file prepared beside the one it will replace.
-const restorePrepared = ".csm-restore-new-*"
-
 type replaceList struct {
 	Steps []ReplaceStep `json:"steps"`
 }
 
 // replaceListStep lets tests stop between two changes on disk.
 var replaceListStep func()
+var writeReplaceList = atomicio.AtomicWrite
 
 func replaceStepDone() {
 	if replaceListStep != nil {
@@ -44,32 +43,45 @@ func replaceStepDone() {
 	}
 }
 
-// SaveReplaceList makes a restore certain to finish. Until it returns nil
-// nothing is replaced, and the caller may still give up. The caller holds the
-// state lock.
+// SaveReplaceList publishes a forward or undo plan under the state lock.
+// Even on error the rename may have happened. Keep all inputs until the
+// directory has been synced with a known plan (or no plan) in it.
 func SaveReplaceList(statePath string, steps []ReplaceStep) error {
-	base, err := filepath.Abs(statePath)
+	configured, err := filepath.Abs(statePath)
 	if err != nil {
 		return err
 	}
-	for _, step := range steps {
-		dir, openErr := step.open(base)
-		if openErr != nil {
-			return openErr
+	base, err := filepath.EvalSymlinks(configured)
+	if err != nil {
+		return err
+	}
+	list := replaceList{Steps: make([]ReplaceStep, len(steps))}
+	for i, step := range steps {
+		// The next start can reach this same state through a different alias.
+		if configured != base && filepath.Clean(step.To) == step.To && safepath.Within(step.To, configured) {
+			step.To = filepath.Join(base, strings.TrimPrefix(step.To, configured))
 		}
+		list.Steps[i] = step
+	}
+	if err = list.validate(base); err != nil {
+		return err
+	}
+	if err = list.visit(base, func(step ReplaceStep, dir *safepath.Dir) error {
 		if step.From != "" {
-			openErr = syncTree(filepath.Join(filepath.Dir(step.To), step.From))
+			if syncErr := syncTree(filepath.Join(filepath.Dir(step.To), step.From)); syncErr != nil {
+				return syncErr
+			}
 		}
-		if openErr = errors.Join(openErr, dir.Sync(), dir.Close()); openErr != nil {
-			return openErr
-		}
+		return dir.Sync()
+	}); err != nil {
+		return err
 	}
-	data, err := json.MarshalIndent(replaceList{Steps: steps}, "", "  ")
+	data, err := json.MarshalIndent(list, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err = atomicio.AtomicWrite(filepath.Join(base, replaceListName), 0o600, data); err != nil {
-		return errors.Join(fmt.Errorf("saving the list of files to replace: %w", err), DropReplaceList(statePath))
+	if err = writeReplaceList(filepath.Join(base, replaceListName), 0o600, data); err != nil {
+		return fmt.Errorf("saving the list of files to replace: %w", err)
 	}
 	replaceStepDone()
 	return nil
@@ -82,59 +94,94 @@ func FinishReplaceList(statePath string) error {
 	if err != nil {
 		return err
 	}
+	base, err = filepath.EvalSymlinks(base)
+	if err != nil {
+		return err
+	}
+	root, err := safepath.OpenDir(base)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	// A prior attempt may have returned after a failed directory sync.
+	// Make its choice durable before consuming files either plan needs.
+	if err = root.Sync(); err != nil {
+		return err
+	}
 	path := filepath.Join(base, replaceListName)
-	data, err := os.ReadFile(path) // #nosec G304 -- a fixed name in the state directory
+	f, err := root.OpenFile(replaceListName, os.O_RDONLY, 0)
 	if errors.Is(err, fs.ErrNotExist) {
-		return removeUnlistedCopies(base)
+		return removeUnlistedCopies(root)
 	}
 	var list replaceList
 	if err == nil {
-		err = json.Unmarshal(data, &list)
+		data, readErr := io.ReadAll(f)
+		if err = errors.Join(readErr, f.Close()); err == nil {
+			err = json.Unmarshal(data, &list)
+		}
+		if err == nil && list.Steps == nil {
+			err = errors.New("missing replacement steps")
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("a restore was not finished, and its list %s cannot be read: %w", path, err)
 	}
-	dirs := make([]*safepath.Dir, len(list.Steps))
-	defer func() {
-		for _, dir := range dirs {
-			if dir != nil {
-				_ = dir.Close()
-			}
-		}
-	}()
-	for i, step := range list.Steps {
-		if dirs[i], err = step.open(base); err != nil {
-			return fmt.Errorf("a restore was not finished, and its list %s is refused: %w", path, err)
-		}
+	// Check every parent before changing the first one. During replay
+	// reopen each parent without following links.
+	if err = list.validate(base); err == nil {
+		err = list.visit(base, nil)
 	}
-	for i, step := range list.Steps {
-		if err = step.run(dirs[i]); err == nil {
-			err = dirs[i].Sync()
+	if err != nil {
+		return fmt.Errorf("a restore was not finished, and its list %s is refused: %w", path, err)
+	}
+	if err = list.visit(base, func(step ReplaceStep, dir *safepath.Dir) error {
+		runErr := step.run(dir)
+		if runErr == nil {
+			runErr = dir.Sync()
 		}
-		if err != nil {
-			return fmt.Errorf("finishing the restore of %s: %w", step.To, err)
+		if runErr != nil {
+			return fmt.Errorf("finishing the restore of %s: %w", step.To, runErr)
 		}
 		replaceStepDone()
+		return nil
+	}); err != nil {
+		return err
 	}
 	// A list that puts old files back does not name the new ones.
-	return errors.Join(removeUnlistedCopies(base), DropReplaceList(statePath))
+	return errors.Join(removeUnlistedCopies(root), DropReplaceList(base))
 }
 
 // removeUnlistedCopies drops the prepared files of a restore that ended before
 // its list was saved, or that was undone. Each can be as large as a database.
-func removeUnlistedCopies(base string) error {
-	for _, path := range []string{base, filepath.Join(base, "firewall")} {
-		left, err := filepath.Glob(filepath.Join(path, restorePrepared))
+func removeUnlistedCopies(root *safepath.Dir) error {
+	remove := func(dir *safepath.Dir) error {
+		left, err := dir.ReadDir()
 		if err != nil {
 			return err
 		}
-		for _, name := range left {
-			if err = os.RemoveAll(name); err != nil {
+		for _, entry := range left {
+			name := entry.Name()
+			if !strings.HasPrefix(name, ".csm-restore-new-") || !dbScratchName.MatchString(name) {
+				continue
+			}
+			if err = dir.RemoveAll(name); err != nil {
 				return err
 			}
 		}
+		return nil
 	}
-	return nil
+	if err := remove(root); err != nil {
+		return err
+	}
+	fw, err := root.Walk("firewall")
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = fw.Close() }()
+	return remove(fw)
 }
 
 // DropReplaceList forgets the list once everything in it is done or undone.
@@ -157,20 +204,94 @@ func ReplaceListSaved(statePath string) bool {
 	return !errors.Is(err, fs.ErrNotExist)
 }
 
-// open pins the directory of a permitted step: below the parent of the state
-// directory base, and reached without following a link.
-func (s ReplaceStep) open(base string) (*safepath.Dir, error) {
-	parent := filepath.Dir(base)
-	if !filepath.IsAbs(s.To) || s.To != filepath.Clean(s.To) || !safepath.Within(s.To, parent) || s.To == parent ||
-		s.To == base || s.To == filepath.Join(base, replaceListName) {
-		return nil, fmt.Errorf("%q is not a file CSM may replace", s.To)
-	}
-	for _, name := range []string{s.From, s.Keep} {
-		if name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) {
-			return nil, fmt.Errorf("%q is not beside %s", name, s.To)
+// A step cannot rename another step's parent, reuse a prepared file or
+// overwrite a backup. A rule cache inside state can supply the same final
+// filename twice, with a different prepared file for each write.
+func (l replaceList) validate(base string) error {
+	paths := make(map[string]bool)
+	for _, step := range l.Steps {
+		if err := step.validate(base); err != nil {
+			return err
+		}
+		parent := filepath.Dir(step.To)
+		for i, name := range []string{filepath.Base(step.To), step.From, step.Keep} {
+			if name == "" {
+				continue
+			}
+			path := filepath.Join(parent, name)
+			replacement := i == 0 && step.From != "" && step.Keep == ""
+			if prior, used := paths[path]; used && (!prior || !replacement) {
+				return fmt.Errorf("restore uses %q more than once", path)
+			}
+			paths[path] = replacement
 		}
 	}
-	from := parent
+	for path := range paths {
+		for dir := filepath.Dir(path); dir != filepath.Dir(base); dir = filepath.Dir(dir) {
+			if _, replaced := paths[dir]; replaced {
+				return fmt.Errorf("restore replaces %q and its child %q", dir, path)
+			}
+		}
+	}
+	return nil
+}
+
+// Even a large import needs only one pinned destination directory at a
+// time. A nil action checks that every directory is reachable.
+func (l replaceList) visit(base string, action func(ReplaceStep, *safepath.Dir) error) (err error) {
+	var dir *safepath.Dir
+	defer func() {
+		if dir != nil {
+			err = errors.Join(err, dir.Close())
+		}
+	}()
+	var parent string
+	for _, step := range l.Steps {
+		if next := filepath.Dir(step.To); next != parent {
+			if dir != nil {
+				err = dir.Close()
+				dir = nil
+				if err != nil {
+					return err
+				}
+			}
+			dir, err = step.openDir(base)
+			if err != nil {
+				return err
+			}
+			parent = next
+		}
+		if action != nil {
+			if err = action(step, dir); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s ReplaceStep) validate(base string) error {
+	parent := filepath.Dir(base)
+	if !filepath.IsAbs(s.To) || s.To != filepath.Clean(s.To) || !safepath.Within(s.To, parent) || s.To == parent {
+		return fmt.Errorf("%q is not a file CSM may replace", s.To)
+	}
+	for _, name := range []string{filepath.Base(s.To), s.From, s.Keep} {
+		if name == "" {
+			continue
+		}
+		if name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
+			return fmt.Errorf("%q is not beside %s", name, s.To)
+		}
+		switch path := filepath.Join(filepath.Dir(s.To), name); path {
+		case base, filepath.Join(base, replaceListName), filepath.Join(base, stateLockFileName):
+			return fmt.Errorf("%q is not a file CSM may replace", path)
+		}
+	}
+	return nil
+}
+
+func (s ReplaceStep) openDir(base string) (*safepath.Dir, error) {
+	from := filepath.Dir(base)
 	if safepath.Within(s.To, base) {
 		from = base // the state directory itself may be a link
 	}
@@ -191,22 +312,26 @@ func (s ReplaceStep) run(dir *safepath.Dir) error {
 		return dir.RemoveAll(filepath.Base(s.To))
 	}
 	to := filepath.Base(s.To)
-	switch exists, _, err := entryIn(dir, s.From); {
-	case err != nil:
+	pending, fromDir, err := entryIn(dir, s.From)
+	if err != nil {
 		return err
-	case !exists:
-		return nil // done before
 	}
 	exists, isDir, err := entryIn(dir, to)
 	if err != nil {
 		return err
+	}
+	if !pending {
+		if !exists {
+			return fmt.Errorf("neither %s nor %s exists", s.From, to)
+		}
+		return nil // done before
 	}
 	if exists && s.Keep != "" {
 		if err = dir.RenameTo(to, dir, s.Keep); err != nil {
 			return err
 		}
 		replaceStepDone()
-	} else if exists && isDir {
+	} else if exists && (isDir || fromDir) {
 		if err = dir.RemoveAll(to); err != nil {
 			return err
 		}
@@ -243,20 +368,4 @@ func syncTree(path string) error {
 		}
 		return errors.Join(f.Sync(), f.Close())
 	})
-}
-
-// placeBeside moves a staged file next to dst under a name that archives leave
-// out, and returns that name.
-func placeBeside(src, dst string) (string, error) {
-	f, err := os.CreateTemp(filepath.Dir(dst), restorePrepared)
-	if err != nil {
-		return "", err
-	}
-	if err = f.Close(); err == nil {
-		err = os.Rename(src, f.Name())
-	}
-	if err != nil {
-		return "", errors.Join(err, os.Remove(f.Name()))
-	}
-	return filepath.Base(f.Name()), nil
 }

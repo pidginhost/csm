@@ -15,7 +15,7 @@ func TestFirewallMutationCoverage(t *testing.T) {
 		recordJournal: {"Apply", "RestoreRuleset"},
 		recordLedger:  {"ApplyBlockBatch", "LiftBlockActions", "MarkBlockActionsUnverified", "RetireBlockActions"},
 		recordExpiry:  {"CleanExpiredAllows", "CleanExpiredSubnets"},
-		recordStartup: {"FinishClockReset", "ReleaseClock", "RemoveBlockActionRows", "RetimeBlocks", "SettleHeldRows"},
+		recordStartup: {"FinishClockReset", "FinishClockResetFromCopies", "ReleaseClock", "RemoveBlockActionRows", "RetimeBlocks", "SettleHeldRows"},
 		recordRefresh: {"RefreshChangedCountrySets", "RefreshCountrySets", "RefreshDOSExemptSets", "UpdateCloudflareSet"},
 	}
 	for recorder, names := range groups {

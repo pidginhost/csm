@@ -38,6 +38,20 @@ func RestoreBackupArchive(archive string, dst BackupSources) (err error) {
 	if err != nil {
 		return err
 	}
+	if dst.StateDir != "" {
+		// Follow only the operator's configured root. Every staged name
+		// below it is still checked for links.
+		if resolved, resolveErr := filepath.EvalSymlinks(dst.StateDir); resolveErr == nil {
+			dst.StateDir = resolved
+		} else if !os.IsNotExist(resolveErr) {
+			return resolveErr
+		}
+		if csmstore.ReplaceListSaved(dst.StateDir) {
+			if err = csmstore.FinishReplaceList(dst.StateDir); err != nil {
+				return err
+			}
+		}
+	}
 	stageRoot, err := restoreStagingRoot(dst)
 	if err != nil {
 		return fmt.Errorf("creating restore staging directory: %w", err)
@@ -67,8 +81,15 @@ func RestoreBackupArchive(archive string, dst BackupSources) (err error) {
 				return err
 			}
 		}
-		if _, err := csmstore.SettleStagedFirewall(filepath.Join(stageRoot, "state"), stagedDB); err != nil {
+		rows, err := csmstore.PrepareFirewallRestore(filepath.Join(stageRoot, "state"), stagedDB, dst.StateDir)
+		if err != nil {
 			return fmt.Errorf("checking the restored firewall state: %w", err)
+		}
+		if !rows {
+			staged.keepFirewall, err = csmstore.HasFirewallState(dst.StateDir)
+			if err != nil {
+				return fmt.Errorf("checking the existing firewall state: %w", err)
+			}
 		}
 	}
 	if staged.hasLearning && !staged.hasState && dst.StateDir != "" {
@@ -170,6 +191,7 @@ type stagedBackupRestore struct {
 	hasState       bool
 	hasLearning    bool
 	learningDBOnly bool
+	keepFirewall   bool
 }
 
 // learningArchiveDir holds the antispam learning keys and anchors in a
@@ -387,10 +409,40 @@ func commitBackupRestore(staged stagedBackupRestore, dst BackupSources) error {
 	if staged.hasLearning && dst.LearningDir != "" {
 		// The replaced keys and anchors stay until the operator approves
 		// their privacy cleanup.
-		if err := os.MkdirAll(filepath.Dir(dst.LearningDir), 0o700); err != nil {
+		candidates = append(candidates, candidate{source: filepath.Join(staged.root, stagedLearningDir), target: dst.LearningDir, isDir: true, keepOld: true})
+	}
+	// The state root was resolved before staging. Use the same names for
+	// its siblings so they join the list even through a shared alias.
+	// Keep the final component for rejectRestoreSymlinks to inspect.
+	claimed := make(map[string]bool)
+	for i, item := range candidates {
+		parent, err := filepath.Abs(filepath.Dir(item.target))
+		if err != nil {
 			return err
 		}
-		candidates = append(candidates, candidate{source: filepath.Join(staged.root, stagedLearningDir), target: dst.LearningDir, isDir: true, keepOld: true})
+		if err = os.MkdirAll(parent, 0o700); err != nil {
+			return err
+		}
+		parent, err = filepath.EvalSymlinks(parent)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(parent, filepath.Base(item.target))
+		if claimed[target] {
+			return fmt.Errorf("multiple restore destinations at %s", target)
+		}
+		if dst.StateDir != "" && safepath.Within(target, dst.StateDir) {
+			rel, err := filepath.Rel(dst.StateDir, target)
+			if err != nil {
+				return err
+			}
+			top, _, _ := strings.Cut(rel, "/")
+			if top == "." || top == "csm.db" || top == "firewall" || isTransientBackupStateEntry("state/"+top) {
+				return fmt.Errorf("restore destination %s overlaps reserved state", target)
+			}
+		}
+		claimed[target] = true
+		candidates[i].target = target
 	}
 	if staged.learningDBOnly {
 		candidates = append(candidates, candidate{source: filepath.Join(staged.root, "state", "csm.db"), target: filepath.Join(dst.StateDir, "csm.db")})
@@ -404,12 +456,18 @@ func commitBackupRestore(staged stagedBackupRestore, dst BackupSources) error {
 		if err != nil {
 			return err
 		}
-		stagedNames := make(map[string]struct{}, len(stagedEntries))
 		for _, entry := range stagedEntries {
-			stagedNames[entry.Name()] = struct{}{}
+			// A configuration file under state can appear in both parts
+			// of the archive. Moving it twice leaves a gap replay cannot
+			// distinguish from a lost file. Use its dedicated entry.
+			target := filepath.Join(dst.StateDir, entry.Name())
+			if claimed[target] || staged.keepFirewall && entry.Name() == "firewall" {
+				continue
+			}
+			claimed[target] = true
 			candidates = append(candidates, candidate{
 				source: filepath.Join(stateSource, entry.Name()),
-				target: filepath.Join(dst.StateDir, entry.Name()),
+				target: target,
 				isDir:  entry.IsDir(),
 			})
 		}
@@ -418,17 +476,25 @@ func commitBackupRestore(staged stagedBackupRestore, dst BackupSources) error {
 			return err
 		}
 		for _, entry := range targetEntries {
-			if entry.Name() == daemonStateLockFileName {
+			if entry.Name() == daemonStateLockFileName || staged.keepFirewall && entry.Name() == "firewall" {
 				continue
 			}
-			if _, exists := stagedNames[entry.Name()]; exists {
-				continue
+			target := filepath.Join(dst.StateDir, entry.Name())
+			if !claimed[target] {
+				candidates = append(candidates, candidate{target: target, deleteOnly: true})
 			}
-			candidates = append(candidates, candidate{target: filepath.Join(dst.StateDir, entry.Name()), deleteOnly: true})
 		}
 	}
 
 	replacements := make([]restoreReplacement, 0, len(candidates))
+	unfinished := false
+	defer func() {
+		for _, replacement := range replacements {
+			if replacement.prepared != "" && !unfinished {
+				_ = os.RemoveAll(replacement.prepared)
+			}
+		}
+	}()
 	for _, item := range candidates {
 		if err := rejectRestoreSymlinks(item.target); err != nil {
 			return err
@@ -438,25 +504,11 @@ func commitBackupRestore(staged stagedBackupRestore, dst BackupSources) error {
 			var err error
 			prepared, err = prepareRestoreReplacement(item.source, item.target, item.isDir)
 			if err != nil {
-				for _, replacement := range replacements {
-					if replacement.prepared != "" {
-						_ = os.RemoveAll(replacement.prepared)
-					}
-				}
 				return err
 			}
 		}
 		replacements = append(replacements, restoreReplacement{prepared: prepared, target: item.target, deleteOnly: item.deleteOnly, keepOld: item.keepOld})
 	}
-	unfinished := false
-	defer func() {
-		for _, replacement := range replacements {
-			if replacement.prepared != "" && !unfinished {
-				_ = os.RemoveAll(replacement.prepared)
-			}
-		}
-	}()
-
 	for i := range replacements {
 		if err := replacements[i].reserve(); err != nil {
 			return err
@@ -471,7 +523,13 @@ func commitBackupRestore(staged stagedBackupRestore, dst BackupSources) error {
 	listed := false
 	for i := range replacements {
 		if !listed && replacements[i].listed(listDir) {
+			// A panic can unwind this function after the list is visible.
+			// From now on only a completed undo may discard prepared files.
+			unfinished = true
 			if err := csmstore.SaveReplaceList(listDir, restoreSteps(replacements, listDir)); err != nil {
+				if unfinished = csmstore.ReplaceListSaved(listDir); unfinished {
+					return errors.Join(errRestoreNotUndone, err)
+				}
 				return errors.Join(err, rollbackRestoreReplacements(replacements[:i]))
 			}
 			listed = true
@@ -583,17 +641,13 @@ func undoRestore(replacements []restoreReplacement, stateDir string, listed bool
 			steps = append(steps, step)
 		}
 	}
-	err := csmstore.SaveReplaceList(stateDir, steps)
-	if err != nil {
-		// The list that finishes the restore would delete old files after
-		// they were put back.
-		err = errors.Join(err, csmstore.DropReplaceList(stateDir))
-		if csmstore.ReplaceListSaved(stateDir) {
-			return errors.Join(errRestoreNotUndone, err)
-		}
+	// If we cannot publish the undo, the forward list is the only
+	// durable way to finish. Do not consume files needed by either list.
+	if err := csmstore.SaveReplaceList(stateDir, steps); err != nil {
+		return errors.Join(errRestoreNotUndone, err)
 	}
-	if rollbackErr := rollbackRestoreReplacements(replacements); rollbackErr != nil || err != nil {
-		return errors.Join(err, rollbackErr)
+	if err := rollbackRestoreReplacements(replacements); err != nil {
+		return err
 	}
 	return csmstore.DropReplaceList(stateDir)
 }

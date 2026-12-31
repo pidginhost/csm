@@ -30,7 +30,9 @@ const (
 	journalCreate
 )
 
-// openFirewallDB takes ownership of f, including on failure.
+// openFirewallDB takes ownership of f, including on failure. In read-only
+// and settlement modes the caller must close a non-nil database even when
+// the journal is damaged. Its clock can still be read independently.
 func openFirewallDB(dir *safepath.Dir, f *os.File, mode journalOpenMode) (j *FirewallDB, err error) {
 	var db *bolt.DB
 	defer func() {
@@ -53,7 +55,7 @@ func openFirewallDB(dir *safepath.Dir, f *os.File, mode journalOpenMode) (j *Fir
 			lock = syscall.LOCK_SH
 		}
 		var info os.FileInfo
-		if info, err = lockJournalFile(dir, f, lock); err == nil {
+		if info, err = lockDatabaseFile(dir, f, lock); err == nil {
 			err = checkJournalPages(f, info.Size())
 		}
 	} else if mode != journalChecked {
@@ -93,9 +95,7 @@ func openFirewallDB(dir *safepath.Dir, f *os.File, mode journalOpenMode) (j *Fir
 			err = initJournal(db)
 		}
 	}
-	if err == nil || mode == journalChecked && db != nil && damagedJournal(err) {
-		// During settlement, keep even a damaged journal locked through
-		// replacement. Its clock can still be read independently.
+	if err == nil || (mode == journalChecked || mode == journalReadOnly) && db != nil && damagedJournal(err) {
 		return &FirewallDB{db: db}, err
 	}
 	return nil, err
@@ -124,7 +124,7 @@ func initJournal(db *bolt.DB) error {
 }
 
 func checkJournalFile(dir *safepath.Dir, f *os.File) error {
-	info, err := lockJournalFile(dir, f, syscall.LOCK_EX)
+	info, err := lockDatabaseFile(dir, f, syscall.LOCK_EX)
 	if err != nil {
 		return err
 	}
@@ -139,7 +139,7 @@ func checkJournalFile(dir *safepath.Dir, f *os.File) error {
 	return checkJournalPages(f, info.Size())
 }
 
-func lockJournalFile(dir *safepath.Dir, f *os.File, how int) (os.FileInfo, error) {
+func lockDatabaseFile(dir *safepath.Dir, f *os.File, how int) (os.FileInfo, error) {
 	// Take bbolt's lock before checking pages. A live writer can otherwise
 	// make a good file look torn, and bbolt maps the freelist during Open.
 	deadline := time.Now().Add(2 * time.Second)
@@ -161,20 +161,26 @@ func lockJournalFile(dir *safepath.Dir, f *os.File, how int) (os.FileInfo, error
 	if err != nil {
 		return nil, err
 	}
-	current, err := dir.Stat(f.Name())
+	return currentDatabaseFile(dir, info)
+}
+
+// The lock follows the open file, not its name. Recheck the directory
+// entry after taking the lock and before publishing a compacted copy.
+func currentDatabaseFile(dir *safepath.Dir, opened os.FileInfo) (os.FileInfo, error) {
+	current, err := dir.Stat(opened.Name())
 	if err != nil {
 		return nil, err
 	}
-	if !os.SameFile(info, current) {
-		return nil, errors.New("firewall journal changed while waiting for the lock")
+	if !os.SameFile(opened, current) {
+		return nil, fmt.Errorf("%s changed while open", opened.Name())
 	}
-	return info, checkJournalOwner(info)
+	return current, checkDatabaseOwner(current)
 }
 
-func checkJournalOwner(info os.FileInfo) error {
+func checkDatabaseOwner(info os.FileInfo) error {
 	stat := info.Sys().(*syscall.Stat_t)
 	if !info.Mode().IsRegular() || stat.Nlink != 1 || int(stat.Uid) != os.Geteuid() {
-		return errors.New("firewall journal must be a private regular file owned by the daemon")
+		return fmt.Errorf("%s must be a private regular file owned by the daemon", info.Name())
 	}
 	return nil
 }

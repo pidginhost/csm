@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
+	"github.com/pidginhost/csm/internal/safepath"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -193,10 +195,57 @@ func (db *DB) CompactInto(dstPath string, txMaxSize int64) (srcSize, dstSize int
 // live one, and what a preview leaves.
 const firewallCompactName = FirewallJournalName + ".compact.tmp"
 
+// CompactState compacts an existing csm.db under the state lock. Opening
+// the application store here would run migrations even for a preview.
+func CompactState(statePath string, preview bool, due func(size, free int64) bool) (srcSize, dstSize int64, path string, err error) {
+	dir, err := safepath.OpenDir(statePath)
+	if os.IsNotExist(err) {
+		return 0, 0, "", nil
+	}
+	if err != nil {
+		return 0, 0, "", err
+	}
+	defer func() { _ = dir.Close() }()
+	file, err := dir.OpenFile("csm.db", os.O_RDWR, 0)
+	if os.IsNotExist(err) {
+		return 0, 0, "", nil
+	}
+	if err != nil {
+		return 0, 0, "", err
+	}
+	info, err := lockDatabaseFile(dir, file, syscall.LOCK_EX)
+	if err != nil {
+		return 0, 0, "", errors.Join(err, file.Close())
+	}
+	if err = checkSnapshot(file, info.Size()); err != nil && !errors.Is(err, errLeakedPages) {
+		return 0, 0, "", errors.Join(err, file.Close())
+	}
+	src, err := bolt.Open(file.Name(), 0o600, &bolt.Options{
+		NoFreelistSync: true,
+		OpenFile:       func(string, int, os.FileMode) (*os.File, error) { return file, nil },
+	})
+	if err != nil {
+		_ = file.Close()
+		return 0, 0, "", err
+	}
+	defer func() { err = errors.Join(err, src.Close()) }()
+	if ok, checkErr := compactDue(src, info.Size(), due); checkErr != nil || !ok {
+		return 0, 0, "", checkErr
+	}
+	return compactLocked(dir, src, info, filepath.Join(statePath, file.Name()), preview)
+}
+
 // CompactFirewall rewrites the firewall database below statePath without its
 // free pages, if due says so. path is empty if there was nothing to do, else
 // where the result is. The caller holds the state lock and no daemon runs.
 func CompactFirewall(statePath string, preview bool, due func(size, free int64) bool) (srcSize, dstSize int64, path string, err error) {
+	statePath, err = filepath.EvalSymlinks(statePath)
+	if os.IsNotExist(err) {
+		return 0, 0, "", nil
+	}
+	if err != nil {
+		return 0, 0, "", err
+	}
 	dir, err := openFirewallDir(statePath)
 	if os.IsNotExist(err) {
 		return 0, 0, "", nil
@@ -205,9 +254,6 @@ func CompactFirewall(statePath string, preview bool, due func(size, free int64) 
 		return 0, 0, "", err
 	}
 	defer func() { _ = dir.Close() }()
-	if err = dir.Remove(firewallCompactName); err != nil && !os.IsNotExist(err) {
-		return 0, 0, "", err
-	}
 	f, err := dir.OpenFile(FirewallJournalName, os.O_RDWR, 0)
 	if os.IsNotExist(err) {
 		return 0, 0, "", nil
@@ -219,36 +265,129 @@ func CompactFirewall(statePath string, preview bool, due func(size, free int64) 
 	if err != nil {
 		return 0, 0, "", fmt.Errorf("opening the firewall database: %w", err)
 	}
-	defer func() { err = errors.Join(err, src.Close()) }()
-	live := filepath.Join(statePath, FirewallJournalPath)
-	db := &DB{bolt: src.db, path: live}
-	// bbolt counts free pages when a write transaction ends.
-	tx, err := src.db.Begin(true)
+	defer func() {
+		if src != nil {
+			err = errors.Join(err, src.Close())
+		}
+	}()
+	info, err := f.Stat()
 	if err != nil {
 		return 0, 0, "", err
+	}
+	if ok, checkErr := compactDue(src.db, info.Size(), due); checkErr != nil || !ok {
+		return 0, 0, "", checkErr
+	}
+	if _, err = currentDatabaseFile(dir, info); err != nil {
+		return 0, 0, "", err
+	}
+	condition, err := src.condition(nil)
+	if err != nil {
+		return 0, 0, "", err
+	}
+	files, err := readFirewallFiles(dir)
+	if err != nil {
+		return 0, 0, "", err
+	}
+	if err = checkFirewallDamage(src, condition, files); err != nil {
+		return 0, 0, "", err
+	}
+	if !preview {
+		// The state lock covers the transition to the normal writable
+		// opener. A preview must leave newer files and pending resets alone.
+		err = src.Close()
+		src = nil
+		if err != nil {
+			return 0, 0, "", err
+		}
+		src, _, err = OpenFirewall(statePath, func() (time.Time, error) {
+			_, at, readErr := readLedgerPosition(filepath.Join(statePath, "csm.db"), true)
+			return at, readErr
+		})
+		if err != nil {
+			return 0, 0, "", err
+		}
+		if err = src.CopyError(); err != nil {
+			return 0, 0, "", err
+		}
+		return compactLocked(src.dir, src.db, info, filepath.Join(statePath, FirewallJournalPath), false)
+	}
+	return compactLocked(dir, src.db, info, filepath.Join(statePath, FirewallJournalPath), true)
+}
+
+// bbolt counts free pages when a write transaction ends. A rollback does
+// this without changing the source or writing a missing freelist.
+func compactDue(src *bolt.DB, size int64, due func(size, free int64) bool) (bool, error) {
+	tx, err := src.Begin(true)
+	if err != nil {
+		return false, err
 	}
 	if err = tx.Rollback(); err != nil {
-		return 0, 0, "", err
+		return false, err
 	}
-	size, err := db.Size()
+	return due(size, int64(src.Stats().FreeAlloc)), nil
+}
+
+var compactPages = bolt.Compact
+
+// Keep both files locked through the rename and its directory sync. A kill
+// between databases leaves two complete databases with unchanged records.
+func compactLocked(dir *safepath.Dir, src *bolt.DB, source os.FileInfo, live string, preview bool) (srcSize, dstSize int64, path string, err error) {
+	name := filepath.Base(live)
+	info, err := currentDatabaseFile(dir, source)
 	if err != nil {
 		return 0, 0, "", err
 	}
-	free, err := db.FreeBytes()
-	if err != nil || !due(size, free) {
+	tmp := name + ".compact.tmp"
+	if err = dir.Remove(tmp); err != nil && !os.IsNotExist(err) {
 		return 0, 0, "", err
 	}
-	tmp := filepath.Join(filepath.Dir(live), firewallCompactName)
-	if srcSize, dstSize, err = db.CompactInto(tmp, 0); err != nil {
-		return 0, 0, "", fmt.Errorf("compacting the firewall database: %w", err)
+	f, err := dir.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return 0, 0, "", err
+	}
+	created, err := f.Stat()
+	if err != nil {
+		return 0, 0, "", errors.Join(err, f.Close())
+	}
+	published := false
+	defer func() {
+		if !published {
+			if _, checkErr := currentDatabaseFile(dir, created); checkErr == nil {
+				err = errors.Join(err, dir.Remove(tmp))
+			}
+		}
+	}()
+	dst, err := bolt.Open(tmp, 0o600, &bolt.Options{
+		OpenFile: func(string, int, os.FileMode) (*os.File, error) { return f, nil },
+	})
+	if err != nil {
+		_ = f.Close()
+		return 0, 0, "", err
+	}
+	defer func() { err = errors.Join(err, dst.Close()) }()
+	if err = compactPages(dst, src, 0); err != nil {
+		return 0, 0, "", fmt.Errorf("compacting %s: %w", name, err)
+	}
+	compacted, err := f.Stat()
+	if err != nil {
+		return 0, 0, "", err
+	}
+	if err = checkSnapshot(f, compacted.Size()); err != nil {
+		return 0, 0, "", fmt.Errorf("checking compacted %s: %w", name, err)
+	}
+	if _, err = currentDatabaseFile(dir, created); err != nil {
+		return 0, 0, "", err
+	}
+	if _, err = currentDatabaseFile(dir, info); err != nil {
+		return 0, 0, "", err
 	}
 	if preview {
-		return srcSize, dstSize, tmp, nil
+		live += ".compact.tmp"
+	} else if err = dir.ReplaceTo(tmp, dir, name); err != nil {
+		return 0, 0, "", err
 	}
-	if err = dir.ReplaceTo(firewallCompactName, dir, FirewallJournalName); err != nil {
-		return 0, 0, "", errors.Join(err, dir.Remove(firewallCompactName))
-	}
-	return srcSize, dstSize, live, dir.Sync()
+	published = true
+	return info.Size(), compacted.Size(), live, dir.Sync()
 }
 
 // SweepReputationOlderThan deletes reputation entries whose CheckedAt is

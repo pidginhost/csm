@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pidginhost/csm/internal/config"
@@ -18,9 +20,39 @@ import (
 type firewallJournal struct {
 	mu       sync.Mutex
 	db       *store.FirewallDB
-	err      error  // why it could not be opened
+	reader   atomic.Pointer[firewallRowSource]
 	setAside string // where a damaged one was kept
 	closed   bool
+}
+
+// A reader can be called while the engine holds its lock. Publish the
+// handle or the opening error together, without taking either lock to read.
+type firewallRowSource struct {
+	path string
+	root os.FileInfo
+	db   *store.FirewallDB
+	err  error
+}
+
+func (src *firewallRowSource) matches(path string) bool {
+	if src.path == path {
+		return true
+	}
+	// A caller can use another name for this directory. Even an open
+	// failure belongs to the directory, not just its configured name.
+	info, err := os.Stat(path)
+	return err == nil && src.root != nil && os.SameFile(src.root, info)
+}
+
+func (j *firewallJournal) readRows(path string) (firewall.FirewallState, error) {
+	src := j.reader.Load()
+	if src == nil || !src.matches(path) {
+		return store.ReadFirewallRows(path)
+	}
+	if src.err != nil {
+		return firewall.FirewallState{}, src.err
+	}
+	return src.db.SavedRows()
 }
 
 type firewallOpen func(statePath string) (*store.FirewallDB, store.FirewallSettled, error)
@@ -56,7 +88,8 @@ func (j *firewallJournal) start(statePath string, open firewallOpen) (*store.Fir
 			j.setAside = kept
 		}
 	}
-	j.err = err
+	root, _ := os.Stat(statePath)
+	j.reader.Store(&firewallRowSource{path: statePath, root: root, db: db, err: err})
 	if err != nil {
 		return nil, settled, err
 	}
@@ -95,7 +128,10 @@ func (j *firewallJournal) repairCopy() {
 func (j *firewallJournal) status() (setAside string, err error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.setAside, j.err
+	if src := j.reader.Load(); src != nil {
+		return j.setAside, src.err
+	}
+	return j.setAside, nil
 }
 
 // record reads one action. open lists those without a settled outcome.
@@ -119,13 +155,16 @@ func (j *firewallJournal) open() ([]firewall.JournalRecord, error) {
 
 // copyTo writes the files of a backup. The lock keeps the database from being
 // opened while nobody but the copy holds it.
-func (j *firewallJournal) copyTo(statePath, dir string) error {
+func (j *firewallJournal) copyTo(statePath, dir string, pin func() error) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.db == nil {
+		if err := pin(); err != nil {
+			return err
+		}
 		return store.CopyFirewallFiles(statePath, dir)
 	}
-	return j.db.SnapshotArchive(dir)
+	return j.db.SnapshotWithLedger(dir, pin)
 }
 
 func (j *firewallJournal) close() {
@@ -137,6 +176,7 @@ func (j *firewallJournal) close() {
 		return
 	}
 	j.closed = true
+	j.reader.Store(nil)
 	// Leave the marker for the next process. No old timer may write to
 	// the files after we give up the database and the state lock.
 	firewallDeadmanArmed = nil

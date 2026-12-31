@@ -176,7 +176,7 @@ func TestUpgradeHealthGateRollsBackRunningDaemon(t *testing.T) {
 				binary := filepath.Join(installDir, "csm")
 				packageBinary := filepath.Join(dir, "new")
 				for path, version := range map[string]string{binary: "1.0.0", packageBinary: "2.0.0"} {
-					writeDeployTestFile(t, path, "#!/bin/bash\ncase \"$1\" in\nversion) echo 'csm "+version+"';;\nrehash) echo 'rehash "+version+"' >> \"$TEST_EVENTS\";;\ndoctor) [ \"$TEST_FAILURE\" != doctor ];;\ninstall) echo shield >> \"$TEST_EVENTS\"; exit 1;;\nesac\n")
+					writeDeployTestFile(t, path, "#!/bin/bash\ncase \"$1\" in\ncapabilities) echo status.json.v1;;\nversion) echo 'csm "+version+"';;\nrehash) echo 'rehash "+version+"' >> \"$TEST_EVENTS\";;\ndoctor) [ \"$TEST_FAILURE\" != doctor ];;\ninstall) echo shield >> \"$TEST_EVENTS\"; exit 1;;\nesac\n")
 					if err := os.Chmod(path, 0o700); err != nil {
 						t.Fatal(err)
 					}

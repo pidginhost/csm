@@ -150,7 +150,7 @@ func TestLoadFullBlockStateMultipleEntries(t *testing.T) {
 		{"ip": "10.0.0.2", "reason": "rate limit", "expires_at": time.Now().Add(24 * time.Hour).Format(time.RFC3339Nano)},
 	})
 
-	blocks := loadFullBlockState(dir)
+	blocks := mustLoadFullBlockState(t, dir)
 	if len(blocks) != 2 {
 		t.Fatalf("expected 2 entries, got %d", len(blocks))
 	}
@@ -182,7 +182,7 @@ func TestLoadFullBlockStateLegacyDoesNotOverrideEngineState(t *testing.T) {
 		},
 	})
 
-	blocks := loadFullBlockState(dir)
+	blocks := mustLoadFullBlockState(t, dir)
 	entry, ok := blocks["203.0.113.70"]
 	if !ok {
 		t.Fatal("expected 203.0.113.70 in block map")
@@ -207,7 +207,7 @@ func TestLoadFullBlockStateLegacyOnlyActive(t *testing.T) {
 		},
 	})
 
-	got := loadFullBlockState(state)
+	got := mustLoadFullBlockState(t, state)
 	entry, ok := got["203.0.113.80"]
 	if !ok {
 		t.Fatal("expected 203.0.113.80 from legacy file")
@@ -348,7 +348,7 @@ func TestLoadFullBlockStateEmptyLegacyFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(state, "blocked_ips.json"), []byte(`{"ips":[]}`), 0644); err != nil {
 		t.Fatal(err)
 	}
-	got := loadFullBlockState(state)
+	got := mustLoadFullBlockState(t, state)
 	if len(got) != 0 {
 		t.Errorf("empty legacy file should yield empty map, got %+v", got)
 	}
@@ -373,7 +373,7 @@ func TestLoadFullBlockStateLegacyPermanentViaYearOne(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := loadFullBlockState(state)
+	got := mustLoadFullBlockState(t, state)
 	entry, ok := got["203.0.113.99"]
 	if !ok {
 		t.Fatal("expected 203.0.113.99")

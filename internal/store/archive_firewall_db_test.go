@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/safepath"
 	bolt "go.etcd.io/bbolt"
 	bolterrors "go.etcd.io/bbolt/errors"
 )
@@ -118,7 +119,7 @@ func TestArchiveHasJournalSnapshot(t *testing.T) {
 	source := journalHost(t, "source")
 	live := openTestJournal(t, filepath.Join(source, "firewall"))
 	held := exportHost(t, source, func(o *ExportOptions) {
-		o.CopyFirewall = live.SnapshotArchive
+		o.CopyFirewall = live.SnapshotWithLedger
 	})
 	if open, err := live.OpenFirewallActions(); err != nil || len(open) != 1 {
 		t.Fatalf("the export changed the live journal: %v, %v", open, err)
@@ -377,7 +378,7 @@ func TestExportJournalFaults(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	for _, failure := range []error{syscall.ENOSPC, errors.Join(errDamagedJournal, syscall.ENOSPC)} {
 		dst := filepath.Join(t.TempDir(), "snapshot.csmbak")
-		_, err = db.Export(ExportOptions{StatePath: source, DstPath: dst, Manifest: defaultManifest(), CopyFirewall: func(dir string) error {
+		_, err = db.Export(ExportOptions{StatePath: source, DstPath: dst, Manifest: defaultManifest(), CopyFirewall: func(dir string, _ func() error) error {
 			return errors.Join(os.WriteFile(filepath.Join(dir, FirewallJournalName), []byte("partial"), 0o600), failure)
 		}})
 		if left, readErr := os.ReadDir(filepath.Dir(dst)); !errors.Is(err, syscall.ENOSPC) || readErr != nil || len(left) != 0 {
@@ -393,7 +394,7 @@ func TestExportDamagedOpenJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	archive := exportHost(t, source, func(o *ExportOptions) {
-		o.CopyFirewall = live.SnapshotArchive
+		o.CopyFirewall = live.SnapshotWithLedger
 	})
 	names := archiveEntryNames(t, archive)
 	if names[stateEntryPrefix+FirewallJournalPath] || !names["state/firewall/state.json"] {
@@ -439,12 +440,12 @@ func TestExportJournalAppearsDuringExport(t *testing.T) {
 	}
 	archive := exportHost(t, dir, func(o *ExportOptions) {
 		o.RulesPath = rules
-		o.CopyFirewall = func(out string) error {
+		o.CopyFirewall = func(out string, pin func() error) error {
 			live := openTestJournal(t, filepath.Join(dir, "firewall"))
 			if err := live.BeginFirewallAction(journalRecord("open", time.Now())); err != nil {
 				t.Fatal(err)
 			}
-			return live.SnapshotArchive(out)
+			return live.SnapshotWithLedger(out, pin)
 		}
 	})
 	names := archiveEntryNames(t, archive)
@@ -467,7 +468,7 @@ func TestExportJournalAliasCheckFailure(t *testing.T) {
 	out := t.TempDir()
 	_, err = db.Export(ExportOptions{
 		StatePath: dir, RulesPath: rules, DstPath: filepath.Join(out, "backup"),
-		CopyFirewall: func(string) error {
+		CopyFirewall: func(string, func() error) error {
 			// A later lookup cannot tell whether the rule file is the journal.
 			return os.Symlink(FirewallJournalName, filepath.Join(dir, FirewallJournalPath))
 		},
@@ -491,7 +492,7 @@ func TestExportRejectsBrokenJournalCopy(t *testing.T) {
 	_, err = db.Export(ExportOptions{
 		StatePath: dir,
 		DstPath:   filepath.Join(out, "backup"),
-		CopyFirewall: func(out string) error {
+		CopyFirewall: func(out string, _ func() error) error {
 			writeTornBoltFile(t, filepath.Join(out, FirewallJournalName))
 			return nil
 		},
@@ -562,7 +563,7 @@ func TestExportJournalSnapshotCollision(t *testing.T) {
 	_, err = db.Export(ExportOptions{
 		StatePath: dir,
 		DstPath:   filepath.Join(t.TempDir(), "backup"),
-		CopyFirewall: func(out string) error {
+		CopyFirewall: func(out string, _ func() error) error {
 			if writeErr := os.WriteFile(filepath.Join(out, FirewallJournalName), []byte("prior"), 0o600); writeErr != nil {
 				return writeErr
 			}
@@ -851,7 +852,7 @@ func TestLiveExportIgnoresAnEditedCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := settledHost(t, "target")
-	if err = importHost(exportHost(t, source, func(o *ExportOptions) { o.CopyFirewall = live.SnapshotArchive }), target, "all"); err != nil {
+	if err = importHost(exportHost(t, source, func(o *ExportOptions) { o.CopyFirewall = live.SnapshotWithLedger }), target, "all"); err != nil {
 		t.Fatal(err)
 	}
 	wantHost(t, target, "saved", "saved")
@@ -870,5 +871,55 @@ func TestExportLeavesOutUnfinishedFiles(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(target, name)); (err == nil) != want {
 			t.Errorf("%s: %v, want present %v", name, err, want)
 		}
+	}
+}
+
+func TestExportRefusesStaleCopiesAfterLiveSnapshotDamage(t *testing.T) {
+	for _, fault := range []string{"history", "page", "page during a save"} {
+		t.Run(fault, func(t *testing.T) {
+			dir := settledHost(t, "before")
+			main := openStateLedger(t, dir)
+			fw, _, err := OpenFirewall(dir, noMark)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = fw.Close() }()
+			firewallCopyWrite = func(*safepath.Dir, string, []byte) error { return syscall.ENOSPC }
+			t.Cleanup(func() { firewallCopyWrite = nil })
+			settleHost{path: dir}.save(t, fw, oneBlock("after"))
+			firewallCopyWrite = nil
+			if fault == "history" {
+				if err = fw.db.Update(func(tx *bolt.Tx) error { return tx.DeleteBucket(journalOrder) }); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				// Damage a page the writer already loaded and the snapshot must validate.
+				file, openErr := os.OpenFile(filepath.Join(dir, FirewallJournalPath), os.O_RDWR, 0)
+				if openErr != nil {
+					t.Fatal(openErr)
+				}
+				defer func() { _ = file.Close() }()
+				info, statErr := file.Stat()
+				if statErr != nil {
+					t.Fatal(statErr)
+				}
+				meta, readErr := latestSnapshotMeta(file, info.Size())
+				if readErr != nil || meta.freelist >= meta.pages {
+					t.Fatalf("no freelist: %+v, %v", meta, readErr)
+				}
+				if _, err = file.WriteAt(make([]byte, meta.pageSize), int64(meta.freelist)*meta.pageSize); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if fault == "page during a save" {
+				// commitRowsLocked invalidates this cache before its write.
+				fw.rows.Store(nil)
+			}
+			archive := filepath.Join(t.TempDir(), "backup")
+			_, err = main.Export(ExportOptions{StatePath: dir, DstPath: archive, CopyFirewall: fw.SnapshotWithLedger})
+			if _, statErr := os.Stat(archive); !errors.Is(err, errDamagedJournal) || !os.IsNotExist(statErr) {
+				t.Fatalf("export fell back to the stale list: %v, archive: %v", err, statErr)
+			}
+		})
 	}
 }

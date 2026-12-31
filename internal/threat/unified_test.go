@@ -124,7 +124,7 @@ func TestLoadFullBlockStatePrefersEngineStateOverStaleStore(t *testing.T) {
 		t.Fatalf("BlockIP: %v", err)
 	}
 
-	m := loadFullBlockState(dir)
+	m := mustLoadFullBlockState(t, dir)
 	if m["203.0.113.1"] == nil {
 		t.Error("live engine-state block missing from result")
 	}
@@ -349,7 +349,7 @@ func writeEngineBlockState(t *testing.T, statePath string, blocked []map[string]
 func TestLoadFullBlockStateMissingIsEmpty(t *testing.T) {
 	// No state files; globals are unset in tests. loadFullBlockState
 	// should return an empty map without panicking.
-	got := loadFullBlockState(t.TempDir())
+	got := mustLoadFullBlockState(t, t.TempDir())
 	if got == nil {
 		t.Fatal("loadFullBlockState returned nil (want empty map)")
 	}
@@ -370,7 +370,7 @@ func TestLoadFullBlockStatePermanent(t *testing.T) {
 	}
 	writeBlockedIPsFile(t, state, ips)
 
-	got := loadFullBlockState(state)
+	got := mustLoadFullBlockState(t, state)
 	entry, ok := got["1.2.3.4"]
 	if !ok {
 		t.Fatal("expected 1.2.3.4 in block map")
@@ -395,7 +395,7 @@ func TestLoadFullBlockStateTemporary(t *testing.T) {
 		},
 	}
 	writeBlockedIPsFile(t, state, ips)
-	got := loadFullBlockState(state)
+	got := mustLoadFullBlockState(t, state)
 	entry, ok := got["5.6.7.8"]
 	if !ok {
 		t.Fatal("expected 5.6.7.8 in block map")
@@ -417,7 +417,7 @@ func TestLoadFullBlockStateExpiredSkipped(t *testing.T) {
 		},
 	}
 	writeBlockedIPsFile(t, state, ips)
-	got := loadFullBlockState(state)
+	got := mustLoadFullBlockState(t, state)
 	if _, ok := got["8.8.8.8"]; ok {
 		t.Error("expired entry should be skipped")
 	}
@@ -428,7 +428,7 @@ func TestLoadFullBlockStateMalformedJSON(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(state, "blocked_ips.json"), []byte("not json"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	got := loadFullBlockState(state)
+	got := mustLoadFullBlockState(t, state)
 	if len(got) != 0 {
 		t.Errorf("malformed JSON should yield empty, got %+v", got)
 	}
@@ -535,7 +535,7 @@ func TestLoadFullBlockStateFromEngineState(t *testing.T) {
 		{"ip": "203.0.113.5", "reason": "test-block", "expires_at": time.Time{}.Format(time.RFC3339Nano)},
 	})
 
-	blocks := loadFullBlockState(dir)
+	blocks := mustLoadFullBlockState(t, dir)
 	if entry, ok := blocks["203.0.113.5"]; !ok {
 		t.Error("expected entry from engine state")
 	} else if !entry.permanent {

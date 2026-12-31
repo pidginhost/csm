@@ -18,6 +18,32 @@ type Dir struct {
 	file *os.File
 }
 
+// DirExists distinguishes a new directory from unavailable storage.
+// A missing target anywhere along a configured alias also returns ENOENT,
+// so check the first existing component without following its last link.
+func DirExists(path string) (bool, error) {
+	root := filepath.Clean(path)
+	for name := root; ; name = filepath.Dir(name) {
+		info, err := os.Lstat(name)
+		if os.IsNotExist(err) && name != filepath.Dir(name) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			info, err = os.Stat(name)
+			if err != nil {
+				return false, fmt.Errorf("following directory link %s: %w", name, err)
+			}
+		}
+		if !info.IsDir() {
+			return false, fmt.Errorf("%s is not a directory", name)
+		}
+		return name == root, nil
+	}
+}
+
 // OpenDir opens an operator-controlled root. Its ancestors must be trusted;
 // use OpenTarget to traverse anything beneath it controlled by an account.
 func OpenDir(path string) (*Dir, error) {
@@ -43,7 +69,7 @@ func OpenDirNoFollow(path string) (*Dir, error) {
 		return root, nil
 	}
 	defer func() { _ = root.Close() }()
-	return root.walk(strings.TrimPrefix(path, "/"), false)
+	return root.Walk(strings.TrimPrefix(path, "/"))
 }
 
 func (d *Dir) Close() error { return d.file.Close() }
@@ -66,7 +92,11 @@ func (d *Dir) ReadDir() ([]os.DirEntry, error) { return d.file.ReadDir(-1) }
 func (d *Dir) ReadDirN(n int) ([]os.DirEntry, error) { return d.file.ReadDir(n) }
 
 // Walk opens a descendant directory one no-follow component at a time.
-func (d *Dir) Walk(relative string) (*Dir, error) { return d.walk(relative, false) }
+func (d *Dir) Walk(relative string) (*Dir, error) { return d.walk(relative, 0) }
+
+// WalkPrivate creates missing parents with owner-only permissions and
+// syncs each directory entry before opening the next component.
+func (d *Dir) WalkPrivate(relative string) (*Dir, error) { return d.walk(relative, 0700) }
 
 // SameFile reports whether two pinned handles name the same directory.
 func (d *Dir) SameFile(other *Dir) (bool, error) {
@@ -257,12 +287,16 @@ func OpenTargetIn(root *Dir, relative string, createParents bool) (*Target, erro
 	if err := validTarget(relative); err != nil {
 		return nil, err
 	}
-	held, err := root.walk(".", false)
+	held, err := root.Walk(".")
 	if err != nil {
 		return nil, err
 	}
 	relDir := filepath.Dir(relative)
-	parent, err := held.walk(relDir, createParents)
+	var mode uint32
+	if createParents {
+		mode = 0755 // public document roots need traversable parents
+	}
+	parent, err := held.walk(relDir, mode)
 	if err != nil {
 		_ = held.Close()
 		return nil, err
@@ -281,7 +315,7 @@ func (t *Target) Check() error {
 			return err
 		}
 	}
-	current, err := t.root.walk(t.relDir, false)
+	current, err := t.root.Walk(t.relDir)
 	if err != nil {
 		return fmt.Errorf("restore parent changed: %w", err)
 	}
@@ -300,7 +334,7 @@ func (t *Target) Check() error {
 	return nil
 }
 
-func (d *Dir) walk(relative string, create bool) (*Dir, error) {
+func (d *Dir) walk(relative string, mode uint32) (*Dir, error) {
 	fd, err := unix.Openat(fileFD(d.file), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	runtime.KeepAlive(d)
 	if err != nil {
@@ -316,10 +350,9 @@ func (d *Dir) walk(relative string, create bool) (*Dir, error) {
 			return nil, fmt.Errorf("invalid directory component %q", name)
 		}
 		next, openErr := current.OpenFile(name, os.O_RDONLY|unix.O_DIRECTORY, 0)
-		if os.IsNotExist(openErr) && create {
-			// Public document roots need traversable parents. A concurrent
-			// creator is harmless only if the no-follow open accepts its inode.
-			mkdirErr := unix.Mkdirat(fileFD(current.file), name, 0755)
+		if os.IsNotExist(openErr) && mode != 0 {
+			// A concurrent creator is harmless only if the no-follow open accepts its inode.
+			mkdirErr := unix.Mkdirat(fileFD(current.file), name, mode)
 			runtime.KeepAlive(current)
 			if mkdirErr != nil && mkdirErr != unix.EEXIST {
 				_ = current.Close()
@@ -329,7 +362,7 @@ func (d *Dir) walk(relative string, create bool) (*Dir, error) {
 		}
 		// A concurrent restore may have created the directory but not yet
 		// persisted its entry. Each successful restore needs its own sync.
-		if openErr == nil && create {
+		if openErr == nil && mode != 0 {
 			if syncErr := current.Sync(); syncErr != nil {
 				_ = next.Close()
 				openErr = syncErr

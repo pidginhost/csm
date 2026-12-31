@@ -212,3 +212,13 @@ func TestClockResetMovesPendingRollbackOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestPrepareClockResetRefusesDanglingLink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink(filepath.Join(dir, "absent"), filepath.Join(dir, "firewall")); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareClockReset(dir, nil, time.Hour, time.Now()); err == nil {
+		t.Fatal("treated an unavailable firewall as missing")
+	}
+}

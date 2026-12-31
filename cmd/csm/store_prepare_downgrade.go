@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/pidginhost/csm/internal/safepath"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -17,7 +18,11 @@ func runStorePrepareDowngrade(statePath string) (string, error) {
 	if isDaemonLive() {
 		return "", errRestoreDaemonLive
 	}
-	if _, err := os.Stat(statePath); os.IsNotExist(err) {
+	exists, err := safepath.DirExists(statePath)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
 		return "nothing was saved on this host yet", nil
 	}
 	lock, err := acquireStoppedDaemonStateLock(statePath)

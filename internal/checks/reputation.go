@@ -1153,6 +1153,8 @@ func loadAllBlockedIPs(statePath string) map[string]bool {
 	fwState, err := firewall.LoadRows(statePath)
 	if err != nil && !errors.Is(err, firewall.ErrStateUninitialized) {
 		fmt.Fprintf(os.Stderr, "reputation: saved firewall blocks unavailable, alert suppression degraded: %v\n", err)
+		// The tracker cannot rule out an unverified firewall row.
+		return blocked
 	}
 	now := time.Now()
 	for _, entry := range fwState.Blocked {

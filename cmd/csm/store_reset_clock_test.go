@@ -450,3 +450,49 @@ func TestStoreResetClockUsesGlobalConfigPaths(t *testing.T) {
 		t.Fatalf("preview with a past clock in the drop-in: %v: %s", err, out)
 	}
 }
+
+func TestStoreResetClockKeepsMarkerUntilLedgerCanBeChecked(t *testing.T) {
+	recordActions(t)
+	at := time.Now().UTC().Round(0)
+	const back = time.Hour
+	dir := aheadState(t, at, back)
+	read := func() (admission.ClockReading, error) { return admission.ClockReading{Wall: at}, nil }
+	result, err := runStoreResetClock(dir, true, false, read, clockIsSynchronized)
+	if err == nil || result.Done {
+		t.Fatalf("malformed clock reading applied: %+v, %v", result, err)
+	}
+	if pending, err := firewall.ClockResetPending(dir); err != nil || !pending {
+		t.Fatalf("missing marker after a failed ledger write: %t, %v", pending, err)
+	}
+	if _, err := runStoreResetClock(dir, false, false, read, clockIsSynchronized); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := firewall.ClockResetPending(dir); err != nil || pending {
+		t.Fatalf("did not abandon uncommitted reset: %t, %v", pending, err)
+	}
+	if !savedAdmissionClock(t, dir).Equal(at.Add(back)) || !blockExpiry(t, dir).Equal(at.Add(back+time.Hour)) {
+		t.Fatal("failed ledger write moved the saved clock or expiry")
+	}
+}
+
+func TestStoreResetClockRefusesLinkedMissingFirewall(t *testing.T) {
+	recordActions(t)
+	at := time.Now().Round(0).UTC()
+	dir := aheadState(t, at, time.Hour)
+	fw := filepath.Join(dir, "firewall")
+	if err := os.Rename(fw, fw+".original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fw+".missing", fw); err != nil {
+		t.Fatal(err)
+	}
+	read := func() (admission.ClockReading, error) {
+		return admission.ClockReading{Wall: at, BootID: resetClockBoot, SinceBoot: time.Hour}, nil
+	}
+	if res, err := runStoreResetClock(dir, true, false, read, clockIsSynchronized); err == nil || res.Done {
+		t.Errorf("reset with unavailable firewall: %+v, %v", res, err)
+	}
+	if got := savedAdmissionClock(t, dir); !got.Equal(at.Add(time.Hour)) {
+		t.Errorf("ledger moved to %v", got)
+	}
+}

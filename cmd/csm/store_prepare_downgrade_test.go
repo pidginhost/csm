@@ -160,3 +160,16 @@ func TestCapabilitiesNameTheFirewallFormat(t *testing.T) {
 		t.Fatalf("%d tokens name a firewall database format", found)
 	}
 }
+
+func TestPrepareDowngradeRejectsDanglingStateLink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state")
+	if err := os.Symlink(filepath.Join(dir, "missing"), path); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{path, path + "/", filepath.Join(path, "state")} {
+		if note, err := runStorePrepareDowngrade(dir); err == nil {
+			t.Errorf("unreachable state path %s approved: %s", dir, note)
+		}
+	}
+}

@@ -392,8 +392,9 @@ func (d *Daemon) openUnusedFirewall(open firewallOpen) {
 		return
 	}
 	_, settled, err := d.fwJournal.start(d.cfg.StatePath, open)
-	d.noteFirewallSettled(settled, err == nil)
-	d.reportFirewallSettled()
+	if d.noteFirewallSettled(settled, err == nil) {
+		d.reportFirewallSettled()
+	}
 	if err != nil {
 		csmlog.Warn("firewall database unavailable", "err", err)
 	}
@@ -418,7 +419,8 @@ func (d *Daemon) reportFirewallSettled() {
 }
 
 // noteFirewallSettled keeps what an open found until startup reports it.
-func (d *Daemon) noteFirewallSettled(settled store.FirewallSettled, opened bool) {
+// A maintenance retry reports only its own finding.
+func (d *Daemon) noteFirewallSettled(settled store.FirewallSettled, opened bool) bool {
 	d.fwRowsLost = d.fwRowsLost || settled.StartedEmpty
 	if opened && settled.Imported {
 		csmlog.Info("firewall state taken over from state.json", "rows", settled.Rows)
@@ -450,6 +452,7 @@ func (d *Daemon) noteFirewallSettled(settled store.FirewallSettled, opened bool)
 	if lost != "" {
 		d.fwStateAside = lost
 	}
+	return finding != nil
 }
 
 func (d *Daemon) firewallStateSetAside() string {

@@ -1081,7 +1081,10 @@ func (d *Daemon) Run() error {
 	// Set before the firewall installs its release hook, which reads it.
 	d.stalwartUnban = newStalwartUnban(d)
 
-	// Start firewall engine if enabled
+	// Even with enforcement off, readers must see the result of opening
+	// the saved rows, including a failure until the next successful retry.
+	firewall.SetStateSource(d.fwJournal.readRows)
+	defer firewall.SetStateSource(store.ReadFirewallRows)
 	d.startFirewall()
 
 	// Settle any apply-confirmed window the restart interrupted. Must run
