@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Files on disk around the worker's side, for tests of the parsers alone.
@@ -173,6 +174,29 @@ func TestUpdateFailureKeepsTheDatabase(t *testing.T) {
 			}
 			onlyInstalled(t, dir, minimalMMDB)
 		})
+	}
+}
+
+// A killed update leaves up to a gigabyte behind. The next one removes that,
+// but not the files of an update that runs beside it.
+func TestUpdateRemovesWhatAKilledOneLeft(t *testing.T) {
+	url, _ := archiveServer(t, buildFakeTarGz("GeoLite2-City"))
+	dir := t.TempDir()
+	stale, active := filepath.Join(dir, ".geoip-1"), filepath.Join(dir, ".geoip-2")
+	old := time.Now().Add(-2 * time.Hour)
+	if err := errors.Join(os.Mkdir(stale, 0o700), os.WriteFile(filepath.Join(stale, "unpacked"), []byte("x"), 0o600),
+		os.Chtimes(stale, old, old), os.Mkdir(active, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	res := updateEditionWithURL(http.DefaultClient, dir, "a", "k", "GeoLite2-City", url)
+	if res.Status != "updated" {
+		t.Fatalf("%+v", res)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the old folder is still there: %v", err)
+	}
+	if _, err := os.Stat(active); err != nil {
+		t.Errorf("the folder of a running update: %v", err)
 	}
 }
 

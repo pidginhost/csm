@@ -26,6 +26,9 @@ const (
 	// it too, whatever the size of the .mmdb entry.
 	maxArchiveSize  = MaxDatabaseBytes + 16*1024*1024
 	downloadTimeout = 120 * time.Second
+	stagingPrefix   = ".geoip-"
+	// staleStagingAge is longer than any step of a running update.
+	staleStagingAge = time.Hour
 )
 
 // EditionResult reports the outcome of updating a single GeoLite2 edition.
@@ -137,9 +140,10 @@ func updateEdition(ctx context.Context, reader Reader, client *http.Client, dbDi
 		return EditionResult{Edition: edition, Status: "error", Err: fmt.Errorf("download too large: %d bytes (max %d)", getResp.ContentLength, maxDownloadSize)}
 	}
 
+	removeStaleStaging(dbDir)
 	// A CLI update and the daemon can run together. Neither may touch the
 	// other's files.
-	staging, err := os.MkdirTemp(dbDir, ".geoip-*")
+	staging, err := os.MkdirTemp(dbDir, stagingPrefix+"*")
 	if err != nil {
 		return EditionResult{Edition: edition, Status: "error", Err: fmt.Errorf("stage: %w", err)}
 	}
@@ -163,6 +167,17 @@ func updateEdition(ctx context.Context, reader Reader, client *http.Client, dbDi
 	}
 
 	return EditionResult{Edition: edition, Status: "updated"}
+}
+
+// removeStaleStaging removes what killed updates left in dbDir.
+func removeStaleStaging(dbDir string) {
+	entries, _ := os.ReadDir(dbDir) // A folder that cannot be read fails the update next.
+	for _, e := range entries {
+		info, err := e.Info()
+		if err == nil && strings.HasPrefix(e.Name(), stagingPrefix) && time.Since(info.ModTime()) > staleStagingAge {
+			_ = os.RemoveAll(filepath.Join(dbDir, e.Name()))
+		}
+	}
 }
 
 // verifyFile has reader check the database at path.
@@ -201,7 +216,7 @@ func unpackDownload(ctx context.Context, reader Reader, body io.Reader, staging,
 	if err != nil {
 		return err
 	}
-	_ = os.Remove(archivePath) // Free the space before the copy.
+	_, _ = archive.Close(), os.Remove(archivePath) // Free the space before the copy.
 	// The worker may still hold the descriptor it wrote to. Check and install
 	// a copy it never had.
 	return writeFile(dest, io.NewSectionReader(unpacked, 0, MaxDatabaseBytes+1), MaxDatabaseBytes)
