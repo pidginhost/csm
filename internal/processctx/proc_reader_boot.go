@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/pidginhost/csm/internal/bootclock"
 )
 
 // bootTimeCache caches the host boot time per proc root.
@@ -29,21 +31,25 @@ func (r *ProcReader) bootTime() (time.Time, bool) {
 	return c.t, c.ok
 }
 
-// StartIdentity pairs the kernel boot ID with the process start offset.
+// StartIdentity pairs the boot clock's origin with the local process start offset.
 // Subtract the same cached btime that ReadStartedAt added. Another reader
-// can see a different whole second for the same boot. The offset counts from
-// the kernel's boot, so with the host's id in a container a process that takes
-// over a pid after a restart still has a later one.
-func (r *ProcReader) StartIdentity(started time.Time) (bootID string, offset time.Duration) {
+// can see a different whole second for the same boot. Even when the ID is
+// unreadable the offset can still be compared with the boot-time clock.
+func (r *ProcReader) StartIdentity(started time.Time) (bootclock.Origin, time.Duration) {
 	boot, ok := r.bootTime()
 	if !ok || started.Before(boot) {
-		return "", 0
+		return bootclock.Origin{}, 0
 	}
-	data, err := os.ReadFile(filepath.Join(r.root, "sys/kernel/random/boot_id")) // #nosec G304 -- fixed kernel path under the proc root
-	if err != nil {
-		return "", 0
-	}
-	return strings.TrimSpace(string(data)), started.Sub(boot)
+	origin, _ := bootclock.ReadOrigin(r.root, os.ReadFile)
+	return origin, started.Sub(boot)
+}
+
+// StartOffsetsOverlap reports whether two host-relative ticks could name
+// the same instant. Linux rounds down after applying the namespace offset,
+// so the two tick boundaries can differ by less than one tick.
+func StartOffsetsOverlap(a, b time.Duration) bool {
+	tick := time.Second / time.Duration(clockTicksPerSecond())
+	return a >= 0 && b >= 0 && a-b < tick && b-a < tick
 }
 
 func readBootTime(statPath string) (time.Time, bool) {

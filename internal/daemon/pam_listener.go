@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,11 +17,13 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/bootclock"
 	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/health"
 	"github.com/pidginhost/csm/internal/obs"
+	"github.com/pidginhost/csm/internal/processctx"
 )
 
 const pamSocketPath = "/var/run/csm/pam.sock"
@@ -577,26 +580,24 @@ func isInfraIP(ip string, infraNets []string) bool {
 	return checks.IsInfraIP(ip, infraNets)
 }
 
-// pamBootID names this boot: a pid and a clock reading from the module name
-// one event only within it. The clock reading is wall time, so the host's id,
-// which a container may show, still tells events apart. Tests replace it.
-var pamBootID = sync.OnceValue(func() string { return readPAMBootID(pamBootIDPath) })
+// The module's wall clock can repeat after a correction. PID 1 starts
+// again when a container reuses its PIDs on the same host boot, but
+// continues through a restart of CSM alone.
+var pamBootID = sync.OnceValue(func() string { return readPAMBootID("/proc") })
 
-const pamBootIDPath = "/proc/sys/kernel/random/boot_id"
-
-func readPAMBootID(path string) string {
-	data, err := os.ReadFile(path) // #nosec G304 -- fixed procfs path; tests pass a temp file.
+func readPAMBootID(root string) string {
+	origin, err := bootclock.ReadOrigin(root, os.ReadFile)
 	if err != nil {
 		return ""
 	}
-	id := strings.TrimSpace(string(data))
-	if len(id) != 36 || strings.Trim(id, "0123456789abcdef-") != "" {
-		return ""
+	id := origin.TimeID()
+	// With a restricted procfs we still have the kernel boot identity.
+	stat, err := os.ReadFile(filepath.Join(root, "1/stat")) // #nosec G304 -- fixed procfs path under the daemon's proc root
+	if err != nil {
+		return id
 	}
-	for i := range id {
-		if (i == 8 || i == 13 || i == 18 || i == 23) != (id[i] == '-') {
-			return ""
-		}
+	if start, ok := processctx.ProcStartOffset(stat); ok {
+		return id + ":" + strconv.FormatInt(int64(start), 10)
 	}
 	return id
 }

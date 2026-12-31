@@ -3,6 +3,7 @@ package daemon
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,6 +57,37 @@ func TestPAMFailurePIDReuseKeepsDistinctObservations(t *testing.T) {
 	}
 }
 
+// A clock correction can repeat the module's wall timestamp. Restarting
+// the container also reuses PIDs while the host's boot ID stays the same.
+func TestPAMObservationAfterContainerRestart(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "sys/kernel/random/boot_id")
+	for _, dir := range []string{filepath.Dir(path), filepath.Join(root, "1")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, []byte(testPAMBootID), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previous := pamBootID
+	t.Cleanup(func() { pamBootID = previous })
+	event := func(initTick string) alert.Observation {
+		t.Helper()
+		stat := "1 (init) S " + strings.Repeat("0 ", 18) + initTick + "\n"
+		if err := os.WriteFile(filepath.Join(root, "1/stat"), []byte(stat), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		id := readPAMBootID(root)
+		pamBootID = func() string { return id }
+		return pamObservation("42", "1790000000.100000000")
+	}
+	a, again, b := event("100"), event("100"), event("900")
+	if a.Stream == "" || b.Stream == "" || again != a || a.Stream == b.Stream || a.Cursor != b.Cursor || !a.ObservedAt.Equal(b.ObservedAt) {
+		t.Fatalf("same event before and after a daemon restart: %+v, %+v, then a different container: %+v", a, again, b)
+	}
+}
+
 // A line from an older module, or with an identity that does not parse,
 // still counts but carries no observation.
 func TestPAMFailureWithoutIdentityHasNoObservation(t *testing.T) {
@@ -92,7 +124,7 @@ func TestPAMFailureWithoutBootIDHasNoObservation(t *testing.T) {
 	}
 }
 
-// The boot identity is the kernel's boot UUID; anything else is no identity.
+// Without a readable PID 1 the kernel boot UUID still names the stream.
 func TestReadPAMBootID(t *testing.T) {
 	for content, want := range map[string]string{
 		testPAMBootID + "\n":                     testPAMBootID,
@@ -102,15 +134,19 @@ func TestReadPAMBootID(t *testing.T) {
 		"6f1d7b0e-2c4a4-f3e-9b8a-1c2d3e4f5a6b\n": "",
 		"6f1d7b0e 2c4a 4f3e 9b8a 1c2d3e4f5a6b\n": "",
 	} {
-		path := filepath.Join(t.TempDir(), "boot_id")
+		root := t.TempDir()
+		path := filepath.Join(root, "sys/kernel/random/boot_id")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := readPAMBootID(path); got != want {
+		if got := readPAMBootID(root); got != want {
 			t.Errorf("boot id from %q = %q, want %q", content, got, want)
 		}
 	}
-	if got := readPAMBootID(filepath.Join(t.TempDir(), "missing")); got != "" {
+	if got := readPAMBootID(t.TempDir()); got != "" {
 		t.Errorf("missing boot id = %q", got)
 	}
 }

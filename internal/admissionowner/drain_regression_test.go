@@ -3,8 +3,6 @@ package admissionowner
 import (
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -440,13 +438,10 @@ func TestOwnerIngressUsesTheWallSampleInstant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := withTestRegistry(t)
 		f := newOwnerFixture(t)
-		path := filepath.Join(t.TempDir(), "boot_id")
-		if err := os.WriteFile(path, []byte(testBoot), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		root := clockProcRoot(t, testBoot)
 		opts := f.options()
 		opts.Clock = func() (admission.ClockReading, error) {
-			r, err := readClock(path, time.Now, func() (time.Duration, error) {
+			r, err := readClock(root, time.Now, func() (time.Duration, error) {
 				time.Sleep(2 * time.Second)
 				host, err := f.host.clock()
 				return host.SinceBoot, err

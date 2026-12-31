@@ -382,8 +382,8 @@ func TestLogBacklogsAreReadInTheOrderWritten(t *testing.T) {
 	})
 }
 
-// After the host itself went down the last positions may be missing from the
-// disk, so lines from around the saved time are not trusted to be new.
+// The last positions can be lost when the host crashes. Killing a container
+// leaves the host's pending writes intact.
 func TestLogBacklogAfterAHostCrash(t *testing.T) {
 	boot := filepath.Join(t.TempDir(), "boot_id")
 	old := bootIDPath
@@ -392,10 +392,12 @@ func TestLogBacklogAfterAHostCrash(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		killed bool
+		boot   string
 		want   []string
 	}{
-		{"crash", true, []string{"later"}},
-		{"clean reboot", false, []string{"at once", "later"}},
+		{"crash", true, "two", []string{"later"}},
+		{"clean reboot", false, "two", []string{"at once", "later"}},
+		{"container killed", true, "one", []string{"at once", "later"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -406,7 +408,7 @@ func TestLogBacklogAfterAHostCrash(t *testing.T) {
 				h.write("log", stamped(time.Now(), "at once"))
 				time.Sleep(2 * time.Minute)
 				h.write("log", stamped(time.Now(), "later"))
-				h.must(os.WriteFile(boot, []byte("two\n"), 0o600))
+				h.must(os.WriteFile(boot, []byte(tc.boot+"\n"), 0o600))
 				h.watch(true, nil, "log")
 				var got []string
 				for _, l := range h.lines {

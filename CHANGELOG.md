@@ -39,9 +39,13 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - On a quiet server, a mail, SSH, FTP or haproxy journal entry is no longer sometimes held back until another program logs something.
 - After a reboot and a clock correction, CSM no longer counts journal entries twice or misses new login attempts while catching up.
 - Enabling or disabling PHP Shield restarts all affected PHP-FPM services that share their settings.
+- Restarting a container or resetting the saved clock no longer delays automatic blocks or ends temporary blocks early.
 
 ### Security
 
+- The priority PHP scan catches files changed during a clock correction across a container restart.
+- In containers, CSM only alerts on FTP failures until it can confirm that pure-ftpd read the current settings.
+- CSM keeps separate PAM login failures distinct across container restarts even when their timestamps match.
 - PHP content checks now read files in any text encoding.
 - Install and deploy instructions now download scripts to a new private folder and run only a complete copy you reviewed.
 - With automatic quarantine on, CSM now quarantines WordPress backdoor plugins that create a hidden administrator. Delete the unknown administrator yourself.
