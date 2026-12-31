@@ -13,7 +13,7 @@ func TestFirewallMutationCoverage(t *testing.T) {
 	for _, name := range []string{
 		"Apply", "MarkBlockActionsUnverified", "RefreshDOSExemptSets", "UpdateCloudflareSet",
 	} {
-		if !slices.Contains(firewallMutations, name) {
+		if firewallMutations[name] == "" {
 			t.Errorf("firewall mutation %s is not watched", name)
 		}
 	}

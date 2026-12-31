@@ -17,19 +17,72 @@ import (
 	"github.com/pidginhost/csm/internal/sourcewalk"
 )
 
-// firewallMutations are the firewall engine's methods that change what is
-// blocked or allowed. A call to one of these names outside the firewall
-// package, or a reference that hands the method on as a value, is a
-// firewall call site.
-var firewallMutations = []string{
-	"AllowIP", "AllowIPPort", "Apply", "ApplyBlockBatch", "BlockIP", "BlockIPForUndo", "BlockIPForce",
-	"BlockIPForcePreserveLifetime", "BlockIPOutcome", "BlockIPOutcomeWithFindingID", "BlockIPRequest",
-	"BlockSubnet", "BlockSubnetRequest", "BlockSubnetWithFindingID", "CleanExpiredAllows",
-	"CleanExpiredSubnets", "FlushBlocked", "LengthenBlockIfUnchanged", "LengthenBlockWithFindingID", "LiftBlockActions", "LiftBlockIfUnchanged", "MarkBlockActionsUnverified", "PromoteToPermanentBlock", "PromoteToPermanentBlockWithFindingID",
-	"RefreshDOSExemptSets",
-	"RemoveAllowIP", "RemoveAllowIPBySource", "RemoveAllowIPPort", "RemoveBlockActionRows",
-	"RestoreAllowIfUnchanged", "RestoreBlockIfUnchanged", "RetireBlockActions", "TempAllowIP", "UnbanIP", "UnblockIP",
-	"UnblockIPForUndo", "UnblockSubnet", "UnblockSubnetIfUnchanged", "UndoJournaled", "UpdateCloudflareSet",
+// What records a firewall change, so an operator can later ask why it
+// happened and whether it finished.
+const (
+	recordLedger  = "ledger"  // the admission ledger, before the engine is called
+	recordJournal = "journal" // the engine's action journal
+	recordExpiry  = "expiry"  // none: the end time is part of the original action
+	recordStartup = "startup" // none: saved rows are checked against the ledger and the clock
+	recordRefresh = "refresh" // none: a downloaded list replaces its own set
+)
+
+// firewallMutations maps each firewall engine method that changes the
+// firewall or its saved rows to what records the change. A call to one of
+// these names outside the firewall package, or a reference that hands the
+// method on as a value, is a firewall call site.
+// TestFirewallMutationsHaveRecorders finds the methods in the engine.
+var firewallMutations = map[string]string{
+	"ApplyBlockBatch":            recordLedger,
+	"LiftBlockActions":           recordLedger,
+	"MarkBlockActionsUnverified": recordLedger,
+	"RetireBlockActions":         recordLedger,
+
+	"AllowIP":                              recordJournal,
+	"AllowIPPort":                          recordJournal,
+	"Apply":                                recordJournal,
+	"BlockIP":                              recordJournal,
+	"BlockIPForUndo":                       recordJournal,
+	"BlockIPForce":                         recordJournal,
+	"BlockIPForcePreserveLifetime":         recordJournal,
+	"BlockIPOutcome":                       recordJournal,
+	"BlockIPOutcomeWithFindingID":          recordJournal,
+	"BlockIPRequest":                       recordJournal,
+	"BlockSubnet":                          recordJournal,
+	"BlockSubnetRequest":                   recordJournal,
+	"BlockSubnetWithFindingID":             recordJournal,
+	"FlushBlocked":                         recordJournal,
+	"LengthenBlockIfUnchanged":             recordJournal,
+	"LengthenBlockWithFindingID":           recordJournal,
+	"LiftBlockIfUnchanged":                 recordJournal,
+	"PromoteToPermanentBlock":              recordJournal,
+	"PromoteToPermanentBlockWithFindingID": recordJournal,
+	"RemoveAllowIP":                        recordJournal,
+	"RemoveAllowIPBySource":                recordJournal,
+	"RemoveAllowIPPort":                    recordJournal,
+	"RestoreAllowIfUnchanged":              recordJournal,
+	"RestoreBlockIfUnchanged":              recordJournal,
+	"RestoreRuleset":                       recordJournal,
+	"TempAllowIP":                          recordJournal,
+	"UnbanIP":                              recordJournal,
+	"UnblockIP":                            recordJournal,
+	"UnblockIPForUndo":                     recordJournal,
+	"UnblockSubnet":                        recordJournal,
+	"UnblockSubnetIfUnchanged":             recordJournal,
+	"UndoJournaled":                        recordJournal,
+
+	"CleanExpiredAllows":  recordExpiry,
+	"CleanExpiredSubnets": recordExpiry,
+
+	"ReleaseClock":          recordStartup,
+	"RemoveBlockActionRows": recordStartup,
+	"RetimeBlocks":          recordStartup,
+	"SettleHeldRows":        recordStartup,
+
+	"RefreshChangedCountrySets": recordRefresh,
+	"RefreshCountrySets":        recordRefresh,
+	"RefreshDOSExemptSets":      recordRefresh,
+	"UpdateCloudflareSet":       recordRefresh,
 }
 
 // Site classes that are not admission entries.
@@ -62,6 +115,7 @@ var firewallSites = map[string]string{
 	"internal/checks/autoblock.go:lengthenRepeatBlock":                                       "permblock",
 	"internal/checks/autoblock.go:pruneExemptAutoSubnets":                                    "cleanup",
 	"internal/checks/central_lift.go:liftLegacyRow":                                          "cleanup",
+	"internal/daemon/admission.go:Daemon.admissionOptions":                                   "cleanup",
 	"internal/daemon/central_consume.go:Daemon.performCentralActionWithPeers":                "central",
 	"internal/daemon/control_firewall_batch.go:ControlListener.handleFirewallAllowFile":      "manual",
 	"internal/daemon/control_firewall_batch.go:ControlListener.handleFirewallApplyConfirmed": "manual",
@@ -72,6 +126,9 @@ var firewallSites = map[string]string{
 	"internal/daemon/control_firewall_batch.go:ControlListener.handleFirewallRestart":        "manual",
 	"internal/daemon/control_firewall_batch.go:Daemon.settleRestoredFirewallWindowLocked":    "cleanup",
 	"internal/daemon/control_firewall_batch.go:applyFirewallEngine":                          "funnel",
+	"internal/daemon/control_firewall_batch.go:restoreFirewallKernel":                        "cleanup",
+	"internal/daemon/country_lists.go:Daemon.refreshCountrySets":                             "cleanup",
+	"internal/daemon/country_lists.go:Daemon.updateCountryLists":                             "cleanup",
 	"internal/daemon/control_firewall_mutate.go:ControlListener.handleFirewallAllow":         "manual",
 	"internal/daemon/control_firewall_mutate.go:ControlListener.handleFirewallAllowPort":     "manual",
 	"internal/daemon/control_firewall_mutate.go:ControlListener.handleFirewallBlock":         "manual",
@@ -87,6 +144,8 @@ var firewallSites = map[string]string{
 	"internal/daemon/control_handlers_action.go:ControlListener.handleActionUndo":            "manual",
 	"internal/daemon/firewall_reapply.go:Daemon.reloadFirewall":                              "manual",
 	"internal/daemon/firewall_startup.go:Daemon.startFirewall":                               "cleanup",
+	"internal/daemon/firewall_startup.go:Daemon.startFirewallUsing":                          "cleanup",
+	"internal/daemon/firewall_startup.go:settleHeldFirewallRows":                             "cleanup",
 	"internal/daemon/firewall_startup.go:gateFirewallRows":                                   "cleanup",
 	"internal/daemon/mailranges.go:Daemon.doMailRangesRefresh":                               "cleanup",
 	"internal/daemon/mailranges.go:mailRangesReapplyFn":                                      "funnel",
@@ -166,6 +225,12 @@ func TestFirewallCallSitesNameTheirEntry(t *testing.T) {
 			sort.Strings(callees)
 			missing = append(missing, site+" "+strings.Join(callees, ","))
 		}
+		for _, callee := range callees {
+			class := firewallSites[site]
+			if firewallMutations[callee] == recordLedger && class != siteExecutor && class != siteCleanup {
+				t.Errorf("%s calls %s, which only the admission ledger records", site, callee)
+			}
+		}
 	}
 	sort.Strings(missing)
 	for _, m := range missing {
@@ -194,7 +259,7 @@ func TestFirewallCallSitesNameTheirEntry(t *testing.T) {
 
 func firewallMutationSites(calls map[string][]string, classes map[string]string, unrelated map[string]map[string]string) map[string][]string {
 	watched := map[string]bool{}
-	for _, name := range firewallMutations {
+	for name := range firewallMutations {
 		watched[name] = true
 	}
 	// Shared wrappers are watched at their callers as well as their bodies.
