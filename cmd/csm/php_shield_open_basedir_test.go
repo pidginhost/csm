@@ -36,7 +36,7 @@ func TestShieldQuietUnderOpenBasedir(t *testing.T) {
 				t.Fatal(err)
 			}
 			files := map[string]string{
-				"php_shield.php": content,
+				"php_shield.php": phpShieldForWeb(t, content),
 				"bootstrap.php": `<?php
 $_SERVER['SCRIPT_FILENAME'] = '/home/csm-shield-test/public_html/index.php';
 $_SERVER['REMOTE_ADDR'] = '192.0.2.1';

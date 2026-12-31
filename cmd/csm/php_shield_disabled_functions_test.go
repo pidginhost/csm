@@ -72,7 +72,7 @@ return array('blocked_paths' => array('/wp-content/uploads/'), 'allowed_ips' => 
 
 	for name, content := range map[string]string{"deployed": shieldContent, "reference": string(reference)} {
 		shield := filepath.Join(base, name+".php")
-		if err := os.WriteFile(shield, []byte(paths.Replace(content)), 0o644); err != nil {
+		if err := os.WriteFile(shield, []byte(paths.Replace(phpShieldForWeb(t, content))), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		t.Run(name+"/socket", func(t *testing.T) {

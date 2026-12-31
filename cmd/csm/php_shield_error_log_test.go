@@ -56,7 +56,7 @@ echo 'level=', $level, ';display=', ini_get('display_errors'), ';';`,
 				}
 			}
 			quoted := strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(conf)
-			if err := os.WriteFile(shield, []byte(strings.ReplaceAll(content, "/opt/csm/shield.conf.php", quoted)), 0o600); err != nil {
+			if err := os.WriteFile(shield, []byte(strings.ReplaceAll(phpShieldForWeb(t, content), "/opt/csm/shield.conf.php", quoted)), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			run := func(script string, args ...string) ([]byte, error) {

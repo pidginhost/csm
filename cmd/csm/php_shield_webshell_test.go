@@ -690,6 +690,7 @@ $id = $_GET['id']; $box = new Box; $box->item = $box; $box->check();`, "id", "5"
 
 func phpShieldWithFileTransport(t *testing.T, content, logPath string) string {
 	t.Helper()
+	content = phpShieldForWeb(t, content)
 	// Replace the availability check too. The file transport needs no socket.
 	start := strings.Index(content, "$socket = false;")
 	if start < 0 {
@@ -704,4 +705,15 @@ func phpShieldWithFileTransport(t *testing.T, content, logPath string) string {
 	phpPath := strings.ReplaceAll(filepath.ToSlash(logPath), "'", "\\'")
 	replacement := "$sent = @file_put_contents('" + phpPath + "', $line, FILE_APPEND);"
 	return content[:start] + replacement + content[end:]
+}
+
+// phpShieldForWeb returns the Shield as a web request runs it. The tests stand
+// in for one with command-line PHP, which on the RHEL family runs without it.
+func phpShieldForWeb(t *testing.T, content string) string {
+	t.Helper()
+	const scanDir = "@PHP_CONFIG_FILE_SCAN_DIR"
+	if strings.Count(content, scanDir) != 1 {
+		t.Fatalf("PHP Shield does not read %s once", scanDir)
+	}
+	return strings.Replace(content, scanDir, "''", 1)
 }
