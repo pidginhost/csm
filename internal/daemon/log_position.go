@@ -38,7 +38,9 @@ const (
 	logPositionLag = time.Minute
 )
 
-// bootIDPath names the running boot; a variable for tests.
+// bootIDPath names the running boot; a variable for tests. A container may
+// show its host's id, which is as good here: a position is exact while the
+// kernel that holds the unsynced writes keeps running.
 var bootIDPath = "/proc/sys/kernel/random/boot_id"
 
 // logPosition is how far one log was read. It is saved before the line it

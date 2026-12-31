@@ -38,7 +38,7 @@ func TestShieldInspectorCopiesMatch(t *testing.T) {
 func TestShieldInspectsCallbackValues(t *testing.T) {
 	dir := t.TempDir()
 	shield := filepath.Join(dir, "shield.php")
-	if err := os.WriteFile(shield, []byte(shieldContent), 0o600); err != nil {
+	if err := os.WriteFile(shield, []byte(phpShieldForWeb(t, shieldContent)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// Ask the running PHP about the expressions whose meaning changed. In

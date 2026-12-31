@@ -61,7 +61,8 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 	partial := err != nil && !os.IsNotExist(err)
 	lines6 := strings.Split(string(data6), "\n")
 	listeners4, listeners6 := collectListenSockets(lines, false), collectListenSockets(lines6, true)
-	// Separate boots; sampled inode reuse keeps its earlier sighting.
+	// Separate boots; sampled inode reuse keeps its earlier sighting. The
+	// kernel numbers sockets for all its containers, so the host's id fits too.
 	bootID, _ := osFS.ReadFile("/proc/sys/kernel/random/boot_id")
 	boot := strings.TrimSpace(string(bootID))
 	stream := ""

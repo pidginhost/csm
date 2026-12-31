@@ -70,14 +70,20 @@ return array('blocked_paths' => array('/wp-content/uploads/'), 'allowed_ips' => 
 		}
 	}
 
-	for name, content := range map[string]string{"deployed": shieldContent, "reference": string(reference)} {
+	writeShield := func(t *testing.T, name, content string) string {
+		t.Helper()
 		shield := filepath.Join(base, name+".php")
 		if err := os.WriteFile(shield, []byte(paths.Replace(content)), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		return shield
+	}
+	for name, content := range map[string]string{"deployed": shieldContent, "reference": string(reference)} {
 		t.Run(name+"/socket", func(t *testing.T) {
+			shield := writeShield(t, name+"-socket", phpShieldForWeb(t, content))
 			checkShieldEventSocket(t, php, shield, filepath.Join(site, "wp-content", "uploads", "file.php"), socket)
 		})
+		shield := writeShield(t, name, content)
 		for _, tc := range []struct {
 			disabled string
 			status   int

@@ -109,8 +109,15 @@ func (c Clock) SetBack(r ClockReading) (Clock, error) {
 	}
 	next := c.rec
 	next.HighWater = wall
-	if since := int64(r.SinceBoot); r.BootID == next.BootID && since >= next.CheckSince {
+	// A container's shell can see a different boot ID from the daemon.
+	// Rebase the saved checkpoint for a daemon returning on that boot,
+	// or Proven would add the time before the reset to the new mark.
+	// Keep the saved ID: a real reboot still gets no elapsed credit.
+	if since := int64(r.SinceBoot); since >= next.CheckSince {
 		next.CheckWall = wall - (since - next.CheckSince)
+		if next.CheckWall == 0 {
+			return c, refuse(ReasonInvalid, "the reset would leave a zero clock checkpoint")
+		}
 	} else {
 		next.CheckWall = min(next.CheckWall, wall)
 	}

@@ -14,7 +14,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM checks WordPress plugins, Composer packages and npm packages against daily advisories by default and emails critical alerts for active plugins. Set a public key for custom mirrors.
 - The daily summary counts each mailbox's first use of satellite, in-flight or Outlook networks without suspending mail or blocking addresses.
 - A public advisory page now lists CSM security problems with severity, affected and fixed versions, and what to do. Release pages link to it.
-- PHP Shield now covers Debian, Ubuntu, RHEL-family and Remi PHP, and picks up PHP versions installed later. Hosts with it enabled start blocking after the upgrade, so allow `/opt/csm/` in `open_basedir` first.
+- PHP Shield now covers web PHP from Debian, Ubuntu, RHEL-family and Remi packages, including versions installed later. Before upgrading with it enabled, allow its directory in `open_basedir`.
 - `csm action undo <id>` reverses a firewall change if nothing about its target changed since; `csm actions` shows the IDs.
 - Backups and store exports now keep the history of firewall changes.
 - After a crash, CSM tells you whether an interrupted firewall change took effect.
@@ -35,6 +35,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A firewall change in progress can no longer overwrite the blocks and allows restored by a rollback.
 - Damaged firewall data no longer means starting without blocks and allows when CSM can restore them from its copy. A critical alert says so.
 - Backups and restores stop if the firewall database contains damaged address lists, an invalid clock or an unsupported format.
+- Older WordPress plugin findings now clear when their site checks clean, even if CSM cannot read another site.
 - One domain name that CSM cannot decode no longer keeps fixed findings listed on every account, and the scan warning now names the domain.
 - In dry run, the action log lists each package permission fix once a day instead of at every scan.
 - Travelling, satellite or in-flight internet and Outlook's cloud sync no longer suspend a mailbox only because it was used from two new countries.
@@ -47,10 +48,17 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - On a quiet server, a mail, SSH, FTP or haproxy journal entry is no longer sometimes held back until another program logs something.
 - After a reboot and a clock correction, CSM no longer counts journal entries twice or misses new login attempts while catching up.
 - Enabling or disabling PHP Shield restarts all affected PHP-FPM services that share their settings.
+- Restarting a container or resetting the saved clock no longer delays automatic blocks or ends temporary blocks early.
+- With SELinux enforcing, requests that PHP Shield blocks under PHP-FPM now raise findings.
+- `csm doctor` no longer warns about PHP-FPM in containers, and counts PHP-FPM pools that load PHP Shield themselves.
+- CSM restarts only PHP-FPM services it can confirm belong to the host.
 
 ### Security
 
 - CSM now checks the address of a served WordPress site even when an unused copy shares its database.
+- The priority PHP scan catches files changed during a clock correction across a container restart.
+- In containers, CSM only alerts on FTP failures until it can confirm that pure-ftpd read the current settings.
+- CSM keeps separate PAM login failures distinct across container restarts even when their timestamps match.
 - PHP content checks now read files in any text encoding.
 - Install and deploy instructions now download scripts to a new private folder and run only a complete copy you reviewed.
 - With automatic quarantine on, CSM now quarantines WordPress backdoor plugins that create a hidden administrator. Delete the unknown administrator yourself.

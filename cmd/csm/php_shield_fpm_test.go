@@ -44,11 +44,9 @@ func TestShieldIniWriteRestartsStaleFPM(t *testing.T) {
 	t.Cleanup(func() { phpShieldIniDirGlobs, phpShieldProcRoot, phpShieldPath = prevGlobs, prevProc, prevPath })
 	phpShieldIniDirGlobs, phpShieldProcRoot, phpShieldPath = []string{filepath.Join(dir, "*", "php.d")}, proc, filepath.Join(dir, "php_shield.php")
 	files := map[string]string{filepath.Join(proc, "uptime"): "1000.00 123.00\n"}
+	linkFPMRoots(t, "/", "1", "10", "11", "12")
 	for pid, version := range map[string]string{"10": "ea-php82", "11": "ea-php83", "12": "ea-php82"} {
 		if err := os.MkdirAll(filepath.Join(dir, version, "php.d"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Join(proc, pid), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Symlink("/usr/sbin/php-fpm", filepath.Join(proc, pid, "exe")); err != nil {

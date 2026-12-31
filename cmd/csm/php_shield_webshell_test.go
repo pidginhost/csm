@@ -90,6 +90,7 @@ if ($param !== false && $param !== '') {
     $_REQUEST[$param] = $value;
 }
 require getenv('CSM_SHIELD_TEST_FILE');
+if (!defined('CSM_SHIELD_VERSION')) exit('Shield did not load');
 `
 	if err := os.WriteFile(bootstrap, []byte(bootstrapContent), 0o644); err != nil {
 		t.Fatal(err)
@@ -629,11 +630,12 @@ $id = $_GET['id']; $box = new Box; $box->item = $box; $box->check();`, "id", "5"
 	}
 	for _, shieldCase := range shields {
 		t.Run(shieldCase.name, func(t *testing.T) {
+			web := phpShieldForWeb(t, shieldCase.content)
 			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
 					caseDir := filepath.Join(base, shieldCase.name, tc.name)
 					logPath := filepath.Join(caseDir, "events.log")
-					content := phpShieldWithFileTransport(t, shieldCase.content, logPath)
+					content := phpShieldWithFileTransport(t, web, logPath)
 					shield := filepath.Join(caseDir, "php_shield.php")
 					script := filepath.Join(caseDir, tc.rel)
 					if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
@@ -704,4 +706,14 @@ func phpShieldWithFileTransport(t *testing.T, content, logPath string) string {
 	phpPath := strings.ReplaceAll(filepath.ToSlash(logPath), "'", "\\'")
 	replacement := "$sent = @file_put_contents('" + phpPath + "', $line, FILE_APPEND);"
 	return content[:start] + replacement + content[end:]
+}
+
+// CLI builds can skip the entire Shield and always skip plugin preludes.
+// Model PHP-FPM in the test copy so both decisions see a web request.
+func phpShieldForWeb(t *testing.T, content string) string {
+	t.Helper()
+	if !strings.Contains(content, "PHP_SAPI") {
+		t.Fatal("PHP Shield does not check PHP_SAPI")
+	}
+	return strings.ReplaceAll(content, "PHP_SAPI", "'fpm-fcgi'")
 }

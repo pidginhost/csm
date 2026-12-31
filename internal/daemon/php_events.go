@@ -7,7 +7,10 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -32,6 +35,8 @@ var (
 	phpEventsLogPath       = phpshield.EventLogPath
 	phpEventsSocketPath    = phpshield.EventSocketPath
 	phpEventRetryInterval  = 2 * time.Second
+	selinuxEnforcePath     = "/sys/fs/selinux/enforce"
+	threadAttrDir          = "/proc/thread-self/attr"
 	phpShieldEventListener = listenPHPShieldEventSocket
 	errPHPEventArchiveFull = errors.New("PHP Shield event archive reached its size cap; rotate it before events can be archived again")
 )
@@ -53,6 +58,51 @@ func (l *phpEventUnixgramListener) Close() error {
 	if info, statErr := os.Lstat(l.path); statErr == nil && os.SameFile(l.info, info) {
 		_ = os.Remove(l.path)
 	}
+	return err
+}
+
+// bindPHPShieldEventSocket creates the socket. SELinux lets a confined PHP-FPM
+// neither write to a file labelled as a log nor send to CSM's own domain. It
+// may do both with the web server's labels, so this one socket gets them.
+func bindPHPShieldEventSocket(addr *net.UnixAddr) (conn *net.UnixConn, err error) {
+	if _, statErr := os.Stat(selinuxEnforcePath); statErr != nil {
+		return net.ListenUnixgram("unixgram", addr)
+	}
+	labelErr := withPHPShieldSocketLabels(func() {
+		conn, err = net.ListenUnixgram("unixgram", addr)
+	})
+	if labelErr != nil {
+		// Never bind or log on a thread with only one label set.
+		csmlog.Warn("cannot label the PHP Shield event socket; SELinux may keep PHP from sending events", "err", labelErr)
+		return net.ListenUnixgram("unixgram", addr)
+	}
+	return conn, err
+}
+
+func withPHPShieldSocketLabels(bind func()) (err error) {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		// The labels apply to everything this thread creates. Without an
+		// unlock the thread ends with the goroutine, and they go with it.
+		runtime.LockOSThread()
+		for _, label := range [][2]string{
+			{"fscreate", "system_u:object_r:httpd_var_run_t:s0"},
+			{"sockcreate", "system_u:system_r:httpd_t:s0"},
+		} {
+			// procfs owns the attributes. Never create a file under fscreate.
+			var attr *os.File
+			attr, err = os.OpenFile(filepath.Join(threadAttrDir, label[0]), os.O_WRONLY, 0)
+			if err != nil {
+				return
+			}
+			_, writeErr := attr.WriteString(label[1])
+			if err = errors.Join(writeErr, attr.Close()); err != nil {
+				return
+			}
+		}
+		bind()
+	})
+	wg.Wait()
 	return err
 }
 
@@ -81,7 +131,7 @@ func listenPHPShieldEventSocket(path string) (phpEventPacketListener, error) {
 		return nil, fmt.Errorf("checking PHP Shield event socket: %w", err)
 	}
 
-	conn, err := net.ListenUnixgram("unixgram", addr)
+	conn, err := bindPHPShieldEventSocket(addr)
 	if err != nil {
 		return nil, fmt.Errorf("listening on PHP Shield event socket: %w", err)
 	}

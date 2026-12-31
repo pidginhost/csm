@@ -1316,6 +1316,10 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 			existing[key] = f
 			if unread || coverage.IncompleteChecks[f.Check] {
 				unreadScopes[key] = f.CoverageScope
+				if f.CoverageScope == "" && pluginCheck(f.Check) {
+					// Read it now: a new report replaces the details.
+					unreadScopes[key] = scopes.legacyPluginScope(f)
+				}
 			}
 			if unread || (coverage.IncompleteChecks[f.Check] || coverage.CompletedScopes[f.Check] != nil) && !completed {
 				scopeProtectedKeys[key] = struct{}{}

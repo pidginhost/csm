@@ -128,6 +128,7 @@
     "internal/attackdb.extractAccount": "internal/attackdb.FuzzHomeAccountInMessage",
     "internal/attackdb.extractFindingAccount": "internal/attackdb.FuzzFindingAttribution",
     "internal/attackdb.extractFindingIP": "internal/attackdb.FuzzFindingAttribution",
+    "internal/bootclock.parseBootOffset": "internal/bootclock.FuzzBootOffset",
     "internal/central.Client.do": "internal/central.FuzzServiceReply",
     "internal/centralproto.RestoreList": "internal/centralproto.FuzzOpenList",
     "internal/centralproto.checkIJSON": "internal/centralproto.FuzzOpenList",

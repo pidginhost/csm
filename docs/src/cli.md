@@ -278,9 +278,19 @@ If `open_basedir` or a PHP-FPM `chroot` may keep PHP from opening the Shield, CS
 
 Doctor ignores leftover PHP settings only when it can confirm that PHP was removed. It still checks running PHP-FPM services, even when their configuration directories are gone.
 
+Doctor also counts PHP-FPM when every pool sets `auto_prepend_file` to the installed Shield and the workers can read it. A host master must have started after the last configuration change, including changes to the set of included files. A reload keeps the old start time, so restart PHP-FPM after a change. Other PHP handlers that share the same settings still need their own coverage.
+
+When pools are the only evidence of coverage, doctor lists other host PHP-FPM configurations it cannot verify. If they serve sites, check worker access, `open_basedir`, `chroot` and existing prepend settings before enabling the Shield. When doctor detects a PHP installation or Apache's PHP module, it leaves unrelated services such as cPanel's own PHP-FPM out of this check.
+
+Use absolute PHP-FPM include paths. Doctor can follow a pattern such as `/etc/php-fpm.d/*.conf`. It cannot verify a relative include from the configuration filename alone. If a pool name, setting, or include is ambiguous, doctor keeps the warning.
+
+CSM leaves PHP-FPM services with a different root directory from the host's init process out of host checks and restarts. If CSM cannot verify the roots, check the services manually.
+
+Doctor can still count pools in a container that load a matching copy of the Shield. It allows up to 10 seconds after the process starts for the container to finish setup. The allowance ends as soon as the scan finds the running PHP-FPM master.
+
 Only the exact name `auto_prepend_file` counts toward coverage. CSM checks how PHP 7 and PHP 8 read quoted values. If either reading disables the Shield, doctor warns. CSM ignores directives and restore markers that both versions read as quoted text. A heading that starts with `PATH` or `HOST` opens a conditional section, and a later ordinary heading does not end it.
 
-CSM counts CR, LF and CRLF as line endings. Settings on the same line share its line number. If a setting CSM switches off shares its line with a plugin, both are switched off. Give each setting its own line.
+In `php.ini` and `.user.ini`, CSM counts CR, LF and CRLF as line endings. Settings on the same line share its line number. If a setting CSM switches off shares its line with a plugin, both are switched off. Give each setting its own line.
 
 If PHP versions disagree about a prepend override in `.user.ini`, CSM reports a High finding. With automatic cleaning enabled, CSM switches off all overrides in that file, including recognised plugins. It blocks inseparable lines together and leaves independent settings alone. The Shield loads a plugin it switched off only if restoring the site settings would still select that plugin.
 
@@ -701,23 +711,27 @@ Installing, enabling, disabling or uninstalling PHP Shield through the CLI resta
 |-----|---------|
 | EasyApache, alt-php, LiteSpeed lsphp | Yes |
 | Debian, Ubuntu and Sury packages | PHP-FPM, the Apache module, CGI and LiteSpeed. Not the command line. |
-| RHEL-family and Remi packages | Yes, including the command line, which reads the same directory. |
+| RHEL-family and Remi packages | Yes. Not the command line: the Shield steps aside there. |
 | Plesk, DirectAdmin | By hand. Doctor lists the directories. |
 | Your own build | By hand. |
 
+If PHP Shield is already on, it can start blocking requests on newly covered PHP versions after an upgrade. Before upgrading, allow `/opt/csm/` in `open_basedir` wherever you use that restriction.
+
 To set a PHP up by hand, write `auto_prepend_file = /opt/csm/php_shield.php` to `zzz_csm_shield.ini` in its ini scan directory, which `php --ini` shows, and restart it. Remove the file before you uninstall CSM. PHP that still loads a deleted script fails every request.
 
-Where command-line PHP loads the Shield, it also refuses scripts in blocked places, so `php /tmp/job.php` stops working.
+Command-line EasyApache, alt-php and LiteSpeed PHP load the Shield too. It refuses scripts in blocked places, so `php /tmp/job.php` stops working. The same goes for PHP you set up by hand. The command-line exemption applies only to builds compiled to scan `/etc/php.d` or a directory under `/etc/opt/remi/`. Changing `PHP_INI_SCAN_DIR` does not change the exemption.
+
+With SELinux enabled, CSM labels the Shield's event socket for the web server so PHP-FPM can send events. This needs no policy module on stock RHEL-family systems. If SELinux refuses either label, CSM logs a warning and uses the default labels. Check event delivery on that host.
 
 While `php_shield.enabled` is on and the Shield is installed, CSM looks for PHP versions without a Shield setting at startup and every 10 minutes. This includes versions already on the server when you upgrade CSM. CSM adds the setting with the locks the other versions have, restarts every affected PHP-FPM service and reloads Apache.
 
 Automatic setup leaves an existing Shield setting alone, including an edited file or a link. The new setting replaces a global `auto_prepend_file` from `php.ini` or an earlier ini file. CSM skips conflicting site, pool and web server settings. To opt out before setup, put `auto_prepend_file = none` in a later file such as `zzzz-local.ini`. Deleting CSM's file alone does not opt out. Doctor keeps warning about uncovered versions.
 
-PHP that cannot open the Shield fails every request. Workers need search permission on `/opt/csm` and read permission on `php_shield.php`. Reinstalling the script preserves its permissions. When PHP starts as the site account, it must also be able to list the scan directory and read the Shield setting.
+PHP that cannot open the Shield fails every request. Workers need search permission on `/opt` and `/opt/csm` and read permission on `php_shield.php`. Reinstalling the script preserves its permissions. When PHP starts as the site account, it must also be able to list the scan directory and read the Shield setting.
 
 For Debian, Ubuntu, RHEL-family and Remi PHP, CSM first reads `php.ini`, handler-specific ini files, the PHP-FPM pools and Apache and nginx settings, including `PHP_VALUE` and `PHP_ADMIN_VALUE`. CSM skips a version if `open_basedir` excludes the Shield, a pool uses `chroot`, a file is unreadable or a variable hides the settings. A restriction in one version skips every version sharing its scan directory. Run `csm enable --php-shield` to see which files to check. Allow `/opt/csm/` in `open_basedir` and run the command again.
 
-CSM does not check included files outside the standard directories, web servers other than Apache and nginx, or an `open_basedir` set in `.user.ini` or `.htaccess`. Allow `/opt/csm/` there before you enable the Shield, and before you upgrade a host that already has it enabled.
+Automatic setup does not check included files outside the standard directories, web servers other than Apache and nginx, or an `open_basedir` set in `.user.ini` or `.htaccess`. Allow `/opt/csm/` there before you enable the Shield.
 
 #### Restarts, removal and settings
 

@@ -163,8 +163,14 @@ func runStaleFPM(t *testing.T, iniDir string) {
 	t.Helper()
 	proc := shieldProcRoot
 	master := filepath.Join(proc, "42")
-	if err := os.MkdirAll(master, 0o755); err != nil {
-		t.Fatal(err)
+	for _, pid := range []string{"1", "42"} {
+		dir := filepath.Join(proc, pid)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/", filepath.Join(dir, "root")); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if err := os.Symlink("/usr/sbin/php-fpm", filepath.Join(master, "exe")); err != nil {
@@ -180,6 +186,27 @@ func runStaleFPM(t *testing.T, iniDir string) {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestShieldChainsPreludesWithContainerFPM(t *testing.T) {
+	dir := installShieldForResponse(t, true, true)
+	runStaleFPM(t, dir)
+	if shieldChainsPreludes() {
+		t.Fatal("ignored a stale host service")
+	}
+	root := filepath.Join(shieldProcRoot, "42/root")
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	if shieldChainsPreludes() {
+		t.Fatal("trusted a master without a readable root")
+	}
+	if err := os.Symlink(t.TempDir(), root); err != nil {
+		t.Fatal(err)
+	}
+	if !shieldChainsPreludes() {
+		t.Fatal("a container with the same configuration path counted as a stale host service")
 	}
 }
 

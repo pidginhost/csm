@@ -138,6 +138,38 @@ func TestStoreResetClock(t *testing.T) {
 	}
 }
 
+// A container's service can see the host's boot ID while the shell sees
+// the container's. Both read the same elapsed clock. The firewall uses the
+// daemon's reading to restore blocks, even when it reports clock skew.
+func TestStoreResetClockDifferentBootViews(t *testing.T) {
+	recordActions(t)
+	at := time.Now().Round(0).UTC()
+	dir := aheadState(t, at, 48*time.Hour)
+	shell := admission.ClockReading{
+		Wall: at, BootID: "7a6b5c4d-3e2f-4a1b-9c8d-7e6f5a4b3c2d", SinceBoot: 2 * time.Hour,
+	}
+	read := func() (admission.ClockReading, error) { return shell, nil }
+	if res, err := runStoreResetClock(dir, true, false, read, clockIsSynchronized); err != nil || !res.Done {
+		t.Fatalf("reset = %+v, %v", res, err)
+	}
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	clock, err := store.ReadAdmissionClock(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restart := admission.ClockReading{Wall: at.Add(time.Minute), BootID: resetClockBoot, SinceBoot: shell.SinceBoot + time.Minute}
+	if left := blockExpiry(t, dir).Sub(clock.Proven(restart)); left != 59*time.Minute {
+		t.Errorf("restored block has %v left, want 59m", left)
+	}
+	if _, tick, err := clock.Advance(restart); err != nil || tick.Degraded || tick.NewBoot || tick.Elapsed != 2*time.Hour {
+		t.Errorf("first daemon reading = %+v, %v, want the time since the daemon checkpoint once", tick, err)
+	}
+}
+
 // A reset that cannot run changes nothing, and one a crash interrupted
 // between the ledger and the firewall is finished by the next run.
 func TestStoreResetClockFailures(t *testing.T) {

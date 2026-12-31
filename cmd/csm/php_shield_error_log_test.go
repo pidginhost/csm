@@ -38,6 +38,7 @@ func TestShieldKeepsFatalErrorsAndErrorLevel(t *testing.T) {
 	for path, body := range map[string]string{
 		big: source.String(),
 		small: `<?php
+if (!defined('CSM_SHIELD_VERSION')) exit('Shield did not load');
 $level = function_exists('error_reporting') ? error_reporting() : ini_get('error_reporting');
 echo 'level=', $level, ';display=', ini_get('display_errors'), ';';`,
 	} {
@@ -56,7 +57,7 @@ echo 'level=', $level, ';display=', ini_get('display_errors'), ';';`,
 				}
 			}
 			quoted := strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(conf)
-			if err := os.WriteFile(shield, []byte(strings.ReplaceAll(content, "/opt/csm/shield.conf.php", quoted)), 0o600); err != nil {
+			if err := os.WriteFile(shield, []byte(strings.ReplaceAll(phpShieldForWeb(t, content), "/opt/csm/shield.conf.php", quoted)), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			run := func(script string, args ...string) ([]byte, error) {

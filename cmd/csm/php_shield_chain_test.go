@@ -98,7 +98,7 @@ require getenv('CSM_SHIELD_TEST_FILE');
 						t.Fatal(err)
 					}
 				}
-				if err := os.WriteFile(script, []byte("<?php echo 'SCRIPT';"), 0o644); err != nil {
+				if err := os.WriteFile(script, []byte("<?php echo defined('CSM_SHIELD_VERSION') ? 'SCRIPT' : 'PLAIN';"), 0o644); err != nil {
 					t.Fatal(err)
 				}
 				if tc.preludeBody != "" {
@@ -162,20 +162,27 @@ require getenv('CSM_SHIELD_TEST_FILE');
 				if err := os.WriteFile(conf, []byte("<?php return array('allowed_ips' => array("+allowed+"));"), 0o644); err != nil {
 					t.Fatal(err)
 				}
-				content := phpShieldWithFileTransport(t, shieldBody, filepath.Join(dir, "events.log"))
+				var content string
+				switch {
+				case tc.name == "cli":
+					// A CLI that loads the Shield must still skip the plugin.
+					const scanDir = "@PHP_CONFIG_FILE_SCAN_DIR"
+					if strings.Count(shieldBody, scanDir) != 1 {
+						t.Fatalf("PHP Shield does not read %s once", scanDir)
+					}
+					content = strings.Replace(shieldBody, scanDir, "'/opt/alt/php84/etc/php.d'", 1)
+				case tc.name == "development_server":
+					content = strings.ReplaceAll(shieldBody, "PHP_SAPI", "'cli-server'")
+				case strings.HasPrefix(tc.name, "apache_module"):
+					content = strings.ReplaceAll(shieldBody, "PHP_SAPI", "'apache2handler'")
+				default:
+					content = phpShieldForWeb(t, shieldBody)
+				}
+				content = phpShieldWithFileTransport(t, content, filepath.Join(dir, "events.log"))
 				content = strings.ReplaceAll(content, "'"+phpshield.PreludeListPath+"'", "'"+list+"'")
 				content = strings.ReplaceAll(content, "'/opt/csm/shield.conf.php'", "'"+conf+"'")
 				// The production list belongs to root. This fixture belongs to the test process.
 				content = strings.ReplaceAll(content, "$owner = 0;", "$owner = "+strconv.Itoa(os.Geteuid())+";")
-				if tc.name != "cli" {
-					content = strings.ReplaceAll(content, "(PHP_SAPI === 'cli')", "(false)")
-				}
-				if tc.name == "development_server" {
-					content = strings.ReplaceAll(content, "PHP_SAPI", "'cli-server'")
-				}
-				if strings.HasPrefix(tc.name, "apache_module") {
-					content = strings.ReplaceAll(content, "PHP_SAPI", "'apache2handler'")
-				}
 				shield := filepath.Join(dir, "php_shield.php")
 				if err := os.WriteFile(shield, []byte(content), 0o644); err != nil {
 					t.Fatal(err)

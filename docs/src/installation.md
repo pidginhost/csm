@@ -26,6 +26,15 @@ On hosts without a panel, scheduled YARA sweeps, web-root performance checks and
 
 The daemon auto-detects the OS, the control panel (cPanel/Plesk/DirectAdmin/none) and the web server (Apache/Nginx/LiteSpeed) at startup. See [Verifying platform auto-detection](#verifying-platform-auto-detection).
 
+### Container restarts
+
+A container can restart while the host keeps the same boot ID. The uptime inside the container may start over.
+
+- The [firewall clock](firewall.md#the-firewall-clock) counts time while the container is down if the boot ID and the boot clock offset stay the same. A change to either starts a new checkpoint. You do not need to [reset the saved clock](cli.md#resetting-the-saved-clock) just because the container restarted.
+- The [priority PHP scan](detection-deep.md#file-index-and-php-content-scans) uses elapsed time on the host to catch files changed while the clock was behind, even if it caught up before the next scan.
+- When CSM can read the start time of PID 1, it can tell [PAM login events](operator-pam-install.md#what-csm-does-with-login-events) from successive containers apart even if a clock correction repeats a timestamp.
+- On older systemd versions the service and your shell can see different boot IDs. If `csm doctor` cannot confirm that pure-ftpd read the current settings, it recommends a restart. See [When FTP failures only alert](detection-realtime.md#when-ftp-failures-only-alert).
+
 <a id="apt-repository-debian--ubuntu--recommended"></a>
 <a id="apt-repository-debian--ubuntu----recommended"></a>
 

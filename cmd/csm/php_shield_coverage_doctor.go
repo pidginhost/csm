@@ -18,7 +18,9 @@ var inspectApacheShield = webserver.InspectApacheShield
 var apacheShieldPresent = webserver.ApacheShieldPresent
 var phpShieldManualIniDirGlobs = phpshield.ManualIniDirGlobs
 
-func phpShieldApacheDoctorChecks(cfg *config.Config) []DoctorCheck {
+// A stale lock or a failed inspection can produce a check without Apache
+// reporting a PHP module. Only the module identifies an installation.
+func phpShieldApacheDoctorChecks(cfg *config.Config) ([]DoctorCheck, bool) {
 	dirs := shieldPinDirs(cfg)
 	st, err := inspectApacheShield(platform.Detect(), dirs)
 	check := DoctorCheck{Name: "php shield: Apache module", Status: "warn", Fix: "run csm enable --php-shield and check the Apache configuration"}
@@ -27,7 +29,7 @@ func phpShieldApacheDoctorChecks(cfg *config.Config) []DoctorCheck {
 		check.Message = "cannot verify Apache PHP Shield settings"
 		check.Fix = "check the Apache configuration test, service state and ownership of the PHP Shield includes"
 	case st.Module == "" && !st.Installed:
-		return nil
+		return nil, false
 	case !checks.ShieldPinAllowed(cfg) && st.Installed:
 		check.Message = "Apache PHP Shield settings remain while automatic cleaning is off"
 	case st.Module == "":
@@ -45,7 +47,7 @@ func phpShieldApacheDoctorChecks(cfg *config.Config) []DoctorCheck {
 		check.Message = "Apache configuration loads the " + st.Module + " lock under " + strings.Join(dirs, ", ") + ". Live workers and individual sites are unverified"
 		check.Fix = ""
 	}
-	return []DoctorCheck{check}
+	return []DoctorCheck{check}, st.Module != ""
 }
 
 // phpShieldCoverageDoctorChecks reports where PHP runs without the Shield:
@@ -80,16 +82,37 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 			Fix:     "run `csm install --php-shield-only`",
 		}}
 	}
-	apache := phpShieldApacheDoctorChecks(cfg)
+	apache, apachePHP := phpShieldApacheDoctorChecks(cfg)
 	written, missing, installed := phpshield.IniCoverage(phpShieldIniDirGlobs, phpShieldPath)
 	manualWritten, manual, manualInstalled := phpshield.IniCoverage(phpShieldManualIniDirGlobs, phpShieldPath)
 	maps.Copy(written, manualWritten)
 	installed = installed || manualInstalled
+	masters, scanErr := phpshield.FPMMasters(phpShieldProcRoot)
+	poolsLoad := false
+	poolDirs := make(map[string]bool)
+	masters = slices.DeleteFunc(masters, func(m phpshield.FPMMaster) bool {
+		if !m.LoadsShield(phpShieldProcRoot, shield, phpShieldPath) {
+			return false
+		}
+		poolsLoad = true
+		if m.IniDir != "" {
+			poolDirs[m.IniDir] = true
+		}
+		return true
+	})
+	// All masters sharing a directory must load the Shield independently.
+	for _, m := range masters {
+		delete(poolDirs, m.IniDir)
+	}
+	coveredByPools := func(dir string) bool {
+		return poolDirs[dir] && phpshield.PoolSettingsSuffice(dir, phpShieldPath)
+	}
+	manual = slices.DeleteFunc(manual, coveredByPools)
 	var refused, refusing []string
 	missing = slices.DeleteFunc(missing, func(dir string) bool {
 		files := phpshield.RefusedBy(dir, phpShieldIniDirGlobs)
 		if len(files) == 0 {
-			return false
+			return coveredByPools(dir)
 		}
 		refused = append(refused, dir)
 		refusing = append(refusing, files...)
@@ -104,14 +127,29 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 		warnings = append(warnings, "CSM does not manage the PHP that reads "+strings.Join(manual, ", ")+", and it runs without the Shield")
 		fixes = append(fixes, "check pool and site restrictions and overrides. Set `auto_prepend_file = "+phpShieldPath+"` in "+phpshield.IniName+" in each of these directories, then restart that PHP")
 	}
-	if !installed && len(apache) == 0 {
+	if !installed && !poolsLoad && len(apache) == 0 {
 		warnings = append(warnings, "no supported PHP installation was found")
 		fixes = append(fixes, "verify the active PHP configuration")
 	} else if len(missing) > 0 {
 		warnings = append(warnings, "cannot confirm PHP Shield coverage in "+strings.Join(missing, ", "))
 		fixes = append(fixes, "check for auto_prepend_file overrides in PHP, pool and web server settings. Run `csm enable --php-shield`, then restart PHP")
 	}
-	if warning, fix := fpmCoverageWarning(written, refused); warning != "" {
+	if !installed && !apachePHP && poolsLoad {
+		// The ini check still accounts for running masters of removed versions.
+		globs := slices.Concat(phpShieldIniDirGlobs, phpShieldManualIniDirGlobs)
+		var unknown []string
+		for _, m := range masters {
+			if m.IniDir != "" && !m.KnownIniDir(written, globs) {
+				unknown = append(unknown, checks.DisplayField(m.Config))
+			}
+		}
+		if len(unknown) > 0 {
+			slices.Sort(unknown)
+			warnings = append(warnings, "cannot confirm PHP Shield coverage for PHP-FPM configured in "+strings.Join(slices.Compact(unknown), ", "))
+			fixes = append(fixes, "for pools serving sites, check open_basedir, chroot and existing prepend settings before setting `php_admin_value[auto_prepend_file] = "+phpShieldPath+"`. Restart PHP-FPM after changes")
+		}
+	}
+	if warning, fix := fpmCoverageWarning(masters, scanErr, written, refused); warning != "" {
 		warnings = append(warnings, warning)
 		fixes = append(fixes, fix)
 	}
@@ -131,18 +169,21 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 	if len(warnings) > 0 {
 		return append(apache, DoctorCheck{Name: name, Status: "warn", Message: strings.Join(warnings, ". "), Fix: strings.Join(fixes, "\n")})
 	}
-	if !installed {
+	if !installed && !poolsLoad {
 		return apache
 	}
-	return append(apache, DoctorCheck{Name: name, Status: "ok", Message: "every detected PHP version with an ini directory is configured to load the Shield and no site override has been reported"})
+	covered := "every detected PHP version with an ini directory"
+	if !installed {
+		covered = "every pool of a running PHP-FPM"
+	}
+	return append(apache, DoctorCheck{Name: name, Status: "ok", Message: covered + " is configured to load the Shield and no site override has been reported"})
 }
 
 func shieldLoadsPreludes(shield []byte) bool {
 	return strings.Contains(string(shield), "'"+phpshield.PreludeListPath+"'")
 }
 
-func fpmCoverageWarning(written map[string]time.Time, refused []string) (string, string) {
-	masters, err := phpshield.FPMMasters(phpShieldProcRoot)
+func fpmCoverageWarning(masters []phpshield.FPMMaster, err error, written map[string]time.Time, refused []string) (string, string) {
 	if err != nil {
 		return "PHP-FPM coverage could not be verified: " + err.Error(), "check access to /proc and run csm doctor again"
 	}
