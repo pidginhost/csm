@@ -29,7 +29,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - If an automatic rollback cannot keep your blocks and allows, CSM stays stopped, its firewall rules stay active and it prints what to run.
 - `csm store import --only=baseline` no longer changes blocks and allows, and `--only=firewall` is refused. Use a full import to restore them.
 - Stop CSM before editing its saved blocks and allows by hand. A running CSM overwrites the edit.
-- During a GeoIP interruption, the log now names addresses that CSM does not block yet because they may be CDN edges.
 - During a GeoIP outage, the log lists possible CDN edges whose automatic blocks are on hold.
 
 ### Fixed
@@ -46,6 +45,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - In dry run, the action log lists each package permission fix once a day instead of at every scan.
 - Travelling, satellite or in-flight internet and Outlook's cloud sync no longer suspend a mailbox only because it was used from two new countries.
 - Mailbox alerts now follow the times in the mail logs and keep new incidents separate from released ones.
+- After you release a mailbox, mail from a webmail session opened before the release no longer counts that old login as new evidence.
 - CSM no longer raises critical malware alerts for the public PHP developer tools PHPStan, ApiGen and Deployer.
 - CSM quarantines fewer clean large PHP files whose strings or page text near the end only look like a web shell.
 - CSM no longer quarantines plugins just for checking a callback or letting visitors choose between fixed commands.
@@ -70,7 +70,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - Standalone upgrades no longer wait for or stop unrelated programs that look like the CSM daemon.
 - Exports leave your previous backup and saved state intact if the destination is unsafe or the archive cannot be built.
-- After a GeoIP outage, CSM reports new mailbox countries without treating expired or previously cleared logins as fresh evidence.
 - Nginx configuration errors in CSM no longer expose directive values.
 - After a restart, old mail no longer triggers another suspension, and new abuse still counts after a clock change or a release outside CSM.
 - CSM now checks the address of a served WordPress site even when an unused copy shares its database.
