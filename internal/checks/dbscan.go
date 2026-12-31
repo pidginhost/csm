@@ -311,7 +311,7 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 			other = append(other, in)
 		}
 	}
-	installs = append(served, other...)
+	installs = slices.Concat(served, other)
 	if len(installs) == 0 {
 		return appendDatabaseScanIncompleteFinding(ctx, nil, coverage)
 	}
