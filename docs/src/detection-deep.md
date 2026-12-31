@@ -53,6 +53,8 @@ The same rules apply to every scheduled check, including the [critical checks](d
 
 When a database, plugin, WP-Cron or error log check cannot read one site, it keeps the earlier findings of that site. Fixed findings on other sites clear. A shared finding can clear after each site checks clean, even across separate scans. Older findings without a known site stay until the check completes.
 
+For older reports of outdated or vulnerable WordPress plugins, CSM identifies the site by its installation path. A new report can confirm a directory name that contains line breaks. If the name could still refer to an unread site, the finding stays active. An interrupted plugin check keeps earlier findings even if it identified some unread sites.
+
 The `phishing` and `exposed_files` checks hold back less. A folder, file or archive they cannot read, or a file the web server gives no answer for, keeps only its own findings. An unread page also keeps the finding for its suspected phishing folder. Fixed findings for other files in that folder clear. An account with more than 100 such paths in one home or document root keeps the findings of that whole directory. Other accounts are never affected.
 
 If a scheduled phishing or exposed-file check times out, CSM reports what it found and clears fixed findings only for accounts it finished. Unfinished accounts keep their earlier findings. The next phishing check starts with the account that ran out of time. If that account alone uses up the whole check, the one after starts with the following account. The next exposed-file check starts after the account that ran out of time and wraps around to try it again.

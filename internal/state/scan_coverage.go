@@ -346,6 +346,75 @@ func AccountScopes(homes ...string) string {
 	return strings.Join(scopes, scopeSeparator)
 }
 
+func pluginCheck(check string) bool {
+	return check == "outdated_plugins" || check == "vulnerable_plugins"
+}
+
+// Older plugin reports named one installation. Both directory names and
+// plugin versions can contain line breaks, so a repeated field leaves the
+// boundary of the path unknown.
+func (c *mergeCoverage) legacyPluginPath(f alert.Finding) string {
+	var path string
+	switch f.Check {
+	case "outdated_plugins":
+		const listHeader = "\nOutdated plugins ("
+		const installed = "\nInstalled: "
+		details, ok := strings.CutPrefix(f.Details, "Path: ")
+		if !ok {
+			return ""
+		}
+		i := max(strings.LastIndex(details, listHeader), strings.LastIndex(details, installed))
+		if i < 0 {
+			return ""
+		}
+		path = details[:i]
+		if strings.Contains(path, listHeader) || strings.Contains(path, installed) {
+			return ""
+		}
+		if list, ok := strings.CutPrefix(details[i:], listHeader); ok {
+			count, _, found := strings.Cut(list, "):\n- ")
+			if n, err := strconv.Atoi(count); !found || err != nil || n < 1 {
+				return ""
+			}
+		} else if !strings.Contains(details[i:], "\nAvailable: ") || !strings.Contains(details[i:], "\nSeverity: ") {
+			return ""
+		}
+	default:
+		const label = "\nPath: "
+		const note = "\n\nUnprotected: "
+		_, path, _ = strings.Cut(f.Details, label)
+		if strings.Contains(path, label) {
+			return ""
+		}
+		if root, suffix, ok := strings.Cut(path, note); ok {
+			if strings.Contains(suffix, note) || !strings.Contains(f.Message, " -- unprotected: ") ||
+				!strings.HasSuffix(suffix, "Patch the plugin now, or restore filtering for this scope first.") {
+				return ""
+			}
+			// The whole ModSecurity note could be part of an unread
+			// directory name. An interrupted scan cannot rule that out.
+			if c.IncompleteChecks[f.Check] || c.pathUnread(f.Check, path) {
+				return ""
+			}
+			path = root
+		}
+	}
+	if !filepath.IsAbs(path) || strings.Contains(path, scopeSeparator) || filepath.Clean(path) != path {
+		return ""
+	}
+	return path
+}
+
+// legacyPluginScope lets a new report of the same finding keep its scope. A
+// name that lost bytes on disk may belong to another site, so it has none.
+func (c *mergeCoverage) legacyPluginScope(f alert.Finding) string {
+	path := c.legacyPluginPath(f)
+	if path == "" || strings.ContainsRune(path, utf8.RuneError) {
+		return ""
+	}
+	return WebRootScope(path)
+}
+
 // unreadScope returns only the owners still unexamined. Otherwise an
 // alternating failure can keep a shared finding forever, even after each
 // owner has been read clean. A finding about an account group is indivisible.
@@ -355,7 +424,17 @@ func (c *mergeCoverage) unreadScope(f alert.Finding) (string, bool) {
 	}
 	if f.CoverageScope == "" {
 		path := f.FilePath
-		if f.Check == "wp_core_integrity" {
+		switch {
+		case pluginCheck(f.Check):
+			// An interrupted scan cannot vouch for sites missing from its list.
+			if c.IncompleteChecks[f.Check] {
+				return "", true
+			}
+			path = c.legacyPluginPath(f)
+			if path == "" || strings.ContainsAny(path, "\n\r") {
+				return "", true
+			}
+		case f.Check == "wp_core_integrity":
 			// Before scopes the aggregate named the installation in
 			// its key. A modified file can belong to its own directory
 			// or an ancestor, never a site below that directory.
