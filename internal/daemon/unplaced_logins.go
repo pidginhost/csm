@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/geoip"
 	"github.com/pidginhost/csm/internal/store"
@@ -28,7 +29,7 @@ type loginNote struct{ mailbox, ip string }
 type loginTimes struct {
 	first, last time.Time
 	webmail     time.Time
-	replayed    time.Time // the last login read too late to be evidence
+	replayed    time.Time // the last login read in a replay at start
 }
 
 type loginNotes struct {
@@ -60,7 +61,7 @@ func (l *loginNotes) add(user, ip string, at time.Time, webmail bool) {
 	if webmail && at.After(seen.webmail) {
 		seen.webmail = at
 	}
-	if replayTooOldToAct(at) && at.After(seen.replayed) {
+	if logReplaying() && at.After(seen.replayed) {
 		seen.replayed = at
 	}
 	l.at[note] = seen
@@ -155,7 +156,8 @@ func settleUnplacedLogins(cfg *config.Config) []alert.Finding {
 		}
 		type placed struct {
 			mailboxLogin
-			answer geoip.Info
+			answer   geoip.Info
+			replayed bool
 		}
 		var logins []placed
 		// shortcut: repeated logins from one address count as at most three,
@@ -169,14 +171,25 @@ func settleUnplacedLogins(cfg *config.Config) []alert.Finding {
 			}
 			slices.SortFunc(times, time.Time.Compare)
 			for _, at := range slices.CompactFunc(times, time.Time.Equal) {
+				replayed := !at.After(t.replayed)
 				logins = append(logins, placed{mailboxLogin{user: mailbox, ip: ip, at: at, webmail: at.Equal(t.webmail),
-					record: true, noticeOnly: !at.After(t.replayed)}, answers[i]})
+					record: true, noticeOnly: replayed && !freshLogTime(at)}, answers[i], replayed})
 			}
 		}
 		slices.SortStableFunc(logins, func(a, b placed) int { return a.at.Compare(b.at) })
 		for _, l := range logins {
 			info, network := mailboxPlace(l.ip, l.answer)
-			findings = append(findings, judgeMailboxLogin(cfg, l.mailboxLogin, info, network)...)
+			got := judgeMailboxLogin(cfg, l.mailboxLogin, info, network)
+			if l.replayed {
+				producer := checkpolicy.ProducerMailLog
+				if l.webmail {
+					producer = "" // as its log watcher has none
+				}
+				for i := range got {
+					markReplayed(&got[i], producer, l.at)
+				}
+			}
+			findings = append(findings, got...)
 		}
 		unplacedLogins.settled(mailbox, notes)
 	}

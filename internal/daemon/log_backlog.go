@@ -97,9 +97,12 @@ func currentResponseEvidence(findings []alert.Finding) []alert.Finding {
 // Findings from a log any local user can write never block, and the scheduled
 // scans must recognise them as the ones they build themselves.
 func setReplayIdentity(f *alert.Finding, producer admission.ProducerID, at time.Time) {
-	if !logReplaying() {
-		return
+	if logReplaying() {
+		markReplayed(f, producer, at)
 	}
+}
+
+func markReplayed(f *alert.Finding, producer admission.ProducerID, at time.Time) {
 	f.LogReplayAt = at
 	prefix := "backlog:"
 	if !freshLogTime(at) {

@@ -460,23 +460,40 @@ func TestOutageLoginBeforeAReleaseAddsNothing(t *testing.T) {
 	}
 }
 
-// A line read late at start is only reported, never evidence. An outage at
-// that moment must not turn it into evidence.
-func TestReplayedOutageLoginStaysANotice(t *testing.T) {
-	db, _ := travelCase(t)
-	down := flakyGeo(t)
-	down[airportIP] = true
-	at := time.Now().Add(-3 * time.Hour)
-	replayClock.Store(&at)
-	t.Cleanup(func() { replayClock.Store(nil) })
-	travel(t, travelStep{"imap", airportIP, 3 * time.Hour})
-	replayClock.Store(nil)
-	clear(down)
-	if got := findingsOf(settleUnplacedLogins(eximAutoHoldConfig()), "email_suspicious_geo"); len(got) != 1 {
-		t.Errorf("findings = %+v, want the notice", got)
-	}
-	if e, _ := db.GetMailboxEvidence(travelMailbox); len(e.Signals) != 0 {
-		t.Errorf("an old line became evidence: %+v", e.Signals)
+// A login read late at start is only reported: it is no evidence and opens no
+// incident. An outage at that moment must not change that.
+func TestReplayedOutageLoginKeepsItsAge(t *testing.T) {
+	// An old webmail line never gets as far as a note.
+	for name, tc := range map[string]struct {
+		via     string
+		ago     time.Duration
+		expired bool
+	}{
+		"old imap":       {"imap", 3 * time.Hour, true},
+		"recent imap":    {"imap", 30 * time.Minute, false},
+		"recent webmail": {"webmail", 30 * time.Minute, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, _ := travelCase(t)
+			down := flakyGeo(t)
+			down[airportIP] = true
+			at := time.Now().Add(-tc.ago)
+			replayClock.Store(&at)
+			t.Cleanup(func() { replayClock.Store(nil) })
+			travel(t, travelStep{tc.via, airportIP, tc.ago})
+			replayClock.Store(nil)
+			clear(down)
+			got := findingsOf(settleUnplacedLogins(eximAutoHoldConfig()), "email_suspicious_geo")
+			if len(got) != 1 {
+				t.Fatalf("findings = %+v, want the notice", got)
+			}
+			if got[0].LogReplayAt.IsZero() || expiredLogFinding(got[0]) != tc.expired || got[0].AutoIPResponseEvaluated != tc.expired {
+				t.Errorf("replay marks = %+v", got[0])
+			}
+			if e, _ := db.GetMailboxEvidence(travelMailbox); (len(e.Signals) == 0) != tc.expired {
+				t.Errorf("evidence = %+v", e.Signals)
+			}
+		})
 	}
 }
 
