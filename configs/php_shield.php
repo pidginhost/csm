@@ -26,6 +26,22 @@
  * it stops execution even if PHP cannot log the event or set the status.
  */
 
+// Only the distribution builds that share their web settings with the
+// command line exempt CLI jobs. String functions can be disabled in php.ini.
+$csm_shared_cli = false;
+if (PHP_SAPI === 'cli') {
+    $csm_scan = @PHP_CONFIG_FILE_SCAN_DIR;
+    $csm_remi = '/etc/opt/remi/';
+    for ($csm_i = 0; isset($csm_remi[$csm_i]); ++$csm_i) {
+        if (!isset($csm_scan[$csm_i]) || $csm_scan[$csm_i] !== $csm_remi[$csm_i]) break;
+    }
+    $csm_shared_cli = $csm_scan === '/etc/php.d' || !isset($csm_remi[$csm_i]);
+    unset($csm_scan, $csm_remi, $csm_i);
+}
+
+// PHP registers unconditional declarations even after a return. Keep them
+// conditional and run the checks only after all the helpers exist.
+if (!$csm_shared_cli):
 // A disabled define() must not turn a path into the name of an undefined
 // constant on old PHP. Only publishing these settings to the site needs it.
 class CSMShieldPaths {
@@ -33,86 +49,6 @@ class CSMShieldPaths {
     const CONF = '/opt/csm/shield.conf.php';
     const EXEMPT = '/opt/csm/shield/exempt';
     const PRELUDES = '/opt/csm/shield/preludes.json';
-}
-
-try {
-    @define('CSM_SHIELD_VERSION', '2.4.0');
-    @define('CSM_SHIELD_SOCKET', CSMShieldPaths::SOCKET);
-    @define('CSM_SHIELD_CONF', CSMShieldPaths::CONF);
-    @define('CSM_SHIELD_EXEMPT', CSMShieldPaths::EXEMPT);
-    @define('CSM_SHIELD_PRELUDES', CSMShieldPaths::PRELUDES);
-} catch (Throwable $e) {
-} catch (Exception $e) {
-}
-
-// A displayed warning can send a 200 before a block sets 403. Keep the
-// fatal errors that PHP 8 leaves visible under @, subject to the site's mask.
-$csm_level = null;
-$csm_display = null;
-$csm_quiet = false;
-try {
-    // Probe separately: @ changes the level and function_exists can be disabled.
-    if (@error_reporting() !== null) {
-        $csm_mask = error_reporting() & (E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR);
-        $csm_level = error_reporting($csm_mask);
-        if (error_reporting() !== $csm_mask) $csm_level = null;
-    }
-    // Older PHP can disable or lock the level. Hide output without losing the log.
-    if ($csm_level === null) {
-        $csm_display = @ini_set('display_errors', '0');
-        if ($csm_display === false) $csm_display = null;
-    }
-    $csm_quiet = $csm_level !== null || $csm_display !== null;
-    if (!$csm_quiet) {
-        $csm_current = @ini_get('display_errors');
-        $csm_quiet = $csm_current === '0' || $csm_current === '';
-    }
-} catch (Throwable $e) {
-} catch (Exception $e) {
-}
-
-// Fail open if a check cannot reach a decision.
-try {
-    $csm_script = isset($_SERVER['SCRIPT_FILENAME']) ? $_SERVER['SCRIPT_FILENAME'] : '';
-    if ($csm_script !== '' && $csm_script !== __FILE__) {
-        if ($csm_quiet) csm_shield_checks($csm_script);
-        else @csm_shield_checks($csm_script);
-    }
-
-} catch (Throwable $e) {
-} catch (Exception $e) {
-    // Fail open -- don't break sites if shield has a bug
-}
-if ($csm_level !== null) error_reporting($csm_level);
-if ($csm_display !== null) ini_set('display_errors', $csm_display);
-unset($csm_level, $csm_mask, $csm_display, $csm_quiet, $csm_current);
-
-// --- Plugin prelude, after the checks on every request they did not deny ---
-// Included at file scope, where PHP would have run it as auto_prepend_file.
-if (isset($csm_script) && $csm_script !== '' && $csm_script !== __FILE__) {
-    $csm_prelude = null;
-    try {
-        $csm_prelude = csm_shield_prelude_for($csm_script);
-        if ($csm_prelude !== null && !CSMShieldPreludeStream::prepare($csm_prelude)) $csm_prelude = null;
-    } catch (Throwable $e) {
-        $csm_prelude = null;
-    } catch (Exception $e) {
-        $csm_prelude = null;
-    }
-    // No finally: the Shield also loads into PHP 5 versions without it.
-    if ($csm_prelude !== null) {
-        try {
-            include_once 'csmshield://prelude';
-        } catch (Throwable $e) {
-        } catch (Exception $e) {
-        }
-        try {
-            CSMShieldPreludeStream::release();
-        } catch (Throwable $e) {
-        } catch (Exception $e) {
-        }
-    }
-    unset($csm_prelude);
 }
 
 /**
@@ -2755,3 +2691,85 @@ function csm_shield_send_event($event_type, $script, $details) {
         error_log('CSM PHP Shield: event socket write failed');
     }
 }
+
+try {
+    @define('CSM_SHIELD_VERSION', '2.4.0');
+    @define('CSM_SHIELD_SOCKET', CSMShieldPaths::SOCKET);
+    @define('CSM_SHIELD_CONF', CSMShieldPaths::CONF);
+    @define('CSM_SHIELD_EXEMPT', CSMShieldPaths::EXEMPT);
+    @define('CSM_SHIELD_PRELUDES', CSMShieldPaths::PRELUDES);
+} catch (Throwable $e) {
+} catch (Exception $e) {
+}
+
+// A displayed warning can send a 200 before a block sets 403. Keep the
+// fatal errors that PHP 8 leaves visible under @, subject to the site's mask.
+$csm_level = null;
+$csm_display = null;
+$csm_quiet = false;
+try {
+    // Probe separately: @ changes the level and function_exists can be disabled.
+    if (@error_reporting() !== null) {
+        $csm_mask = error_reporting() & (E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR);
+        $csm_level = error_reporting($csm_mask);
+        if (error_reporting() !== $csm_mask) $csm_level = null;
+    }
+    // Older PHP can disable or lock the level. Hide output without losing the log.
+    if ($csm_level === null) {
+        $csm_display = @ini_set('display_errors', '0');
+        if ($csm_display === false) $csm_display = null;
+    }
+    $csm_quiet = $csm_level !== null || $csm_display !== null;
+    if (!$csm_quiet) {
+        $csm_current = @ini_get('display_errors');
+        $csm_quiet = $csm_current === '0' || $csm_current === '';
+    }
+} catch (Throwable $e) {
+} catch (Exception $e) {
+}
+
+// Fail open if a check cannot reach a decision.
+try {
+    $csm_script = isset($_SERVER['SCRIPT_FILENAME']) ? $_SERVER['SCRIPT_FILENAME'] : '';
+    if ($csm_script !== '' && $csm_script !== __FILE__) {
+        if ($csm_quiet) csm_shield_checks($csm_script);
+        else @csm_shield_checks($csm_script);
+    }
+
+} catch (Throwable $e) {
+} catch (Exception $e) {
+    // Fail open -- don't break sites if shield has a bug
+}
+if ($csm_level !== null) error_reporting($csm_level);
+if ($csm_display !== null) ini_set('display_errors', $csm_display);
+unset($csm_level, $csm_mask, $csm_display, $csm_quiet, $csm_current);
+
+// --- Plugin prelude, after the checks on every request they did not deny ---
+// Included at file scope, where PHP would have run it as auto_prepend_file.
+if (isset($csm_script) && $csm_script !== '' && $csm_script !== __FILE__) {
+    $csm_prelude = null;
+    try {
+        $csm_prelude = csm_shield_prelude_for($csm_script);
+        if ($csm_prelude !== null && !CSMShieldPreludeStream::prepare($csm_prelude)) $csm_prelude = null;
+    } catch (Throwable $e) {
+        $csm_prelude = null;
+    } catch (Exception $e) {
+        $csm_prelude = null;
+    }
+    // No finally: the Shield also loads into PHP 5 versions without it.
+    if ($csm_prelude !== null) {
+        try {
+            include_once 'csmshield://prelude';
+        } catch (Throwable $e) {
+        } catch (Exception $e) {
+        }
+        try {
+            CSMShieldPreludeStream::release();
+        } catch (Throwable $e) {
+        } catch (Exception $e) {
+        }
+    }
+    unset($csm_prelude);
+}
+endif;
+unset($csm_shared_cli);

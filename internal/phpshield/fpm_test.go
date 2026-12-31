@@ -10,15 +10,25 @@ import (
 	"time"
 )
 
+func hostFPMRoot(t *testing.T, proc, pid string) {
+	t.Helper()
+	dir := filepath.Join(proc, pid)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/", filepath.Join(dir, "root")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFPMMastersStartedBeforeShieldIni(t *testing.T) {
 	proc := t.TempDir()
+	hostFPMRoot(t, proc, "1")
 	base := t.TempDir()
 	boot := time.Unix(1_700_000_000, 0)
 	process := func(pid int, cmdline, cgroup string, started time.Duration) {
 		dir := filepath.Join(proc, fmt.Sprint(pid))
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		hostFPMRoot(t, proc, fmt.Sprint(pid))
 		if err := os.Symlink("/usr/sbin/php-fpm", filepath.Join(dir, "exe")); err != nil {
 			t.Fatal(err)
 		}
@@ -144,9 +154,8 @@ func TestFPMMasterIniDirByLayout(t *testing.T) {
 	} {
 		proc := t.TempDir()
 		dir := filepath.Join(proc, "42")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		hostFPMRoot(t, proc, "1")
+		hostFPMRoot(t, proc, "42")
 		if err := os.Symlink("/usr/sbin/php-fpm8.4", filepath.Join(dir, "exe")); err != nil {
 			t.Fatal(err)
 		}

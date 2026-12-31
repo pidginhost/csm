@@ -31,7 +31,7 @@ func ReadScript(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o444 != 0o444 {
+	if !workerReadableScript(info) {
 		return nil, fmt.Errorf("PHP workers need a regular, world-readable script at %s", path)
 	}
 	dir := filepath.Dir(path)
@@ -43,4 +43,8 @@ func ReadScript(path string) ([]byte, error) {
 		return nil, fmt.Errorf("PHP workers need search permission on the directory %s", dir)
 	}
 	return readConfigFile(path, 1<<20)
+}
+
+func workerReadableScript(info os.FileInfo) bool {
+	return info.Mode().IsRegular() && info.Mode().Perm()&0o444 == 0o444
 }

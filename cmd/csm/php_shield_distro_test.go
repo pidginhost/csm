@@ -27,6 +27,7 @@ func setupShieldDebian(t *testing.T, settings string) (inst *Installer, root str
 		t.Fatal(err)
 	}
 	root = t.TempDir()
+	linkFPMRoots(t, "/", "1", "83", "84")
 	phpShieldIniDirGlobs = nil
 	for _, pattern := range phpshield.IniDirGlobs {
 		phpShieldIniDirGlobs = append(phpShieldIniDirGlobs, filepath.Join(root, pattern))
@@ -63,6 +64,24 @@ func setupShieldDebian(t *testing.T, settings string) (inst *Installer, root str
 		},
 	}
 	return inst, root, commands
+}
+
+func TestShieldRestartsOnlyVerifiedHostServices(t *testing.T) {
+	inst, root, commands := setupShieldDebian(t, "")
+	dir := filepath.Dir(shieldFPMIni(root, "8.3"))
+	if err := os.Remove(filepath.Join(phpShieldProcRoot, "83/root")); err != nil {
+		t.Fatal(err)
+	}
+	if err := inst.restartShieldFPM([]string{dir}); err == nil || len(*commands) != 0 {
+		t.Fatalf("unverified root: commands = %v, err = %v", *commands, err)
+	}
+	linkFPMRoots(t, t.TempDir(), "83")
+	if err := inst.restartShieldFPM([]string{dir, filepath.Dir(shieldFPMIni(root, "8.4"))}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(*commands, []string{"systemctl restart php8.4-fpm.service"}) {
+		t.Fatalf("restarted %v", *commands)
+	}
 }
 
 func shieldFPMIni(root, version string) string {
@@ -392,7 +411,8 @@ func TestPHPShieldCoverageDoctorDistributionPHP(t *testing.T) {
 func TestFPMCoverageWarningLeavesOutRefusedVersions(t *testing.T) {
 	_, root, _ := setupShieldDebian(t, "")
 	dir := func(version string) string { return filepath.Dir(shieldFPMIni(root, version)) }
-	warning, _ := fpmCoverageWarning(nil, []string{dir("8.3")})
+	masters, err := phpshield.FPMMasters(phpShieldProcRoot)
+	warning, _ := fpmCoverageWarning(masters, err, nil, []string{dir("8.3")})
 	if strings.Contains(warning, dir("8.3")) || !strings.Contains(warning, dir("8.4")) {
 		t.Fatalf("warning = %q", warning)
 	}

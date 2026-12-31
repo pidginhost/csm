@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/health"
@@ -246,21 +247,37 @@ func TestShieldDoctorIncompleteFPMScan(t *testing.T) {
 
 func setupShieldAltFPM(t *testing.T, iniDir string) {
 	t.Helper()
-	master := filepath.Join(phpShieldProcRoot, "42")
-	if err := os.MkdirAll(master, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	linkFPMRoots(t, "/", "1")
+	setupShieldFPMInRoot(t, "/", "42", filepath.Join(filepath.Dir(iniDir), "php-fpm.conf"), "0")
+}
 
+func setupShieldFPMInRoot(t *testing.T, root, pid, conf, startTicks string) {
+	t.Helper()
+	linkFPMRoots(t, root, pid)
+	master := filepath.Join(phpShieldProcRoot, pid)
 	if err := os.Symlink("/usr/sbin/php-fpm", filepath.Join(master, "exe")); err != nil {
 		t.Fatal(err)
 	}
 	for path, body := range map[string]string{
 		filepath.Join(master, "status"):  "Uid:\t0\t0\t0\t0\n",
-		filepath.Join(master, "cmdline"): "php-fpm: master process (" + filepath.Join(filepath.Dir(iniDir), "php-fpm.conf") + ")",
-		filepath.Join(master, "stat"):    "42 (php-fpm) S " + strings.Repeat("0 ", 18) + "0 0 0\n",
+		filepath.Join(master, "cmdline"): "php-fpm: master process (" + conf + ")",
+		filepath.Join(master, "stat"):    pid + " (php-fpm) S " + strings.Repeat("0 ", 18) + startTicks + " 0 0\n",
 		filepath.Join(master, "cgroup"):  "0::/system.slice/alt-php83-fpm.service\n",
 	} {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func linkFPMRoots(t *testing.T, root string, pids ...string) {
+	t.Helper()
+	for _, pid := range pids {
+		dir := filepath.Join(phpShieldProcRoot, pid)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(root, filepath.Join(dir, "root")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -278,5 +295,172 @@ func TestShieldDoctorKeptOverrideFix(t *testing.T) {
 			strings.Contains(checks[0].Fix, "enable auto_response") == enabled {
 			t.Fatalf("clean_htaccess=%v: checks = %+v", enabled, checks)
 		}
+	}
+}
+
+// A host can run only a PHP-FPM of its own, whose pools load the Shield. That
+// PHP is covered although CSM knows none of its ini directories.
+func TestPHPShieldCoverageDoctorCountsPoolsThatLoadTheShield(t *testing.T) {
+	setup := func(prepend string) (*config.Config, string) {
+		cfg, _ := setupShieldCoverageDoctor(t, shieldContent, true)
+		if prepend == "" {
+			prepend = phpShieldPath
+		}
+		phpShieldIniDirGlobs, phpShieldManualIniDirGlobs = nil, nil
+		ini := filepath.Join(t.TempDir(), "etc", "php.d")
+		setupShieldPool(t, ini, "[www]\nphp_admin_value[auto_prepend_file] = "+prepend+"\n")
+		return cfg, ini
+	}
+	prevManual := phpShieldManualIniDirGlobs
+	t.Cleanup(func() { phpShieldManualIniDirGlobs = prevManual })
+
+	cfg, _ := setup("/srv/waf.php")
+	if checks := phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{}); len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, "no supported PHP installation") {
+		t.Fatalf("pool without the Shield: %+v", checks)
+	}
+	cfg, ini := setup("")
+	checks := phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{})
+	if len(checks) != 1 || checks[0].Status != "ok" || !strings.Contains(checks[0].Message, "pool") {
+		t.Fatalf("pool that loads the Shield: %+v", checks)
+	}
+	// Those pools say nothing about another PHP-FPM on the host, but one in a
+	// container is not this host's to cover.
+	for _, tc := range []struct{ root, status string }{{t.TempDir(), "ok"}, {"", "warn"}} {
+		if tc.root == "" {
+			host, err := os.Readlink(filepath.Join(phpShieldProcRoot, "1/root"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.root = host
+		}
+		setupShieldFPMInRoot(t, tc.root, "44", "/srv/other/php-fpm.conf", "100000")
+		checks = phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{})
+		if len(checks) != 1 || checks[0].Status != tc.status || (tc.status == "warn") != strings.Contains(checks[0].Message, "/srv/other/php-fpm.conf") {
+			t.Errorf("another PHP-FPM, want %s: %+v", tc.status, checks)
+		}
+		if err := os.RemoveAll(filepath.Join(phpShieldProcRoot, "44")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A directory set up by hand is covered by the pools of the PHP that reads it.
+	phpShieldManualIniDirGlobs = []string{ini}
+	if err := os.MkdirAll(ini, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(filepath.Dir(filepath.Dir(ini)), "sbin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "php-fpm"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	checks = phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{})
+	if len(checks) != 1 || checks[0].Status != "ok" {
+		t.Fatalf("directory of a pool that loads the Shield: %+v", checks)
+	}
+
+	// Another master can share the scan directory without sharing the pool settings.
+	root, err := os.Readlink(filepath.Join(phpShieldProcRoot, "1/root"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := filepath.Join(filepath.Dir(ini), "second.conf")
+	if err := os.WriteFile(filepath.Join(root, second), []byte("[second]\nuser = web\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setupShieldFPMInRoot(t, root, "43", second, "100000")
+	checks = phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{})
+	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, "does not manage the PHP that reads "+ini) {
+		t.Fatalf("one covered master hid another master's missing setting: %+v", checks)
+	}
+}
+
+// Mirror the script and configuration below a proc root so workers can
+// traverse their paths without access to the test runner's private directory.
+func setupShieldPool(t *testing.T, ini, body string) {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "root")
+	conf := filepath.Join(filepath.Dir(ini), "php-fpm.conf")
+	if err := os.MkdirAll(filepath.Dir(conf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(conf, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{phpShieldPath, conf} {
+		dst := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(path, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Discovery rounds uptime up by a centisecond. The configuration's
+	// status change time must predate even that lower bound on startup.
+	time.Sleep(20 * time.Millisecond)
+	linkFPMRoots(t, root, "1")
+	setupShieldFPMInRoot(t, root, "42", conf, "100000")
+}
+
+// A pool's setting covers only that PHP-FPM. A web server can replace it
+// and other PHP handlers may share the same scan directory.
+func TestShieldPoolDoesNotHideOtherCoverageWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		name, ini, program, other string
+		manual                    bool
+	}{
+		{"Debian", "etc/php/8.4/fpm/conf.d", "usr/sbin/php-fpm8.4", "", false},
+		{"Plesk", "opt/plesk/php/8.4/etc/php.d", "opt/plesk/php/8.4/sbin/php-fpm", "opt/plesk/php/8.4/bin/php-cgi", true},
+		{"EasyApache", "opt/cpanel/ea-php84/root/etc/php.d", "opt/cpanel/ea-php84/root/usr/sbin/php-fpm", "opt/cpanel/ea-php84/root/usr/bin/php", false},
+		{"Remi", "etc/opt/remi/php84/php.d", "opt/remi/php84/root/usr/sbin/php-fpm", "opt/remi/php84/root/usr/lib64/httpd/modules/libphp.so", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _ := setupShieldCoverageDoctor(t, shieldContent, true)
+			prev := phpShieldManualIniDirGlobs
+			t.Cleanup(func() { phpShieldManualIniDirGlobs = prev })
+			root := t.TempDir()
+			ini := filepath.Join(root, tc.ini)
+			if err := os.MkdirAll(ini, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			put := func(path, body string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			put(filepath.Join(root, tc.program), "")
+			if tc.name == "Remi" {
+				put(filepath.Join(root, "opt/remi/php84/root/usr/bin/php"), "")
+			}
+			phpShieldIniDirGlobs, phpShieldManualIniDirGlobs = []string{ini}, nil
+			if tc.manual {
+				phpShieldIniDirGlobs, phpShieldManualIniDirGlobs = nil, []string{ini}
+			}
+			setupShieldPool(t, ini, "[www]\nphp_value[auto_prepend_file] = "+phpShieldPath+"\n")
+			check := func(want string) {
+				t.Helper()
+				got := phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{})
+				if len(got) != 1 || got[0].Status != want || want == "warn" && !strings.Contains(got[0].Message, ini) {
+					t.Fatalf("want %s for %s, got %+v", want, ini, got)
+				}
+			}
+			check("ok")
+			if tc.other != "" {
+				put(filepath.Join(root, tc.other), "")
+				check("warn")
+				if err := os.Remove(filepath.Join(root, tc.other)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.name != "EasyApache" {
+				put(filepath.Join(root, "etc/nginx/fastcgi_params"), "fastcgi_param PHP_ADMIN_VALUE auto_prepend_file=none;\n")
+				check("warn")
+			}
+		})
 	}
 }

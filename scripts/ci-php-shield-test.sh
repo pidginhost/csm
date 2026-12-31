@@ -110,14 +110,29 @@ for port in $ports; do
     [[ "$page" = "$want" ]] || { echo "ERROR: port $port returned '$page', want '$want'" >&2; exit 1; }
     echo "port $port: $page"
 done
+# A block that PHP cannot report leaves nothing for CSM to act on. The access
+# control of the distribution has to let the event through.
+if [[ "$family" = rhel ]]; then
+    [[ "$(getenforce)" = Enforcing ]] || { echo "ERROR: SELinux is not enforcing" >&2; exit 1; }
+fi
+events=/var/log/csm-php-shield/events.log
+# Earlier probes can still be queued. Identify each handler's request in the
+# archive and allow the daemon time to record it after the HTTP response.
+deadline=$((SECONDS + 30))
+for port in $ports; do
+    request="$blocked?csm_port=$port&run=$$"
+    [[ "$(status "$port" "$request")" = 403 ]] || { echo "ERROR: port $port does not block" >&2; exit 1; }
+    while [[ "$(grep -F " script=$root/$blocked uri=/$request " "$events" | grep -c " BLOCK_PATH ")" != 1 ]]; do
+        [[ "$SECONDS" -lt "$deadline" ]] || { echo "ERROR: expected one Shield event from port $port" >&2; exit 1; }
+        sleep 1
+    done
+done
+echo "events received"
 # Doctor exits nonzero for unrelated warnings on a bare server.
 report=$(/opt/csm/csm doctor 2>/dev/null) || true
 grep -Fxq '[OK]   php shield: coverage' <<< "$report" || { echo "ERROR: doctor does not confirm coverage" >&2; exit 1; }
 page=$(php "$root/page.php")
-want="sapi=cli shield"
-if [[ "$family" = debian ]]; then
-    want="sapi=cli plain"
-fi
+want="sapi=cli plain"
 [[ "$page" = "$want" ]] || { echo "ERROR: command-line PHP returned '$page', want '$want'" >&2; exit 1; }
 
 echo "=== Disable holds while the old daemon runs ==="
