@@ -1,10 +1,12 @@
 package admissionowner
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // ledgerReadingBlocks looks up each action in the ledger at the moment the
@@ -12,19 +14,48 @@ import (
 // sees what is already committed.
 type ledgerReadingBlocks struct {
 	*fakeBlocks
-	apply, lift func(admission.ActionID)
+	t      *testing.T
+	ledger func() *store.AdmissionLedger
 }
 
 func (b ledgerReadingBlocks) ApplyBlockBatch(members []firewall.BlockMember) ([]firewall.BlockResult, error) {
-	for _, m := range members {
-		b.apply(admission.ActionID(m.Action))
+	ledger := b.ledger()
+	intents, err := ledger.UnresolvedIntents()
+	if err != nil || len(intents) != len(members) {
+		b.t.Errorf("got %d committed intents for %d members: %v", len(intents), len(members), err)
+	}
+	ids := make([]admission.ActionID, len(members))
+	for i, m := range members {
+		ids[i] = admission.ActionID(m.Action)
+	}
+	batch, err := admission.NewBatchID(ids)
+	if err != nil {
+		b.t.Error(err)
+	}
+	for i, id := range ids {
+		a, err := ledger.Attempt(id)
+		if err != nil || a.State != admission.StateExecuting {
+			b.t.Errorf("the engine applies %s while the ledger has %q: %v", id, a.State, err)
+		}
+		m := members[i]
+		if !slices.ContainsFunc(intents, func(in admission.Intent) bool {
+			addr, ok := in.Target.Addr()
+			return in.Action == id && in.Batch == batch && in.Kind == admission.KindBlockIP &&
+				ok && addr.String() == m.IP && !m.Net.IsValid() && in.ExpiresAt.Equal(m.ExpiresAt) &&
+				in.Victim == (admission.Victim{}) && m.Victim == (firewall.BlockVictim{})
+		}) {
+			b.t.Errorf("no committed intent for %+v in batch %s", m, batch)
+		}
 	}
 	return b.fakeBlocks.ApplyBlockBatch(members)
 }
 
 func (b ledgerReadingBlocks) LiftBlockActions(rows []firewall.BlockAction, reason string) ([]bool, error) {
-	for _, row := range rows {
-		b.lift(admission.ActionID(row.Action))
+	// A missing or unrelated action would also be absent from HeldEffects.
+	// LiftedBlocks checks both the lift and the effect's gone mark.
+	lifted, err := b.ledger().LiftedBlocks()
+	if err != nil || len(lifted) != 1 || len(rows) != 1 || liftedRow(lifted[0]) != rows[0] {
+		b.t.Errorf("engine lifts %+v with committed lifts %+v: %v", rows, lifted, err)
 	}
 	return b.fakeBlocks.LiftBlockActions(rows, reason)
 }
@@ -38,38 +69,20 @@ func TestLedgerIntentPrecedesEngine(t *testing.T) {
 	fake := newFakeBlocks()
 	opts := executeOptions(f, fake)
 	var o *Owner
-	var applied, lifted int
-	opts.Blocks = func() BlockEngine {
-		return ledgerReadingBlocks{fakeBlocks: fake,
-			apply: func(id admission.ActionID) {
-				applied++
-				a, err := o.ledger.Attempt(id)
-				if err != nil || a.State != admission.StateExecuting {
-					t.Errorf("the engine applies %s while the ledger has %q: %v", id, a.State, err)
-				}
-			},
-			lift: func(id admission.ActionID) {
-				lifted++
-				held, err := o.ledger.HeldEffects(10)
-				if err != nil {
-					t.Error(err)
-				}
-				for _, h := range held {
-					if h.Action == id {
-						t.Errorf("the engine lifts %s while the ledger still holds it", id)
-					}
-				}
-			}}
-	}
+	engine := ledgerReadingBlocks{fakeBlocks: fake, t: t, ledger: func() *store.AdmissionLedger { return o.ledger }}
+	opts.Blocks = func() BlockEngine { return engine }
 	o = f.start(opts)
 	queuedAt(t, o, p, f.host, admission.SeverityHigh, "192.0.2.10")
 	queuedAt(t, o, p, f.host, admission.SeverityHigh, "192.0.2.11")
 	// Its turn runs all three blocks as one batch.
-	centralBlock(t, o, p, f, "192.0.2.81")
+	row := centralBlock(t, o, p, f, "192.0.2.81")
 	if ok, err := o.LiftCentral(liftTarget(t, "192.0.2.81")); err != nil || !ok {
 		t.Fatalf("lift = %v %v", ok, err)
 	}
-	if applied != 3 || lifted != 1 {
-		t.Fatalf("the engine was asked for %d blocks and %d lifts, want 3 and 1", applied, lifted)
+	if _, applied := fake.calls(); len(applied) != 1 || len(applied[0]) != 3 {
+		t.Errorf("applied %+v, want one batch of three blocks", applied)
+	}
+	if lifted := fake.liftCalls(); len(lifted) != 1 || !slices.Equal(lifted[0], []firewall.BlockAction{row}) {
+		t.Errorf("lifted %+v, want one lift of %+v", lifted, row)
 	}
 }

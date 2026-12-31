@@ -90,17 +90,23 @@ func TestEveryHostChangeHasRecorder(t *testing.T) {
 		known[op.ID] = true
 		recorders, recorded := actionRecorders[op.ID]
 		open := slices.Contains(unrecordedActions, op.ID)
-		switch changes := op.Risk.Number() >= RiskReversible.Number(); {
-		case changes && !recorded && !open:
+		// A declared host write still needs a recorder if its risk was
+		// understated, and a live tier still needs one if a write was missed.
+		changes := op.ChangesHost() || op.Risk.Number() >= RiskReversible.Number()
+		switch {
+		case changes && len(recorders) == 0 && !open:
 			t.Errorf("%s changes the host and names no recorder", op.ID)
 		case !changes && (recorded || open):
 			t.Errorf("%s changes nothing on the host and needs no recorder", op.ID)
 		case recorded && open:
 			t.Errorf("%s is listed both with and without a recorder", op.ID)
 		}
-		for _, r := range recorders {
+		for i, r := range recorders {
 			if r != "ledger" && r != "journal" {
 				t.Errorf("%s names %q, which is not a recorder", op.ID, r)
+			}
+			if slices.Contains(recorders[:i], r) {
+				t.Errorf("%s names recorder %q twice", op.ID, r)
 			}
 		}
 	}
