@@ -40,7 +40,8 @@ type firewallMeta struct {
 	Store    string             `json:"store"`
 	Revision uint64             `json:"revision"`
 	Lists    []firewallListMeta `json:"collections"`
-	SHA256   string             `json:"sha256"` // of this record without it
+	Fresh    bool               `json:"fresh,omitempty"` // no row was ever saved
+	SHA256   string             `json:"sha256"`          // of this record without it
 }
 
 type firewallListMeta struct {
@@ -69,12 +70,16 @@ func (j *FirewallDB) ReadFirewallState() (state firewall.FirewallState, revision
 	if err != nil {
 		return firewall.FirewallState{}, 0, err
 	}
+	return rows.detached(), rows.meta.Revision, nil
+}
+
+func (r *firewallRows) detached() firewall.FirewallState {
 	return firewall.FirewallState{
-		Blocked:     slices.Clone(rows.state.Blocked),
-		BlockedNet:  slices.Clone(rows.state.BlockedNet),
-		Allowed:     slices.Clone(rows.state.Allowed),
-		PortAllowed: slices.Clone(rows.state.PortAllowed),
-	}, rows.meta.Revision, nil
+		Blocked:     slices.Clone(r.state.Blocked),
+		BlockedNet:  slices.Clone(r.state.BlockedNet),
+		Allowed:     slices.Clone(r.state.Allowed),
+		PortAllowed: slices.Clone(r.state.PortAllowed),
+	}
 }
 
 // FirewallRevision reads only metadata even on the first lookup after open.
@@ -145,7 +150,7 @@ func (j *FirewallDB) ReplaceFirewallState(expectedRevision uint64, state firewal
 	defer func() { recordFirewallWriteError(err) }()
 	j.rowsMu.Lock()
 	defer j.rowsMu.Unlock()
-	next, err := j.replaceLocked(expectedRevision, state, nil)
+	next, err := j.replaceLocked(expectedRevision, state, nil, false)
 	if errors.Is(err, firewall.ErrStateCommitUncertain) {
 		copies := j.copies
 		copies.state = err
@@ -160,7 +165,7 @@ func (j *FirewallDB) ReplaceFirewallState(expectedRevision uint64, state firewal
 }
 
 // replaceLocked commits the rows, and the clock if one is given.
-func (j *FirewallDB) replaceLocked(expectedRevision uint64, state firewall.FirewallState, lease *firewall.LeaseCheckpoint) (*firewallRows, error) {
+func (j *FirewallDB) replaceLocked(expectedRevision uint64, state firewall.FirewallState, lease *firewall.LeaseCheckpoint, fresh bool) (*firewallRows, error) {
 	old, err := j.committedLocked()
 	if errors.Is(err, firewall.ErrStateUninitialized) {
 		old, err = &firewallRows{meta: firewallMeta{Store: rand.Text(), Lists: make([]firewallListMeta, len(firewallRowBuckets))}}, nil
@@ -176,6 +181,7 @@ func (j *FirewallDB) replaceLocked(expectedRevision uint64, state firewall.Firew
 	}
 	next := &firewallRows{meta: firewallMeta{
 		Version: firewallRowsVersion, Store: old.meta.Store, Revision: expectedRevision + 1,
+		Fresh: fresh,
 		Lists: make([]firewallListMeta, len(firewallRowBuckets)),
 	}}
 	var writes [len(firewallRowBuckets)]rowWrites

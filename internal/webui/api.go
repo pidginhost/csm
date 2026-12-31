@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -1466,17 +1467,11 @@ func formatBlockedView(b blockedEntry) (blockedView, bool) {
 func (s *Server) apiBlockedIPs(w http.ResponseWriter, _ *http.Request) {
 	result := []blockedView{}
 
-	fwFile := filepath.Join(s.cfg.StatePath, "firewall", "state.json")
-	_, fwStatErr := os.Stat(fwFile) // #nosec G304 -- filepath.Join under operator-configured StatePath.
-	fwState, fwErr := firewall.LoadState(s.cfg.StatePath)
-	if fwErr != nil && fwStatErr == nil {
-		// The engine state exists but cannot be read: an empty list would
-		// tell the operator nothing is blocked.
-		writeJSONError(w, "Firewall state unavailable", http.StatusInternalServerError)
-		return
-	}
-	if fwErr == nil && fwState != nil {
-		for _, entry := range fwState.Blocked {
+	// Saved rows win even when the list is empty. blocked_ips.json is only a
+	// legacy fallback for a host that never saved any.
+	rows, err := firewall.LoadRows(s.cfg.StatePath)
+	if err == nil {
+		for _, entry := range rows.Enforced().Blocked {
 			b := blockedEntry{
 				IP:        entry.IP,
 				Reason:    entry.Reason,
@@ -1488,12 +1483,13 @@ func (s *Server) apiBlockedIPs(w http.ResponseWriter, _ *http.Request) {
 				result = append(result, view)
 			}
 		}
-		// A present engine state file wins even when empty. blocked_ips.json
-		// is only a legacy fallback when the engine file does not exist.
-		if fwStatErr == nil || len(fwState.Blocked) > 0 {
-			writeAll(w, result)
-			return
-		}
+		writeAll(w, result)
+		return
+	}
+	if !errors.Is(err, firewall.ErrStateUninitialized) {
+		// An empty list would tell the operator nothing is blocked.
+		writeJSONError(w, "Firewall state unavailable", http.StatusInternalServerError)
+		return
 	}
 
 	// Fall back to blocked_ips.json (legacy)

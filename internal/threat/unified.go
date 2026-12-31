@@ -2,6 +2,7 @@ package threat
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -254,23 +255,18 @@ func loadFullBlockState(statePath string) map[string]*blockEntry {
 	result := make(map[string]*blockEntry)
 	now := time.Now()
 
-	// Read the authoritative firewall engine state (flat-file state.json).
-	// The bbolt fw:blocked bucket is written only at migration, so it would
-	// return a stale snapshot rather than the live block set.
-	if fwState, err := firewall.LoadState(statePath); err == nil && fwState != nil {
-		for _, entry := range fwState.Blocked {
-			perm := entry.ExpiresAt.IsZero() || entry.ExpiresAt.Year() <= 1
+	// Saved rows win even when none is enforced, or none can be read. Legacy
+	// bookkeeping cannot prove that a held-back or removed block is enforced.
+	rows, err := firewall.LoadRows(statePath)
+	if !errors.Is(err, firewall.ErrStateUninitialized) {
+		for _, entry := range rows.Enforced().Blocked {
 			result[entry.IP] = &blockEntry{
 				reason:    entry.Reason,
 				blockedAt: entry.BlockedAt,
 				expiresAt: entry.ExpiresAt,
-				permanent: perm,
+				permanent: entry.ExpiresAt.IsZero() || entry.ExpiresAt.Year() <= 1,
 			}
 		}
-	}
-	// A present engine state wins even when its display is empty. Legacy
-	// bookkeeping cannot prove that a held-back or removed block is enforced.
-	if _, err := os.Stat(filepath.Join(statePath, "firewall", "state.json")); !os.IsNotExist(err) {
 		return result
 	}
 

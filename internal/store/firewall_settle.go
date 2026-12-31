@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pidginhost/csm/internal/atomicio"
@@ -30,6 +31,16 @@ func settleStep() {
 		firewallSettleStep()
 	}
 }
+
+// openFirewalls are the databases this process has open, by directory: a
+// second descriptor could not lock the file. firewallFilesMu keeps a reader
+// of the files away from the process's own opening of them.
+var (
+	openFirewalls   sync.Map
+	firewallFilesMu sync.RWMutex
+)
+
+func init() { firewall.SetStateSource(ReadFirewallRows) }
 
 // FirewallSettled says how the saved rows were found.
 type FirewallSettled struct {
@@ -127,6 +138,7 @@ type firewallPlan struct {
 	stateAside bool
 	dbAside    bool
 	recopy     bool // the database stands and a copy differs from it
+	fresh      bool // there were no rows anywhere
 	result     FirewallSettled
 }
 
@@ -155,6 +167,7 @@ func planFirewall(db *FirewallDB, condition firewallDBCondition, f firewallFiles
 	default:
 		p.rows = &firewall.FirewallState{}
 		p.result.StartedEmpty = p.stateAside || p.dbAside
+		p.fresh = !p.result.StartedEmpty
 	}
 	if condition == firewallDBDamaged {
 		p.lease = f.lease
@@ -177,8 +190,17 @@ func planFirewall(db *FirewallDB, condition firewallDBCondition, f firewallFiles
 // the state lock. ledgerMark reads the admission ledger's saved time; it is
 // asked only to finish an interrupted clock reset.
 func OpenFirewall(statePath string, ledgerMark func() (time.Time, error)) (db *FirewallDB, result FirewallSettled, err error) {
+	if statePath == "" {
+		return nil, result, errors.New("state path is empty")
+	}
 	dir := filepath.Join(statePath, "firewall")
+	firewallFilesMu.Lock()
+	defer firewallFilesMu.Unlock()
 	if err = os.MkdirAll(dir, 0o700); err != nil {
+		return nil, result, err
+	}
+	key, err := filepath.EvalSymlinks(dir)
+	if err != nil {
 		return nil, result, err
 	}
 	root, err := safepath.OpenDir(dir)
@@ -278,6 +300,8 @@ func OpenFirewall(statePath string, ledgerMark func() (time.Time, error)) (db *F
 		return db, result, err
 	}
 	settled = true
+	db.openAs = key
+	openFirewalls.Store(key, db)
 	return db, result, nil
 }
 
@@ -294,6 +318,8 @@ func FinishFirewallClockReset(statePath string, ledgerMark func() (time.Time, er
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	firewallFilesMu.Lock()
+	defer firewallFilesMu.Unlock()
 	file, err := root.OpenFile(FirewallJournalName, os.O_RDWR, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return finishFirewallClockReset(statePath, nil, firewallDBNew, ledgerMark)
@@ -371,7 +397,7 @@ func (j *FirewallDB) importFirewall(p firewallPlan) error {
 	} else if !errors.Is(err, firewall.ErrStateUninitialized) {
 		return err
 	}
-	next, err := j.replaceLocked(revision, *p.rows, p.lease)
+	next, err := j.replaceLocked(revision, *p.rows, p.lease, p.fresh)
 	if err != nil {
 		return err
 	}
@@ -395,9 +421,18 @@ func SettleStagedFirewall(statePath string) (FirewallSettled, error) {
 	return result, db.Close()
 }
 
-// ReadFirewallRows decides like OpenFirewall and writes nothing. It is an
-// error, never an empty answer, if no saved rows can be read.
+// ReadFirewallRows answers from the database if this process has it open.
+// Otherwise it decides like OpenFirewall and writes nothing. It is an error,
+// never an empty answer, if no saved rows can be read.
 func ReadFirewallRows(statePath string) (rows firewall.FirewallState, err error) {
+	if db := openFirewallAt(statePath); db != nil {
+		return db.savedRows()
+	}
+	firewallFilesMu.RLock()
+	defer firewallFilesMu.RUnlock()
+	if db := openFirewallAt(statePath); db != nil {
+		return db.savedRows()
+	}
 	err = viewFirewall(statePath, func(db *FirewallDB, condition firewallDBCondition, f firewallFiles) error {
 		switch {
 		case f.stateErr == nil && (f.stateStamp == nil || condition != firewallDBReady):
@@ -405,14 +440,36 @@ func ReadFirewallRows(statePath string) (rows firewall.FirewallState, err error)
 			return nil
 		case condition == firewallDBReady:
 			var readErr error
-			rows, _, readErr = db.ReadFirewallState()
+			rows, readErr = db.savedRows()
 			return readErr
 		case errors.Is(f.stateErr, fs.ErrNotExist) && condition == firewallDBNew:
-			return nil
+			return firewall.ErrStateUninitialized
 		}
-		return fmt.Errorf("%w: no saved rows can be read", firewall.ErrStateCorrupt)
+		return fmt.Errorf("%w: no saved rows can be read: state.json: %w", firewall.ErrStateCorrupt, f.stateErr)
 	})
 	return rows, err
+}
+
+func openFirewallAt(statePath string) *FirewallDB {
+	key, err := filepath.EvalSymlinks(filepath.Join(statePath, "firewall"))
+	if err != nil {
+		return nil
+	}
+	db, _ := openFirewalls.Load(key)
+	open, _ := db.(*FirewallDB)
+	return open
+}
+
+// savedRows tells a host that never saved a row from one with empty lists.
+func (j *FirewallDB) savedRows() (firewall.FirewallState, error) {
+	rows, err := j.committed()
+	if err == nil && rows.meta.Fresh {
+		err = firewall.ErrStateUninitialized
+	}
+	if err != nil {
+		return firewall.FirewallState{}, err
+	}
+	return rows.detached(), nil
 }
 
 // CheckFirewall reports damage that the next opening would repair or set

@@ -219,7 +219,6 @@ func TestOpenConnectionsInboundAllowDoesNotCover(t *testing.T) {
 		{"expired saved allow", func(t *testing.T, cfg *Config) {
 			writeFirewallState(t, cfg, "state.json", `{"allowed":[{"ip":"198.51.100.7","reason":"x","expires_at":"2001-01-01T00:00:00Z"}]}`)
 		}},
-		{"unreadable state", func(t *testing.T, cfg *Config) { writeFirewallState(t, cfg, "state.json", `{not json`) }},
 		{"infra hostname", func(_ *testing.T, cfg *Config) { cfg.InfraIPs = []string{"office.example.com"} }},
 		{"cloudflare range on another port", func(t *testing.T, cfg *Config) {
 			cfg.Cloudflare.Enabled = true
@@ -232,6 +231,19 @@ func TestOpenConnectionsInboundAllowDoesNotCover(t *testing.T) {
 			tc.setup(t, cfg)
 			wantOneWarning(t, cfg, "firewall.tcp_in", "port 8080")
 		})
+	}
+}
+
+// Without the saved lists the connection still warns, and the result says
+// that an allow could have covered it.
+func TestOpenConnectionsWithoutTheSavedLists(t *testing.T) {
+	useTCPTable(t, proxyClient...)
+	cfg := openConnConfig(t)
+	writeFirewallState(t, cfg, "state.json", `{not json`)
+	got := probeOpenConnections(cfg)
+	if len(got) != 2 || got[0].Field != "firewall" || !strings.Contains(got[0].Message, "saved blocks and allows are not available") ||
+		got[1].Field != "firewall.tcp_in" || !strings.Contains(got[1].Message, "port 8080") {
+		t.Fatalf("results = %v", got)
 	}
 }
 

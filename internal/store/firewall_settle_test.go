@@ -297,6 +297,10 @@ func TestReadFirewallRowsDecidesAlikeAndWritesNothing(t *testing.T) {
 				if !errors.Is(err, firewall.ErrStateCorrupt) {
 					t.Fatalf("read = %+v, %v; nothing readable is not an empty list", rows, err)
 				}
+			case c.rows == "":
+				if !errors.Is(err, firewall.ErrStateUninitialized) {
+					t.Fatalf("read = %+v, %v; this host never saved a row", rows, err)
+				}
 			case err != nil || !reflect.DeepEqual(rows, c.want()):
 				t.Fatalf("rows = %+v, %v; want %q", rows, err, c.rows)
 			}
@@ -305,7 +309,7 @@ func TestReadFirewallRowsDecidesAlikeAndWritesNothing(t *testing.T) {
 			}
 		})
 	}
-	if rows, err := ReadFirewallRows(filepath.Join(t.TempDir(), "none")); err != nil || !reflect.DeepEqual(rows, firewall.FirewallState{}) {
+	if rows, err := ReadFirewallRows(filepath.Join(t.TempDir(), "none")); !errors.Is(err, firewall.ErrStateUninitialized) || !reflect.DeepEqual(rows, firewall.FirewallState{}) {
 		t.Fatalf("no state directory: %+v, %v", rows, err)
 	}
 }
@@ -318,6 +322,8 @@ func TestReadFirewallRowsWhileHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = d.Close() }()
+	// This process has it open. Another one does not know that.
+	openFirewalls.Delete(d.openAs)
 	if rows, err := ReadFirewallRows(h.path); !errors.Is(err, firewall.ErrStateHeld) {
 		t.Fatalf("read = %+v, %v", rows, err)
 	}
@@ -757,5 +763,132 @@ func TestCheckFirewall(t *testing.T) {
 	}
 	if err := CheckFirewall(t.TempDir()); err != nil {
 		t.Error(err)
+	}
+}
+
+// Readers in the process that has the database open get its committed rows,
+// whatever the copy beside it says and however they name the directory.
+func TestLoadRowsFollowsTheOpenDatabase(t *testing.T) {
+	h := newSettleHost(t, "rows")
+	h.putState(t, "same revision")
+	link := filepath.Join(t.TempDir(), "state")
+	if err := os.Symlink(h.path, link); err != nil {
+		t.Fatal(err)
+	}
+	d, _, err := OpenFirewall(h.path, noMark)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firewallCopyWrite = func(string, os.FileMode, []byte) error { return errors.New("disk full") }
+	t.Cleanup(func() { firewallCopyWrite = nil })
+	h.save(t, d, firewall.FirewallState{Blocked: []firewall.BlockedEntry{{IP: "192.0.2.60"}, {IP: "192.0.2.61", Unverified: true}}})
+	read := func(when string) {
+		t.Helper()
+		for _, path := range []string{h.path, link} {
+			rows, readErr := firewall.LoadRows(path)
+			if readErr != nil || len(rows.Blocked) != 2 || rows.Blocked[0].IP != "192.0.2.60" {
+				t.Fatalf("%s, %s: rows = %+v, %v", when, path, rows, readErr)
+			}
+			rows.Blocked[0].IP = "changed by the reader"
+			if state, readErr := firewall.LoadState(path); readErr != nil || len(state.Blocked) != 1 || state.Blocked[0].IP != "192.0.2.60" {
+				t.Fatalf("%s, %s: state = %+v, %v", when, path, state, readErr)
+			}
+		}
+	}
+	read("open")
+	if err = d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	read("closed")
+}
+
+// A host without a block ever is not one whose lists were emptied: the first
+// can still have blocks in the oldest format.
+func TestLoadRowsKnowsAFreshHost(t *testing.T) {
+	h := newSettleHost(t, "absent")
+	fresh := func(when string, want bool) {
+		t.Helper()
+		if _, err := firewall.LoadRows(h.path); errors.Is(err, firewall.ErrStateUninitialized) != want || err != nil && !want {
+			t.Fatalf("%s: %v", when, err)
+		}
+		if state, err := firewall.LoadState(h.path); err != nil || len(state.Blocked) != 0 {
+			t.Fatalf("%s: %+v, %v", when, state, err)
+		}
+	}
+	fresh("before the first start", true)
+	for range 2 {
+		d, _, err := OpenFirewall(h.path, noMark)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fresh("while open", true)
+		if err = d.Close(); err != nil {
+			t.Fatal(err)
+		}
+		fresh("after it", true)
+	}
+	d, _, err := OpenFirewall(h.path, noMark)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.save(t, d, firewall.FirewallState{})
+	fresh("lists emptied", false)
+	if err = d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	fresh("lists emptied, closed", false)
+
+	old := newSettleHost(t, "absent")
+	old.write(t, "state.json", []byte(`{"blocked":[]}`), nil)
+	d, _, err = OpenFirewall(old.path, noMark)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	if _, err = firewall.LoadRows(old.path); err != nil {
+		t.Fatalf("an older version's empty lists: %v", err)
+	}
+}
+
+// A relative path would put the database wherever the process was started.
+func TestOpenFirewallNeedsAStatePath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if d, _, err := OpenFirewall("", noMark); err == nil || d != nil {
+		t.Fatalf("open = %v, %v", d, err)
+	}
+	if names := dirNames(t, "."); len(names) != 0 {
+		t.Fatalf("created %v", names)
+	}
+}
+
+// A reader that comes while the daemon opens the database waits for it. It
+// must not fail on the daemon's own lock.
+func TestReadFirewallRowsDuringTheOpening(t *testing.T) {
+	h := newSettleHost(t, "rows")
+	h.putState(t, "no stamp")
+	type answer struct {
+		rows firewall.FirewallState
+		err  error
+	}
+	got := make(chan answer, 1)
+	started := false
+	firewallSettleStep = func() {
+		if !started {
+			started = true
+			go func() {
+				rows, err := ReadFirewallRows(h.path)
+				got <- answer{rows, err}
+			}()
+			time.Sleep(50 * time.Millisecond) // it is waiting by now
+		}
+	}
+	t.Cleanup(func() { firewallSettleStep = nil })
+	d, _, err := OpenFirewall(h.path, noMark)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	if a := <-got; a.err != nil || !reflect.DeepEqual(a.rows, oneBlock("file")) {
+		t.Fatalf("rows = %+v, %v", a.rows, a.err)
 	}
 }

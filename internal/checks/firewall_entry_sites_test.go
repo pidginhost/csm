@@ -252,7 +252,7 @@ var nonFirewallReferences = firewallExclusions{
 	"internal/firewall/cloudflare_fetch.go:SaveCFState":                       {"atomicio.AtomicWrite": {1, "download cache"}},
 	"internal/firewall/country_db.go:openCountryList":                         {"os.OpenFile": {1, "read-only country list"}},
 	"internal/firewall/country_sets_linux.go:countryDigest":                   {"h.Write": {1, "list digest"}},
-	"internal/firewall/state.go:LoadState":                                    {firewallStateRef: {1, "read saved rows without a daemon"}},
+	"internal/firewall/state.go:LoadRows":                                     {firewallStateRef: {1, "read saved rows without a daemon"}},
 	"internal/firewall/geoip.go:writeCountryList":                             {"atomicio.AtomicWrite": {1, "country list cache"}},
 	"internal/firewall/journal.go:summarizeBlocks":                            {"sum.Write": {1, "block digest"}},
 	"internal/firewall/journal.go:JournalRecord.audit":                        {"ttl.Truncate": {1, "round a duration"}},
@@ -263,9 +263,7 @@ var nonFirewallReferences = firewallExclusions{
 		`exec.CommandContext(ctx, "nft", "-s", "-t", "list", "table", "inet", "csm").Output`:           {1, "read the live rules"},
 	},
 
-	"internal/alert/filter.go:loadFirewallStateFile":                      {firewallStateRef: {1, "read saved blocks"}},
 	"internal/checks/preload_transaction.go:checkPreloadBaseline":         {firewallStateRef: {1, "preload baseline"}},
-	"internal/checks/reputation.go:loadAllBlockedIPs":                     {firewallStateRef: {1, "read saved blocks"}},
 	"internal/checks/sensitive_files_provenance.go:snapTransactionFiles":  {firewallStateRef: {1, "snap transaction state"}},
 	"internal/daemon/control_firewall_batch.go:recordFirewallRestore":     {"firewallStateFileFor": {1, "sync restored rows"}},
 	"internal/daemon/control_firewall_batch.go:applyFirewallRollbackFile": {nftCommandRef: {1, "rollback audit entry"}},
@@ -278,7 +276,6 @@ var nonFirewallReferences = firewallExclusions{
 	"internal/store/archive.go:openFirewallRows":                          {firewallStateWriteRef: {1, "open saved rows read-only for export"}},
 	"internal/store/firewall_copy.go:firewallStateCopy":                   {firewallStateRef: {1, "copy for older versions, written after the saved rows"}},
 	"internal/store/firewall_journal.go:ArchiveJournalSource":             {firewallStateRef: {1, "reject an archive over the saved rows"}},
-	"internal/webui/api.go:Server.apiBlockedIPs":                          {firewallStateRef: {1, "read saved blocks"}},
 	"internal/checks/firewall.go:CheckFirewall": {
 		nftCommandRef + ` cmdExec.RunContextStdout(ctx, "nft", "-s", "-t", "list", "table", "inet", "csm")`: {1, "list table"},
 	},

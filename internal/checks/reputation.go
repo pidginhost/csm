@@ -22,6 +22,7 @@ import (
 	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/eximlog"
+	"github.com/pidginhost/csm/internal/firewall"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/maillog"
 	"github.com/pidginhost/csm/internal/mailstats"
@@ -1144,39 +1145,24 @@ func extractIPAfterKeyword(line, keyword string) string {
 }
 
 // loadAllBlockedIPs returns all IPs currently blocked in CSM.
-// It reads firewall state through osFS so tests can inject a filesystem,
-// then merges the legacy blocked_ips.json file.
+// It reads the saved firewall rows, then merges the legacy blocked_ips.json file.
 func loadAllBlockedIPs(statePath string) map[string]bool {
 	blocked := make(map[string]bool)
 	unverified := make(map[string]bool)
 
-	// Read the authoritative firewall engine state. The engine persists
-	// every block to firewall/state.json; the parallel bbolt fw:blocked
-	// bucket is written only at migration, so reading it would return a
-	// frozen snapshot that misses live blocks.
-	fwPath := filepath.Join(statePath, "firewall", "state.json")
-	if fwData, err := osFS.ReadFile(fwPath); err == nil {
-		var fwState struct {
-			Blocked []struct {
-				IP         string    `json:"ip"`
-				ExpiresAt  time.Time `json:"expires_at"`
-				Unverified bool      `json:"unverified"`
-			} `json:"blocked"`
-		}
-		if uerr := json.Unmarshal(fwData, &fwState); uerr != nil {
-			fmt.Fprintf(os.Stderr, "reputation: %s is corrupt, alert suppression degraded: %v\n", fwPath, uerr)
-		} else {
-			now := time.Now()
-			for _, entry := range fwState.Blocked {
-				// An unverified row's effect is unproven; it is not a block.
-				if entry.Unverified {
-					if ip := net.ParseIP(entry.IP); ip != nil {
-						unverified[ip.String()] = true
-					}
-				} else if entry.ExpiresAt.IsZero() || now.Before(entry.ExpiresAt) {
-					blocked[entry.IP] = true
-				}
+	fwState, err := firewall.LoadRows(statePath)
+	if err != nil && !errors.Is(err, firewall.ErrStateUninitialized) {
+		fmt.Fprintf(os.Stderr, "reputation: saved firewall blocks unavailable, alert suppression degraded: %v\n", err)
+	}
+	now := time.Now()
+	for _, entry := range fwState.Blocked {
+		// An unverified row's effect is unproven; it is not a block.
+		if entry.Unverified {
+			if ip := net.ParseIP(entry.IP); ip != nil {
+				unverified[ip.String()] = true
 			}
+		} else if entry.ExpiresAt.IsZero() || now.Before(entry.ExpiresAt) {
+			blocked[entry.IP] = true
 		}
 	}
 
@@ -1199,7 +1185,6 @@ func loadAllBlockedIPs(statePath string) map[string]bool {
 		if uerr := json.Unmarshal(data, &bf); uerr != nil {
 			fmt.Fprintf(os.Stderr, "reputation: %s is corrupt, alert suppression degraded: %v\n", legacyPath, uerr)
 		} else {
-			now := time.Now()
 			for _, entry := range bf.IPs {
 				if now.Before(entry.ExpiresAt) {
 					blocked[entry.IP] = true

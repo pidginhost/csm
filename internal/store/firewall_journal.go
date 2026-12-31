@@ -43,6 +43,7 @@ var (
 type FirewallDB struct {
 	db      *bolt.DB
 	dir     string     // where the copies go; empty for an archive's database
+	openAs  string     // its key in openFirewalls
 	rowsMu  sync.Mutex // one change of the rows or the copies at a time
 	rows    atomic.Pointer[firewallRows]
 	rowsErr error // a revision lookup must not advertise known corrupt rows
@@ -54,6 +55,7 @@ var _ firewall.Journal = (*FirewallDB)(nil)
 func (j *FirewallDB) Close() error {
 	j.rowsMu.Lock()
 	defer j.rowsMu.Unlock()
+	openFirewalls.CompareAndDelete(j.openAs, j)
 	j.rows.Store(nil)
 	j.rowsErr = nil
 	return j.db.Close()

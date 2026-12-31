@@ -2,6 +2,7 @@ package alert
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -310,7 +311,7 @@ func loadBlockedIPSource(statePath string, now time.Time, ips map[string]bool) {
 
 	// Unverified state overrides legacy tracker rows even with an injected
 	// loader, which only returns the addresses it considers blocked.
-	loadFirewallStateFile(statePath, now, ips, loadVerified)
+	loadFirewallRows(statePath, now, ips, loadVerified)
 }
 
 // BlockedIPsFunc is an optional callback that returns currently blocked IPs.
@@ -334,23 +335,13 @@ func loadBlockedIPs(statePath string) map[string]bool {
 	return ips
 }
 
-func loadFirewallStateFile(statePath string, now time.Time, ips map[string]bool, loadVerified bool) {
-	fwPath := filepath.Join(statePath, "firewall", "state.json")
-	fwData, err := os.ReadFile(fwPath) // #nosec G304 -- filepath.Join under operator-configured statePath.
-	if err != nil {
+func loadFirewallRows(statePath string, now time.Time, ips map[string]bool, loadVerified bool) {
+	fwState, err := firewall.LoadRows(statePath)
+	if errors.Is(err, firewall.ErrStateUninitialized) {
 		return
 	}
-
-	var fwState struct {
-		Blocked []struct {
-			IP         string    `json:"ip"`
-			ExpiresAt  time.Time `json:"expires_at"`
-			Unverified bool      `json:"unverified"`
-		} `json:"blocked"`
-	}
-	if err := json.Unmarshal(fwData, &fwState); err != nil {
-		csmlog.Warn("alert class split: firewall state.json unparseable, its blocks count as unhandled",
-			"path", fwPath, "err", err)
+	if err != nil {
+		csmlog.Warn("alert class split: saved firewall blocks unavailable, they count as unhandled", "err", err)
 		return
 	}
 

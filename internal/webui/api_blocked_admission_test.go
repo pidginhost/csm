@@ -47,3 +47,27 @@ func TestAPIBlockedIPsListsAnAdmissionBlock(t *testing.T) {
 		t.Fatalf("blocked list = %+v; want only the admission block from the engine state", got)
 	}
 }
+
+// Neither an empty list nor the old tracker's may stand in for saved blocks
+// that cannot be read.
+func TestAPIBlockedIPsWithUnreadableRows(t *testing.T) {
+	s := newTestServer(t, "tok")
+	dir := s.cfg.StatePath
+	for name, body := range map[string]string{
+		"firewall/state.json": "{broken",
+		"blocked_ips.json":    `{"ips":[{"ip":"198.51.100.55","expires_at":"2099-01-01T00:00:00Z"}]}`,
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := httptest.NewRecorder()
+	s.apiBlockedIPs(w, httptest.NewRequest("GET", "/", nil))
+	if w.Code != 500 || strings.Contains(w.Body.String(), "198.51.100.55") {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+}

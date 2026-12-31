@@ -96,6 +96,7 @@ func main() {
 	// Operator commands change host state too, so they record to the same
 	// stream. The daemon installs its own sink with the daemon actor.
 	if cmd != "daemon" {
+		firewall.SetStateSource(readFirewallRows)
 		installCLIActionLog()
 	}
 
@@ -831,6 +832,7 @@ func runTierViaSocket(tier string) {
 		fmt.Fprintf(os.Stderr, "csm: decoding result: %v\n", err)
 		os.Exit(1)
 	}
+	warnBlockListUnavailable(r)
 	fmt.Printf("tier=%s findings=%d new=%d elapsed_ms=%d\n",
 		tier, r.Findings, r.NewFindings, r.ElapsedMs)
 }
@@ -1089,6 +1091,7 @@ func runTieredChecks(tier checks.Tier, sendAlerts bool) {
 		fmt.Fprintf(os.Stderr, "csm: decoding result: %v\n", err)
 		os.Exit(1)
 	}
+	warnBlockListUnavailable(r)
 	if !sendAlerts {
 		for _, f := range r.FindingList {
 			fmt.Println(terminalFinding(f))

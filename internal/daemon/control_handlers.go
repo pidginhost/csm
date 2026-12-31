@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/control"
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/health"
 	"github.com/pidginhost/csm/internal/integrity"
 	"github.com/pidginhost/csm/internal/platform"
@@ -58,6 +60,8 @@ func (c *ControlListener) dispatch(line []byte) control.Response {
 		result, err = c.handleAntispamLearnFresh(req.Args)
 	case control.CmdFirewallStatus:
 		result, err = c.handleFirewallStatus(req.Args)
+	case control.CmdFirewallState:
+		result, err = c.handleFirewallState(req.Args)
 	case control.CmdFirewallPorts:
 		result, err = c.handleFirewallPorts(req.Args)
 	case control.CmdFirewallGrep:
@@ -245,6 +249,9 @@ func (c *ControlListener) handleTierRun(argsRaw json.RawMessage) (any, error) {
 		Findings:    len(findings),
 		NewFindings: newCount,
 		ElapsedMs:   time.Since(start).Milliseconds(),
+	}
+	if _, rowsErr := firewall.LoadRows(cfg.StatePath); rowsErr != nil && !errors.Is(rowsErr, firewall.ErrStateUninitialized) {
+		result.BlockListError = rowsErr.Error()
 	}
 	if dryRun {
 		if findings == nil {

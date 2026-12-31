@@ -153,7 +153,7 @@ func checkFirewallVersion(raw []byte, newest uint64) error {
 		return firewall.ErrStateCorrupt
 	}
 	if header.Version > newest {
-		return firewall.ErrStateUnsupported
+		return fmt.Errorf("%w: its format is %d and this version reads up to %d", firewall.ErrStateUnsupported, header.Version, newest)
 	}
 	return nil
 }

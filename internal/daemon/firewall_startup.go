@@ -126,6 +126,7 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 	effectiveFirewall := config.EffectiveFirewallConfig(d.cfg)
 	d.reportSMTPBlock(effectiveFirewall)
 	if effectiveFirewall == nil || !effectiveFirewall.Enabled {
+		d.openUnusedFirewall(ops.open)
 		return
 	}
 	if err := d.attachChallengePortGate(); err != nil {
@@ -136,20 +137,7 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 	engine, err := retryFirewallStartup(d.stopCh, ops.delays, func() (*firewall.Engine, error) {
 		return d.prepareFirewall(effectiveFirewall, ops)
 	})
-	d.fwStateAsideMu.RLock()
-	found := d.fwSettledFinding
-	d.fwStateAsideMu.RUnlock()
-	if found != nil {
-		findings := []alert.Finding{*found}
-		// Startup health owns its delivery, like queue health: the finding
-		// queue and routine suppression must not hide missing firewall state.
-		if d.store != nil {
-			d.store.AppendHistory(findings)
-		}
-		if dispatchErr := alert.Dispatch(d.currentCfg(), findings); dispatchErr != nil {
-			csmlog.Error("firewall state notification failed", "err", dispatchErr)
-		}
-	}
+	d.reportFirewallSettled()
 	if err != nil {
 		d.forgetSMTPNoticeUnlessApplied(nil)
 		d.fwStartupError = err.Error()
@@ -390,6 +378,38 @@ func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops
 	d.fwSettlement = nil // the running engine owns any remaining outcomes
 
 	return engine, nil
+}
+
+// openUnusedFirewall opens the saved rows while the firewall is off: lookups
+// and reports still use the lists. It does nothing once they are open.
+func (d *Daemon) openUnusedFirewall(open firewallOpen) {
+	if d.fwJournal.isOpen() {
+		return
+	}
+	_, settled, err := d.fwJournal.start(d.cfg.StatePath, open)
+	d.noteFirewallSettled(settled)
+	d.reportFirewallSettled()
+	if err != nil {
+		csmlog.Warn("firewall database unavailable", "err", err)
+	}
+}
+
+// reportFirewallSettled sends what noteFirewallSettled kept.
+func (d *Daemon) reportFirewallSettled() {
+	d.fwStateAsideMu.RLock()
+	found := d.fwSettledFinding
+	d.fwStateAsideMu.RUnlock()
+	if found != nil {
+		findings := []alert.Finding{*found}
+		// Startup health owns its delivery, like queue health: the finding
+		// queue and routine suppression must not hide missing firewall state.
+		if d.store != nil {
+			d.store.AppendHistory(findings)
+		}
+		if dispatchErr := alert.Dispatch(d.currentCfg(), findings); dispatchErr != nil {
+			csmlog.Error("firewall state notification failed", "err", dispatchErr)
+		}
+	}
 }
 
 // noteFirewallSettled keeps what an open found until startup reports it.

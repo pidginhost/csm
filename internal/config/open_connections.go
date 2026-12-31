@@ -153,6 +153,7 @@ type connPolicy struct {
 	allowed           map[netip.Addr]bool
 	portAllowed       map[netip.AddrPort]bool
 	countries         connPrefixes
+	rowsErr           error // why the saved blocks and allows are unknown
 }
 
 func newConnPolicy(cfg *Config) *connPolicy {
@@ -189,9 +190,11 @@ func newConnPolicy(cfg *Config) *connPolicy {
 			p.cloudflare.addCIDR(cidr, true)
 		}
 	}
-	if state, err := firewall.LoadState(cfg.StatePath); err == nil {
+	state, err := firewall.LoadState(cfg.StatePath)
+	if err == nil {
 		p.loadState(state)
 	}
+	p.rowsErr = err
 	dir := firewall.CountryDBDir(p.fw, cfg.StatePath)
 	for _, code := range p.fw.CountryBlock {
 		if !validCountryCode(code) {
@@ -396,6 +399,10 @@ func probeOpenConnections(cfg *Config) []ValidationResult {
 	})
 
 	var results []ValidationResult
+	if policy.rowsErr != nil {
+		results = append(results, ValidationResult{"warn", "firewall",
+			fmt.Sprintf("saved blocks and allows are not available, so open connections were checked without them: %v", policy.rowsErr)})
+	}
 	for i, g := range groups {
 		if i == maxOpenConnectionWarnings {
 			// A port may have different reasons or settings for each family.

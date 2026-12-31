@@ -1140,7 +1140,7 @@ func TestLoadBlockedIPsMalformedFirewallStateWarns(t *testing.T) {
 	if len(ips) != 0 {
 		t.Fatalf("malformed firewall state should yield empty map, got %v", ips)
 	}
-	if !strings.Contains(logs, "firewall state.json unparseable") {
+	if !strings.Contains(logs, "saved firewall blocks unavailable") {
 		t.Fatalf("missing firewall-state warning: %q", logs)
 	}
 }

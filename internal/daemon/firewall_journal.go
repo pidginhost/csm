@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/store"
@@ -58,6 +59,12 @@ func (j *firewallJournal) start(statePath string, open firewallOpen) (*store.Fir
 	j.db = db
 	setFirewallRollbackStore(db)
 	return db, settled, nil
+}
+
+func (j *firewallJournal) isOpen() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.db != nil || j.closed
 }
 
 // status is the place of a damaged journal and the open fault.
@@ -140,6 +147,9 @@ func (j *firewallJournal) maintain(engine *firewall.Engine, before time.Time) {
 func (d *Daemon) maintainFirewallJournal() {
 	engine := d.fwEngine
 	if engine == nil {
+		if fw := config.EffectiveFirewallConfig(d.cfg); fw == nil || !fw.Enabled {
+			d.openUnusedFirewall(nil)
+		}
 		return
 	}
 	cfg := d.currentCfg()

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/control"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // Read-only firewall handlers: no state mutation, just surface what
@@ -61,6 +63,18 @@ func (d *Daemon) firewallRulesLeft(enabled bool) (left bool, unknown string) {
 		return false, err.Error()
 	}
 	return left, ""
+}
+
+// handleFirewallState asks the store and not LoadRows: a command replaces the
+// source of LoadRows with a question to this handler.
+func (c *ControlListener) handleFirewallState(_ json.RawMessage) (any, error) {
+	statePath := c.d.currentCfg().StatePath
+	state, err := store.ReadFirewallRows(statePath)
+	fresh := errors.Is(err, firewall.ErrStateUninitialized)
+	if err != nil && !fresh {
+		return nil, fmt.Errorf("loading firewall state: %w", err)
+	}
+	return control.FirewallStateResult{StatePath: statePath, Fresh: fresh, State: state}, nil
 }
 
 func (c *ControlListener) handleFirewallStatus(_ json.RawMessage) (any, error) {

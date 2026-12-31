@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/health"
 	"github.com/pidginhost/csm/internal/incident"
 	"github.com/pidginhost/csm/internal/platform"
@@ -33,6 +34,7 @@ const (
 	// Phase 2 additions.
 	CmdBaseline               = "baseline"
 	CmdFirewallStatus         = "firewall.status"
+	CmdFirewallState          = "firewall.state"
 	CmdFirewallPorts          = "firewall.ports"
 	CmdFirewallGrep           = "firewall.grep"
 	CmdFirewallAudit          = "firewall.audit"
@@ -154,6 +156,9 @@ type TierRunResult struct {
 	NewFindings int             `json:"new_findings"`
 	ElapsedMs   int64           `json:"elapsed_ms"`
 	FindingList []alert.Finding `json:"finding_list,omitempty"`
+	// BlockListError means the saved blocks were unknown to the run, so no
+	// alert was muted because its address is already blocked.
+	BlockListError string `json:"block_list_error,omitempty"`
 }
 
 // StatusResult mirrors what `csm status` historically printed plus the
@@ -418,6 +423,15 @@ type FirewallRollbackStatus struct {
 	AppliedBy        string `json:"applied_by,omitempty"`
 	PrevHash         string `json:"prev_hash,omitempty"`
 	NewHash          string `json:"new_hash,omitempty"`
+}
+
+// FirewallStateResult is every saved firewall row, for a command that cannot
+// open the database because the daemon has it. StatePath says whose rows
+// they are. Fresh means this host never saved any.
+type FirewallStateResult struct {
+	StatePath string                 `json:"state_path"`
+	Fresh     bool                   `json:"fresh,omitempty"`
+	State     firewall.FirewallState `json:"state"`
 }
 
 // FirewallStatusResult mirrors what `csm firewall status` prints.
