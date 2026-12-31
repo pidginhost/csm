@@ -176,8 +176,8 @@ func TestDeployRequiresStoppedService(t *testing.T) {
 	for _, rel := range deployScriptPaths {
 		for _, tc := range []struct {
 			name, systemctl, pgrep string
-			process                string // ours, replaced or other
-			unkillable             bool
+			process                string
+			unkillable, unreadable bool
 			wantStopped, wantAlive bool
 		}{
 			{name: "stopped", systemctl: "0", pgrep: "1", wantStopped: true},
@@ -186,6 +186,13 @@ func TestDeployRequiresStoppedService(t *testing.T) {
 			{name: "still running", systemctl: "0", pgrep: "0", process: "ours", unkillable: true, wantAlive: true},
 			{name: "killed", systemctl: "0", pgrep: "0", process: "ours", wantStopped: true},
 			{name: "replaced binary killed", systemctl: "0", pgrep: "0", process: "replaced", wantStopped: true},
+			{name: "replaced under linked install directory", systemctl: "0", pgrep: "0", process: "alias", wantStopped: true},
+			{name: "deleted binary killed", systemctl: "0", pgrep: "0", process: "deleted", wantStopped: true},
+			{name: "cannot identify live executable", systemctl: "0", pgrep: "0", process: "replaced", unreadable: true, wantAlive: true},
+			{name: "setuid process after query", systemctl: "0", pgrep: "0", process: "setuid", wantStopped: true, wantAlive: true},
+			{name: "only a process title", systemctl: "0", pgrep: "0", process: "title", wantStopped: true, wantAlive: true},
+			{name: "literal deleted suffix", systemctl: "0", pgrep: "0", process: "suffix", wantStopped: true, wantAlive: true},
+			{name: "same binary, another command", systemctl: "0", pgrep: "0", process: "check", wantStopped: true, wantAlive: true},
 			{name: "same command line, another program", systemctl: "0", pgrep: "0", process: "other", wantStopped: true, wantAlive: true},
 			{name: "exited since the query", systemctl: "0", pgrep: "0", process: "gone", wantStopped: true},
 		} {
@@ -201,14 +208,39 @@ func TestDeployRequiresStoppedService(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				if tc.process == "alias" {
+					alias := filepath.Join(t.TempDir(), "install")
+					if err = os.Symlink(dir, alias); err != nil {
+						t.Fatal(err)
+					}
+					binary = filepath.Join(alias, "csm")
+				}
 				pid := "999999999"
 				var exited chan struct{}
 				if tc.process != "" && tc.process != "gone" {
 					run := binary
-					if tc.process == "other" {
+					switch tc.process {
+					case "other", "title":
 						run = other
+					case "suffix":
+						run = binary + " (deleted)"
+						if err = os.Rename(other, run); err != nil {
+							t.Fatal(err)
+						}
 					}
-					daemon := &exec.Cmd{Path: run, Args: []string{binary + " daemon", "-c", "read -r _"}}
+					// The daemon command is argv[1]. A different command can
+					// still include the full string in another argument.
+					args := []string{binary, "daemon"}
+					switch tc.process {
+					case "check":
+						args = []string{binary, "check", binary + " daemon"}
+					case "title":
+						args = []string{binary + " daemon"}
+					}
+					if len(args) > 1 {
+						writeDeployTestFile(t, filepath.Join(dir, args[1]), "read -r _\n")
+					}
+					daemon := &exec.Cmd{Path: run, Args: args, Dir: dir}
 					if _, err = daemon.StdinPipe(); err != nil {
 						t.Fatal(err)
 					}
@@ -220,8 +252,13 @@ func TestDeployRequiresStoppedService(t *testing.T) {
 					t.Cleanup(func() { _ = daemon.Process.Kill(); <-exited })
 					pid = strconv.Itoa(daemon.Process.Pid)
 				}
-				if tc.process == "replaced" {
+				switch tc.process {
+				case "replaced", "alias":
 					if err = os.Rename(other, binary); err != nil {
+						t.Fatal(err)
+					}
+				case "deleted":
+					if err = os.Remove(binary); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -229,10 +266,18 @@ func TestDeployRequiresStoppedService(t *testing.T) {
 					"set -euo pipefail", "SERVICE_NAME=csm", "BINARY_PATH=" + binary,
 					"systemctl() { return " + tc.systemctl + "; }",
 					`pgrep() { [[ "$*" == *"-U 0"* ]] || return 3; [ ` + tc.pgrep + ` != 0 ] || echo ` + pid + `; return ` + tc.pgrep + `; }`,
-					"sleep() { command sleep 0.02; }", "remove_legacy_timers() { :; }",
+					"kill() { echo 'numeric PID signal' >&2; return 1; }",
+					"sleep() { echo waiting; command sleep 0.02; }", "remove_legacy_timers() { :; }",
+				}
+				if tc.unreadable {
+					body = append(body, "readlink() { return 1; }")
+				}
+				if tc.process == "setuid" {
+					// The PID now has a different real user but the same effective user.
+					body = append(body, `awk() { echo "$((EUID+1)) $EUID"; }`)
 				}
 				if tc.unkillable {
-					body = append(body, "kill() { :; }")
+					body = append(body, "python3() { :; }")
 				}
 				script := filepath.Join(repoRootFromDaemonTest(), rel)
 				body = append(body, extractShellFunction(t, script, "daemon_pids"), extractShellFunction(t, script, "stop_services"),
@@ -240,6 +285,12 @@ func TestDeployRequiresStoppedService(t *testing.T) {
 				out, err := exec.Command("/bin/bash", "-c", strings.Join(body, "\n")).CombinedOutput()
 				if (err == nil) != tc.wantStopped {
 					t.Fatalf("stop_services returned %v, want stopped %v: %s", err, tc.wantStopped, out)
+				}
+				if tc.wantStopped && tc.wantAlive && strings.Contains(string(out), "waiting") {
+					t.Errorf("waited for an unrelated process: %s", out)
+				}
+				if tc.unkillable && !strings.Contains(string(out), "SIGKILL") {
+					t.Errorf("did not try to stop the daemon: %s", out)
 				}
 				if exited != nil {
 					alive := true
@@ -253,6 +304,17 @@ func TestDeployRequiresStoppedService(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+func TestDeployStopImplementationsMatch(t *testing.T) {
+	for _, name := range []string{"daemon_pids", "stop_services"} {
+		first := extractShellFunction(t, filepath.Join(repoRootFromDaemonTest(), deployScriptPaths[0]), name)
+		for _, rel := range deployScriptPaths[1:] {
+			if first != extractShellFunction(t, filepath.Join(repoRootFromDaemonTest(), rel), name) {
+				t.Errorf("%s differs in %s", name, rel)
+			}
 		}
 	}
 }

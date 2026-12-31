@@ -360,20 +360,13 @@ func TestCompactStateReadsTheWholeFileOnlyWhenDue(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err = db.Close(); err != nil {
+	wantSize, sizeErr := db.Size()
+	wantFree, freeErr := db.FreeBytes()
+	if err = errors.Join(sizeErr, freeErr, db.Close()); err != nil {
 		t.Fatal(err)
 	}
 	var size, free int64
 	if _, _, _, err = CompactState(dir, false, func(s, f int64) bool { size, free = s, f; return false }); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantSize, sizeErr := reopened.Size()
-	wantFree, freeErr := reopened.FreeBytes()
-	if err = errors.Join(sizeErr, freeErr, reopened.Close()); err != nil {
 		t.Fatal(err)
 	}
 	if size != wantSize || free != wantFree || free == 0 {
@@ -385,5 +378,80 @@ func TestCompactStateReadsTheWholeFileOnlyWhenDue(t *testing.T) {
 	}
 	if _, _, path, err := CompactState(dir, false, func(int64, int64) bool { return true }); err == nil {
 		t.Fatalf("compacted a damaged database to %q", path)
+	}
+}
+
+func TestCompactStateLeavesDamagedSourceAndPreviewAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		noFreelist bool
+		damage     func(*testing.T, string)
+	}{
+		{"newest metadata", false, func(t *testing.T, path string) {
+			// The first update committed all the rows in transaction 2.
+			// Falling back to transaction 1 would publish an empty database.
+			corruptPageAt(t, path, 0)
+		}},
+		{"second metadata page", false, func(t *testing.T, path string) {
+			corruptPageAt(t, path, int64(os.Getpagesize()))
+		}},
+		{"metadata page header", false, func(t *testing.T, path string) {
+			// The page type is outside the metadata checksum.
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			clear(data[8:10])
+			if err = os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"shortened free list", false, leakFreePages},
+		{"broken free list", false, corruptLastPage},
+		{"nested page without a free list", true, corruptNestedPage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "csm.db")
+			writeSnapshot(t, path, tc.noFreelist)
+			tc.damage(t, path)
+			putTree(t, dir, map[string]string{"csm.db.compact.tmp": "prior preview"})
+			before := treeOf(t, dir)
+			for _, preview := range []bool{true, false} {
+				_, _, result, err := CompactState(dir, preview, always)
+				if err == nil || result != "" || !sameTree(before, treeOf(t, dir)) {
+					t.Fatalf("preview %t: compacted damaged state to %q, error %v", preview, result, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCompactStateWithoutSavedFreeList(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "csm.db")
+	writeSnapshot(t, path, true)
+	before := treeOf(t, dir)
+	db, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true, PreLoadFreelist: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := int64(db.Info().PageSize) * int64(db.Stats().FreePageN)
+	if err = db.Close(); err != nil || want <= 0 {
+		t.Fatalf("expected free pages: %d bytes, %v", want, err)
+	}
+	var free int64
+	_, _, result, err := CompactState(dir, false, func(_, f int64) bool {
+		free = f
+		return false
+	})
+	if err != nil || result != "" || free != want || !sameTree(before, treeOf(t, dir)) {
+		t.Fatalf("not due: got %d free bytes, want %d, output %q, error %v", free, want, result, err)
+	}
+	if _, _, result, err = CompactState(dir, false, always); err != nil || result != path {
+		t.Fatalf("due: output %q, error %v", result, err)
+	}
+	if err = verifySnapshot(path); err != nil {
+		t.Fatal(err)
 	}
 }

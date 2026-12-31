@@ -32,6 +32,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- Compaction now leaves the state database and any previous preview untouched when it finds damage.
 - A clean stop preserves the latest firewall changes for older versions, and CSM warns if the lists or clock fall behind.
 - Backups and interrupted restores keep firewall blocks, allows and expiry times together with the matching admission history.
 - A firewall change in progress can no longer overwrite the blocks and allows restored by a rollback.
@@ -60,6 +61,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- Standalone upgrades no longer wait for or stop unrelated programs that look like the CSM daemon.
+- Exports leave your previous backup and saved state intact if the destination is unsafe or the archive cannot be built.
 - Nginx configuration errors in CSM no longer expose directive values.
 - CSM now checks the address of a served WordPress site even when an unused copy shares its database.
 - The priority PHP scan catches files changed during a clock correction across a container restart.

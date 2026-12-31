@@ -566,32 +566,71 @@ rollback_upgrade() {
     die "${reason} - rolled back to previous version"
 }
 
-# Any account can start a process with the daemon's command line. Only a
-# program of root's that runs from our binary, replaced since or not, counts.
+# Match the real user, including for setuid programs. A PID from pgrep
+# can be recycled, so check and signal through the same /proc descriptor.
 daemon_pids() {
-    local pids pid status=0
-    pids=$(pgrep -U 0 -f "${BINARY_PATH} daemon" 2>/dev/null) || status=$?
-    if [[ "$status" -gt 1 ]]; then return 1; fi
+    local pids pid status=0 proc=/proc/self/fd/3 ids binary cmd exe
+    pids=$(pgrep -U 0 -f "^${BINARY_PATH} daemon( |$)" 2>/dev/null) || status=$?
+    if [[ "$status" = 1 ]]; then return 0; fi
+    if [[ "$status" != 0 || -z "$pids" ]]; then return 1; fi
     for pid in $pids; do
-        if [[ "/proc/${pid}/exe" -ef "$BINARY_PATH" ||
-            "$(readlink "/proc/${pid}/exe" 2>/dev/null)" = "${BINARY_PATH} (deleted)" ]]; then
+        [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+        [[ -d "/proc/$pid" ]] || continue
+        if ! (
+            ids=$(awk '/^Uid:/ {print $2, $3}' "$proc/status") || exit 1
+            [[ -n "$ids" ]] || exit 1
+            [[ "$ids" = "$EUID $EUID" ]] || exit 0
+            {
+                IFS= read -r -d '' binary || exit 1
+                [[ "$binary" = "$BINARY_PATH" ]] || exit 0
+                IFS= read -r -d '' cmd || exit 1
+            } < "$proc/cmdline" || exit 1
+            [[ "$cmd" = daemon ]] || exit 0
+            if [[ ! "$proc/exe" -ef "$BINARY_PATH" ]]; then
+                exe=$(readlink "$proc/exe") || exit 1
+                # A live executable can have the literal procfs suffix.
+                [[ "$exe" = *" (deleted)" && ! "$proc/exe" -ef "$exe" ]] || exit 0
+                # procfs resolves directory links in the installed path.
+                if [[ "$exe" != "$BINARY_PATH (deleted)" ]]; then
+                    binary=$(readlink -f "$BINARY_PATH") || exit 1
+                    [[ "$exe" = "$binary (deleted)" ]] || exit 0
+                fi
+            fi
+            if [[ "${1:-}" = kill ]]; then
+                python3 -I -S -c '
+import signal, sys
+try:
+    signal.pidfd_send_signal(3, signal.SIGKILL)
+except ProcessLookupError:
+    pass
+except (AttributeError, OSError):
+    sys.exit("Cannot safely signal the daemon through its process descriptor")
+' || exit 1
+            fi
             echo "$pid"
+        ) 3<"/proc/$pid"; then
+            # A process can exit during any of the checks. An unreadable
+            # live process is not proof that the daemon stopped.
+            if [[ -d "/proc/$pid" ]] && ! grep -Eq '^State:[[:space:]]+[ZXx]' "/proc/$pid/status"; then
+                return 1
+            fi
         fi
     done
 }
 
-# Stop daemon, wait for clean shutdown
 stop_services() {
     echo "Stopping ${SERVICE_NAME}..."
     systemctl stop "${SERVICE_NAME}" || return 1
+    if declare -F remove_legacy_timers >/dev/null; then
+        remove_legacy_timers || return 1
+    fi
     local i=0 pids
     while true; do
         pids=$(daemon_pids) || return 1
         if [[ -z "$pids" ]]; then break; fi
         if [[ $i = 10 ]]; then
             echo "WARNING: daemon still running after 10s, sending SIGKILL"
-            # shellcheck disable=SC2086 # one word per process
-            kill -9 $pids 2>/dev/null || true
+            daemon_pids kill >/dev/null || return 1
         elif [[ $i -gt 10 ]]; then
             return 1
         fi

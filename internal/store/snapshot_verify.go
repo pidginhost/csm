@@ -22,6 +22,7 @@ const (
 	snapshotMetaSize   = 64
 	snapshotBranch     = 1
 	snapshotLeaf       = 2
+	snapshotMetaPage   = 4
 	snapshotFreelist   = 16
 )
 
@@ -75,6 +76,7 @@ func VerifyDatabase(path string) error {
 type snapshotMeta struct {
 	pageSize                    int64
 	root, freelist, pages, txid uint64
+	intact                      bool
 }
 
 func readSnapshotMeta(r io.ReaderAt, offset int64) (snapshotMeta, bool) {
@@ -89,9 +91,17 @@ func readSnapshotMeta(r io.ReaderAt, offset int64) (snapshotMeta, bool) {
 	if order.Uint32(m) != 0xED0CDAED || order.Uint32(m[4:]) != 2 || order.Uint64(m[56:]) != h.Sum64() {
 		return snapshotMeta{}, false
 	}
+	// bbolt selects a transaction by checksum even if its page header
+	// is damaged. Follow that selection on reads, but never compact it.
+	var id uint64
+	if offset != 0 {
+		id = 1
+	}
 	return snapshotMeta{
 		pageSize: int64(order.Uint32(m[8:])), root: order.Uint64(m[16:]),
 		freelist: order.Uint64(m[32:]), pages: order.Uint64(m[40:]), txid: order.Uint64(m[48:]),
+		intact: order.Uint64(data[:]) == id && order.Uint16(data[8:]) == snapshotMetaPage &&
+			order.Uint16(data[10:]) == 0 && order.Uint32(data[12:]) == 0,
 	}, true
 }
 
@@ -160,6 +170,7 @@ func latestSnapshotMeta(r io.ReaderAt, size int64) (snapshotMeta, error) {
 		return snapshotMeta{}, fmt.Errorf("database too short for bbolt metadata")
 	}
 	m, valid := readSnapshotMeta(r, 0)
+	intact := valid && m.intact
 	if !valid {
 		// Match bbolt's recovery of the page size from the second meta.
 		for offset := int64(1024); offset <= 1024<<14 && offset < size-1024; offset *= 2 {
@@ -184,6 +195,7 @@ func latestSnapshotMeta(r io.ReaderAt, size int64) (snapshotMeta, error) {
 	if otherValid && other.txid > m.txid {
 		m = other
 	}
+	m.intact = intact && otherValid && other.intact
 	// The next write must supersede this transaction.
 	if m.txid == math.MaxUint64 {
 		return snapshotMeta{}, fmt.Errorf("snapshot transaction ID exhausted")
@@ -194,31 +206,32 @@ func latestSnapshotMeta(r io.ReaderAt, size int64) (snapshotMeta, error) {
 	return m, nil
 }
 
-// snapshotFreeBytes reads only the free list. known is false if the database
-// was saved without one.
-func snapshotFreeBytes(r io.ReaderAt, size int64) (free int64, known bool, err error) {
+// A startup check can stop here. If compaction is due, keep the same
+// metadata and page claims to check the trees against the free list.
+func readSnapshotFreeList(r io.ReaderAt, size int64) (*snapshotVerifier, error) {
 	m, err := latestSnapshotMeta(r, size)
-	if err != nil || m.freelist == ^uint64(0) {
-		return 0, false, err
+	if err != nil {
+		return nil, err
 	}
-	v := snapshotVerifier{reader: r, meta: m, used: make(map[uint64]bool)}
-	if err = v.freePages(); err != nil {
-		return 0, false, err
+	v := &snapshotVerifier{reader: r, meta: m, used: make(map[uint64]bool)}
+	if m.freelist != ^uint64(0) {
+		if err := v.freePages(); err != nil {
+			return nil, err
+		}
 	}
-	return v.free * m.pageSize, true, nil
+	return v, nil
 }
 
 func checkSnapshot(r io.ReaderAt, size int64) error {
-	m, err := latestSnapshotMeta(r, size)
+	v, err := readSnapshotFreeList(r, size)
 	if err != nil {
 		return err
 	}
-	v := snapshotVerifier{reader: r, meta: m, used: make(map[uint64]bool)}
-	if m.freelist != ^uint64(0) {
-		if err := v.freePages(); err != nil {
-			return err
-		}
-	}
+	return v.checkTrees()
+}
+
+func (v *snapshotVerifier) checkTrees() error {
+	m := v.meta
 	work := []snapshotTree{{id: m.root, root: true}}
 	for len(work) > 0 {
 		last := len(work) - 1

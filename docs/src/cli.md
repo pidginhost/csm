@@ -794,6 +794,10 @@ Shields before 2.2.0 let any account switch the Shield off with a `.csm-shield-d
 | `csm store prepare-downgrade` | Stop CSM first. Refresh and verify the lists and saved clock for older versions. Exit 0 can also mean there is no database or only a recovery copy is available. Read the message before proceeding. On exit 1, correct the error and retry. See [Rollback to an older version](installation.md#rollback-to-an-older-version). |
 | `csm export --since <when>` | Dump audit-log events for SIEM backfill. Daemon must be running. See [Audit export](#audit-export). |
 
+### State compaction
+
+At startup CSM uses the saved free list to decide whether to compact the state database. If the list is missing, CSM checks the database before counting unused pages. Both automatic and manual compaction check the full database before writing a replacement or preview. If CSM finds damage, it leaves both files alone.
+
 ### Resetting the saved clock
 
 CSM saves the latest system time it admitted blocks at and never lowers it by itself. Otherwise someone who can set the clock back could free up block budget. If the clock ran ahead and was then corrected, automatic blocks wait until the system time passes the saved time. `csm doctor` says so and for how long.
@@ -817,6 +821,8 @@ systemctl start csm
 ### Store export
 
 `csm store export` omits private in-progress staging files and unconfirmed firewall rollback artifacts. A sibling `<path>.sha256` companion file holds the archive hash for verification.
+
+Choose a private destination outside the state and rules directories. Leave room on the state volume for temporary database copies, even when the backup goes to a network share. CSM writes the archive and checksum to new files so anyone holding the old files open cannot read the new backup.
 
 ### Store import flags
 

@@ -23,46 +23,6 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// openArchiveOutput creates path as a new file. An existing one is replaced,
-// not written to: another account may own it or have it open. A second name of
-// some other file is refused, it can belong to the state being archived. The
-// owner is not checked, a network share can map root to another account.
-func openArchiveOutput(path string, perm os.FileMode) (*os.File, error) {
-	info, err := os.Lstat(path)
-	if err == nil {
-		if !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 {
-			return nil, fmt.Errorf("%s exists and is a link or not a regular file", path)
-		}
-		err = os.Remove(path)
-	}
-	if err != nil && !os.IsNotExist(err) {
-		return nil, err
-	}
-	// #nosec G304 G703 -- operator-supplied export destination, created here.
-	return os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, perm)
-}
-
-func writeFileNoFollow(path string, data []byte, perm os.FileMode) (err error) {
-	f, err := openArchiveOutput(path, perm)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			_ = os.Remove(path)
-		}
-	}()
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	return f.Close()
-}
-
 // ArchiveSchemaVersion is the on-wire schema for backup archives. Bump
 // when the manifest layout or contents shape changes incompatibly. Old
 // CSM binaries refuse archives newer than the version they understand.
@@ -98,10 +58,10 @@ var firewallWindowPaths = []string{
 	"firewall/rollback.sh",
 }
 
-// Backup and export snapshots are created beside the output selected by the
-// operator. That directory can itself be part of a later archive.
+// An interrupted backup or export can leave private snapshots and unfinished
+// outputs in a directory that is itself part of a later archive.
 var (
-	exportScratchName = regexp.MustCompile(`^(csm-export-bbolt-[0-9]+\.snap(\.journal)?|\.csm-journal-[A-Z2-7]{26,}|\.session-free-[0-9]+)$`)
+	exportScratchName = regexp.MustCompile(`^(csm-export-bbolt-[0-9]+\.snap(\.journal)?|\.csm-(journal|export)-[A-Z2-7]{26,}|\.session-free-[0-9]+)$`)
 	// atomicio's name for a file until it is complete.
 	unfinishedName = regexp.MustCompile(`^\.(.+)\.[0-9]+\.tmp$`)
 	dbScratchName  = regexp.MustCompile(`^(\.csm-backup-db-[0-9]+\.snap|\.csm-backup-[0-9]+\.tmp\.journal|\.csm-restore-(old|new)-[0-9]+|\.csm-restore-new-[A-Z2-7]{26})$`)
@@ -266,12 +226,28 @@ func (db *DB) Export(opts ExportOptions) (*ExportResult, error) {
 		man.Contents = append(man.Contents, "rules")
 	}
 
-	// Snapshot bbolt to a temp file in the same directory so we can hash it
-	// and stream it into the tar without holding a long bolt transaction.
-	snapDir := filepath.Dir(opts.DstPath)
-	dstDirInfo, err := os.Stat(snapDir)
+	// Split without cleaning: a ".." after a directory link belongs to
+	// the link's target. Keep the same directory open through publication.
+	parent, name := filepath.Split(opts.DstPath)
+	if parent == "" {
+		parent = "."
+	}
+	dir, err := safepath.OpenDir(parent)
 	if err != nil {
 		return nil, fmt.Errorf("checking export destination: %w", err)
+	}
+	defer func() { _ = dir.Close() }()
+	dstDirInfo, err := dir.Info()
+	if err != nil {
+		return nil, err
+	}
+	archive, err := planArchiveOutput(dir, name)
+	if err != nil {
+		return nil, err
+	}
+	companion, err := planArchiveOutput(dir, name+".sha256")
+	if err != nil {
+		return nil, err
 	}
 	stateRoot, err := filepath.EvalSymlinks(opts.StatePath)
 	if err != nil {
@@ -281,7 +257,9 @@ func (db *DB) Export(opts ExportOptions) (*ExportResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("checking the firewall journal: %w", err)
 	}
-	snap, err := os.CreateTemp(snapDir, "csm-export-bbolt-*.snap")
+	// Raw snapshots are reopened by name while being sanitized. Keep them
+	// in private state storage, even when exporting to a shared mount.
+	snap, err := os.CreateTemp(stateRoot, "csm-export-bbolt-*.snap")
 	if err != nil {
 		return nil, fmt.Errorf("creating bbolt snapshot temp: %w", err)
 	}
@@ -357,36 +335,15 @@ func (db *DB) Export(opts ExportOptions) (*ExportResult, error) {
 		return opts.IncludeFile == nil || opts.IncludeFile(path, info), nil
 	}
 
-	// Build the archive on disk; hash it as we write. Close is called
-	// explicitly below so any close error after fsync is surfaced --
-	// silently dropping it would mean the operator gets "export
-	// succeeded" for a file that may not be fully persisted.
-	// O_NOFOLLOW: a local account that gets to create the destination name
-	// first must not have the daemon write the archive through a symlink
-	// into a file it can read.
-	out, err := openArchiveOutput(opts.DstPath, 0600)
-	if err != nil {
+	// The walk itself can discover an alias of the output directory.
+	// Leave both old files in place until both new files are complete.
+	if err = archive.create(); err != nil {
 		return nil, fmt.Errorf("creating archive: %w", err)
 	}
-	// closed gates the deferred Close so the explicit Close below
-	// can return its error without a double-close. success gates the
-	// cleanup of the partial archive: any
-	// error-return path between OpenFile and the final return removes
-	// the half-written files so the operator does not mistake them
-	// for a usable backup.
-	closed := false
-	success := false
-	defer func() {
-		if !closed {
-			_ = out.Close()
-		}
-		if !success {
-			_ = os.Remove(opts.DstPath)
-		}
-	}()
+	defer archive.discard()
 
 	archHash := sha256.New()
-	mw := io.MultiWriter(out, archHash)
+	mw := io.MultiWriter(archive.file, archHash)
 	zw, err := zstd.NewWriter(mw, zstd.WithEncoderLevel(zstd.SpeedDefault))
 	if err != nil {
 		return nil, fmt.Errorf("zstd writer: %w", err)
@@ -441,33 +398,26 @@ func (db *DB) Export(opts ExportOptions) (*ExportResult, error) {
 	if err = zw.Close(); err != nil {
 		return nil, fmt.Errorf("closing zstd: %w", err)
 	}
-	if err = out.Sync(); err != nil {
-		return nil, fmt.Errorf("fsync archive: %w", err)
-	}
-	if err = out.Close(); err != nil {
-		return nil, fmt.Errorf("closing archive: %w", err)
-	}
-	closed = true
-
-	info, err := os.Stat(opts.DstPath)
-	if err != nil {
-		return nil, fmt.Errorf("stat archive: %w", err)
+	if err = archive.finish(); err != nil {
+		return nil, fmt.Errorf("finishing archive: %w", err)
 	}
 	archiveSHA := hex.EncodeToString(archHash.Sum(nil))
-
-	// Write companion .sha256 file alongside for operator verification.
-	// O_NOFOLLOW for the same reason as the archive itself: the companion
-	// can truncate whatever a planted symlink points at.
-	companion := opts.DstPath + ".sha256"
-	companionLine := fmt.Sprintf("%s  %s\n", archiveSHA, filepath.Base(opts.DstPath))
-	if err = writeFileNoFollow(companion, []byte(companionLine), 0600); err != nil {
+	if err = companion.create(); err != nil {
+		return nil, fmt.Errorf("creating companion sha256: %w", err)
+	}
+	defer companion.discard()
+	if _, err = fmt.Fprintf(companion.file, "%s  %s\n", archiveSHA, name); err != nil {
 		return nil, fmt.Errorf("writing companion sha256: %w", err)
 	}
-
-	success = true
+	if err = companion.finish(); err != nil {
+		return nil, fmt.Errorf("finishing companion sha256: %w", err)
+	}
+	if err = publishArchive(parent, dstDirInfo, archive, companion); err != nil {
+		return nil, fmt.Errorf("publishing archive: %w", err)
+	}
 	return &ExportResult{
 		Path:          opts.DstPath,
-		Bytes:         info.Size(),
+		Bytes:         archive.staged.Size(),
 		ArchiveSHA256: archiveSHA,
 		BboltSHA256:   man.BboltSHA256,
 	}, nil

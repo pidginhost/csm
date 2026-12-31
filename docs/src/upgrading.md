@@ -43,6 +43,8 @@ The upgrade compares the major, minor and patch numbers in order and refuses to 
 4. Activates the staged release and rehashes the config once
 5. Restarts the daemon, checks sustained liveness, and runs `csm doctor`
 
+After asking systemd to stop CSM, the helper checks for a remaining daemon even if its binary has been replaced or deleted. If the daemon stays up, the helper needs Python's `signal.pidfd_send_signal` and kernel support to stop that process safely. If it cannot confirm the daemon has stopped, the upgrade or rollback stops before replacing the binary.
+
 ### Signature check
 
 If an asset download is interrupted, the deploy script stops before installing the assets. The GitLab script keeps the previous access token if it cannot save a replacement.
