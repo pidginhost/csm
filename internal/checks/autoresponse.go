@@ -527,7 +527,7 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 				continue
 			}
 		}
-		if windowsCleaned(f, path, info) {
+		if cleanedBeforeAdmission(f, path, info) {
 			continue
 		}
 		restored := f.Check == RemovedFileRestoredCheck
@@ -928,7 +928,7 @@ func isSafeProcess(exe string) bool {
 // Recheck the same head and tail windows as the scan regardless of size.
 // content is the whole file, or nil to read the windows from path.
 func cleanedSinceScan(f alert.Finding, path string, info os.FileInfo, content []byte) bool {
-	if !recheckablePHP(f) {
+	if (f.ContentSHA256 == "" && f.DetectLogic == "") || (f.Check != "obfuscated_php" && f.Check != "suspicious_php_content") {
 		return false
 	}
 	if content != nil {
@@ -946,22 +946,11 @@ func cleanedSinceScan(f alert.Finding, path string, info os.FileInfo, content []
 	return result.readOK && result.severity != alert.Critical
 }
 
-func recheckablePHP(f alert.Finding) bool {
-	return (f.ContentSHA256 != "" || f.DetectLogic != "") && (f.Check == "obfuscated_php" || f.Check == "suspicious_php_content")
-}
-
-// windowsCleaned is cleanedSinceScan before admission, when a response may
-// not read a whole large file yet. An undecided file gets the full check later.
-func windowsCleaned(f alert.Finding, path string, info os.FileInfo) bool {
-	if !recheckablePHP(f) {
-		return false
-	}
-	target, err := openFixTarget(path, info)
-	if err != nil {
-		return false
-	}
-	defer target.Close()
-	return phpWindowsHarmless(path, target.File, target.Info.Size())
+// cleanedBeforeAdmission is cleanedSinceScan for a file the scan reads whole.
+// A larger one may be read between its windows only after admission, and
+// without that part the windows alone do not prove it harmless.
+func cleanedBeforeAdmission(f alert.Finding, path string, info os.FileInfo) bool {
+	return info.Size() <= phpContentReadSize+phpContentTailSize && cleanedSinceScan(f, path, info, nil)
 }
 
 // isHighConfidenceRealtimeMatch validates whether a realtime signature match

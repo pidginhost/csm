@@ -2628,20 +2628,6 @@ func analyzePHPWindows(path string, f io.ReaderAt, head, tail []byte, tailOffset
 	return analyzePHPCode(path, phpCodeOnlyWindows(head, tail), readOK)
 }
 
-// phpWindowsHarmless reports whether the scanned windows cannot support a
-// Critical finding, however the last one starts. It never reads the gap.
-func phpWindowsHarmless(path string, f io.ReaderAt, size int64) bool {
-	head, tail, tailOffset, readOK := readPHPContentWindows(f, size)
-	if !readOK {
-		return false
-	}
-	if len(tail) == 0 || tailOffset <= int64(len(head)) {
-		return analyzePHPWindows(path, f, head, tail, tailOffset, true).severity != alert.Critical
-	}
-	scan := phpTailScan{f: f, head: string(head), tail: string(tail), offset: tailOffset, keepGuesses: true}
-	return scan.analyze(path).severity != alert.Critical
-}
-
 func (s *phpTailScan) analyze(path string) phpAnalysisResult {
 	// Most files give the same view on every server. Score it only once.
 	heads, tails := map[string]phpAnalysisResult{}, map[string]phpAnalysisResult{}
@@ -2696,7 +2682,7 @@ func (s *phpTailScan) analyze(path string) phpAnalysisResult {
 	}
 	result := mergePHPAnalysisResults(results...)
 	// The head needs no guess about its context. It counts as in a small file.
-	if !s.keepGuesses && result.severity == alert.Critical && heads[s.head].severity != alert.Critical && (!proven || s.readFailed) {
+	if result.severity == alert.Critical && heads[s.head].severity != alert.Critical && (!proven || s.readFailed) {
 		result = unprovenPHPResult(result)
 		result = suspiciousPHPResult(dedupePHPIndicators(result.indicators), true)
 	}

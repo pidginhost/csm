@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -440,40 +441,26 @@ func TestPHPTailOpeningCostIsBounded(t *testing.T) {
 	}
 }
 
-// Before admission the gap stays unread, so only windows that no context
-// can make Critical count as cleaned.
-func TestPHPWindowsHarmlessWithoutGap(t *testing.T) {
-	for name, tc := range map[string]struct {
-		start, before, tail string
-		want                bool
-	}{
-		"clean":                {"", "", "echo 1;", true},
-		"weak evidence":        {"", "", tailHiddenCall, true},
-		"shell in head":        {tailRequestShell, "", "", false},
-		"shell in tail":        {"", "", tailRequestShell, false},
-		"after a string":       {"", "$s = '", "it'; " + tailRequestShell, false},
-		"after a heredoc":      {"", "$s = <<<A\n{$x[\"", "a\"]} it's\nA;\n" + tailRequestShell, false},
-		"after a comment":      {"", "/* it's ", "*/ " + tailRequestShell, false},
-		"text that only looks": {"", "$s = '", tailRequestShell, false},
+// Text built against every guess can hide how the end of a large file reads.
+// The check before admission must leave that file to the full one.
+func TestQuarantineOfLargeFileBuiltAgainstGuesses(t *testing.T) {
+	const junk = "*/ ?> ' ?> \" ?> <?php /*\n"
+	for name, tail := range map[string]string{
+		"request shell": tailRequestShell,
+		"quoted names":  "$f = \"\\x65\".\"\\x78\".\"\\x65\"; call_user_func(\"\\x65\".\"\\x78\".\"\\x65\", base64_decode($_POST['x'])); `$_POST[0]`;\n",
 	} {
-		src := "<?php " + tc.start + strings.Repeat(" ", phpContentReadSize) + tc.before + tc.tail + strings.Repeat(" ", phpContentTailSize-len(tc.tail))
-		file := &countingReaderAt{Reader: strings.NewReader(src)}
-		if got := phpWindowsHarmless("", file, file.Size()); got != tc.want {
-			t.Errorf("%s: harmless=%t, want %t", name, got, tc.want)
-		}
-		if file.read > phpContentReadSize+phpContentTailSize {
-			t.Errorf("%s: read %d bytes", name, file.read)
-		}
+		t.Run(name, func(t *testing.T) {
+			cfg, homes := fileResponseFixture(t, "")
+			src := "<?php $s = <<<TXT\n" + strings.Repeat(junk, (phpContentReadSize+2*phpContentTailSize)/len(junk)) + "TXT;\n" + tail
+			if got := analyzePHPString(t, src); got.severity != alert.Critical {
+				t.Fatalf("scan: %v %q", got.severity, got.indicators)
+			}
+			f := responseFile(t, homes, "alice", "a.php", []byte(src))
+			f.Check, f.DetectLogic = "obfuscated_php", ContentDetectionVersion()
+			AutoQuarantineFiles(cfg, []alert.Finding{f})
+			if _, err := os.Lstat(f.FilePath); !os.IsNotExist(err) {
+				t.Errorf("file stayed in place: %v", err)
+			}
+		})
 	}
-}
-
-type countingReaderAt struct {
-	*strings.Reader
-	read int
-}
-
-func (r *countingReaderAt) ReadAt(buf []byte, off int64) (int, error) {
-	n, err := r.Reader.ReadAt(buf, off)
-	r.read += n
-	return n, err
 }

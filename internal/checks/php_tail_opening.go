@@ -294,7 +294,6 @@ type phpTailScan struct {
 	head, tail   string
 	offset, left int64
 	readFailed   bool
-	keepGuesses  bool   // a guess may count as Critical, to rule that out
 	digest       string // the same bytes must support every reading
 	readings     []phpPrefixReading
 }
