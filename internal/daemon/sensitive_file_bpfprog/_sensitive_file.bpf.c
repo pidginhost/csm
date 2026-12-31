@@ -22,6 +22,11 @@ struct fileid {
     __u64 ino;
 };
 
+struct watched_file {
+    __u64 dir;   // inode of the file's directory
+    __u64 owner; // user whose own crontab this is, 0 for any other file
+};
+
 // Reaches past a tool and the shells around it to the process that waits for
 // them. Userspace reads the rest of the chain from /proc.
 #define SENSITIVE_ANCESTORS 4
@@ -45,13 +50,13 @@ struct sensitive_event {
     __u8  comm[16];
 };
 
-// watched is a hash keyed by (dev, ino). The value is the inode of the file's
-// directory. Userspace populates this at startup and refreshes on a timer. A
-// rename over a watched file adds the new inode at once.
+// watched is a hash keyed by (dev, ino). Userspace populates this at startup
+// and refreshes on a timer. A rename over a watched file adds the new inode at
+// once, unless users replace their own crontab.
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __type(key, struct fileid);
-    __type(value, __u64);
+    __type(value, struct watched_file);
     __uint(max_entries, 4096);
 } watched SEC(".maps");
 
@@ -172,17 +177,26 @@ int BPF_PROG(csm_file_rename, struct inode *old_dir, struct dentry *old_dentry,
     key.dev = BPF_CORE_READ(target, i_sb, s_dev);
     // The number of a replaced inode can come back in any directory. Without
     // this check its owner could go on filling the map and the ring.
-    __u64 *dir = bpf_map_lookup_elem(&watched, &key);
-    if (!dir || *dir != BPF_CORE_READ(new_dir, i_ino)) {
+    struct watched_file *found = bpf_map_lookup_elem(&watched, &key);
+    if (!found || found->dir != BPF_CORE_READ(new_dir, i_ino)) {
         return 0;
     }
 
-    __u64 parent = *dir;
+    struct watched_file watch = *found;
+    // Users can replace their own crontab without end, and the events would
+    // crowd out those of other files. The refresh finds the change and watches
+    // the new file. The old inode's number can come back for the next
+    // temporary file, whose writes are no news either.
+    if (watch.owner && watch.owner == (bpf_get_current_uid_gid() & 0xffffffff)) {
+        bpf_map_delete_elem(&watched, &key);
+        return 0;
+    }
+
     __u64 replaced = key.ino;
     key.ino = BPF_CORE_READ(source, i_ino);
     // Userspace can only name the new inode if it learns of the rename.
     if (report(&key, 0, replaced)) {
-        bpf_map_update_elem(&watched, &key, &parent, BPF_ANY);
+        bpf_map_update_elem(&watched, &key, &watch, BPF_ANY);
     }
     return 0; // detection-only
 }

@@ -66,18 +66,19 @@ func renameParent(t *testing.T, uid string) {
 	}
 }
 
-// renameAsEffectiveUser changes only the calling thread. Its file access stays
-// that of root.
-func renameAsEffectiveUser(from, to string, uid uintptr) error {
+const keepUID = ^uintptr(0)
+
+// asUser runs rename with other user IDs on the calling thread only. Its file
+// access stays that of root.
+func asUser(real, effective uintptr, rename func() error) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	const keep = ^uintptr(0)
-	if _, _, errno := unix.RawSyscall(unix.SYS_SETRESUID, keep, uid, keep); errno != 0 {
+	if _, _, errno := unix.RawSyscall(unix.SYS_SETRESUID, real, effective, keepUID); errno != 0 {
 		return errno
 	}
 	_, _, _ = unix.RawSyscall(unix.SYS_SETFSUID, 0, 0, 0)
-	err := os.Rename(from, to)
-	if _, _, errno := unix.RawSyscall(unix.SYS_SETRESUID, keep, 0, keep); errno != 0 {
+	err := rename()
+	if _, _, errno := unix.RawSyscall(unix.SYS_SETRESUID, 0, 0, keepUID); errno != 0 {
 		runtime.LockOSThread() // never reuse a thread that is not root
 		return errno
 	}
@@ -202,8 +203,8 @@ func TestKernelSensitiveFileRename(t *testing.T) {
 	ownKernelPID := self
 	finding("rename")
 	watched := func(ino uint64) bool {
-		var dirIno uint64
-		return objs.Watched.Lookup(&bpfprog.SensitiveFileFileid{Dev: original.Dev, Ino: ino}, &dirIno) == nil && dirIno == inodeOf(t, dir)
+		var w bpfprog.SensitiveFileWatchedFile
+		return objs.Watched.Lookup(&bpfprog.SensitiveFileFileid{Dev: original.Dev, Ino: ino}, &w) == nil && w.Dir == inodeOf(t, dir)
 	}
 	if watched(original.Ino) {
 		t.Fatal("the replaced inode still takes a slot in the kernel's map")
@@ -261,7 +262,7 @@ func TestKernelSensitiveFileRename(t *testing.T) {
 	// The writer is still root by its real user only.
 	temp = put("by-user", "effective user\n")
 	ino = inodeOf(t, temp)
-	if err := renameAsEffectiveUser(temp, passwd, 1001); err != nil {
+	if err := asUser(keepUID, 1001, func() error { return os.Rename(temp, passwd) }); err != nil {
 		t.Fatal(err)
 	}
 	if ev := next("other effective user"); ev.UID != 0 || ev.Root {
@@ -324,14 +325,150 @@ func TestKernelSensitiveFileRefreshRestoresWatch(t *testing.T) {
 	if err := s.refreshWatchset(true); err != nil {
 		t.Fatal(err)
 	}
-	var left uint64
+	var left bpfprog.SensitiveFileWatchedFile
 	if err := objs.Watched.Lookup(&bpfprog.SensitiveFileFileid{Dev: unknown.Dev, Ino: unknown.Ino}, &left); err == nil {
 		t.Error("an unknown inode stays in the kernel's map")
 	}
 	for id, path := range hooked {
-		var value uint64
+		var value bpfprog.SensitiveFileWatchedFile
 		if err := objs.Watched.Lookup(&bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}, &value); err != nil {
 			t.Errorf("%s is not watched: %v", path, err)
 		}
+	}
+}
+
+// crontab(1) runs with the user's real ID. A user can replace the own crontab
+// without end, and that must not take a slot, an event or a report from any
+// other file.
+func TestKernelSensitiveFileOwnCrontabFlood(t *testing.T) {
+	const alice, mallory = 1001, 1002
+	own, oldOwn := ownPID, ownCrontab
+	t.Cleanup(func() { ownPID, ownCrontab = own, oldOwn })
+	ownPID = 1<<30 + 9 // the test stands for another process
+	root, _ := mountScratchTmpfs(t)
+	dir := filepath.Join(root, "etc", "cron.d") // rated like the spool
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	crontab, other := filepath.Join(dir, "alice"), filepath.Join(dir, "job")
+	ownCrontab = func(path string, uid uint32) bool { return path == crontab && uid == alice }
+	put := func(path, content string, uid int) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chown(path, uid, -1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(crontab, "original\n", alice)
+	put(other, "original\n", 0)
+
+	objs := &bpfprog.SensitiveFileObjects{}
+	if err := bpfprog.LoadSensitiveFileObjects(objs, nil); err != nil {
+		t.Fatal(err)
+	}
+	links, err := attachSensitiveFile(objs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := bpf.NewReader(objs.Events, objs.QueueStats, decodeSensitiveFileEvent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stop := reader.Start(ctx)
+	defer func() {
+		cancel()
+		closeAll(links)
+		stop()
+		_ = objs.Close()
+	}()
+	hooked, present := sensitiveTargets([]string{crontab, other})
+	alerts := make(chan alert.Finding, 16)
+	s := &sensitiveFileBPF{objs: objs, alertCh: alerts, paths: hooked, liveReported: map[string]checks.SensitiveFileState{}}
+	s.digests, _ = checks.NextSensitiveDigests(nil, present)
+	dev := uint64(0)
+	for id, path := range hooked {
+		dev = id.Dev
+		if err := s.watch(id, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	watchOf := func(path string) (w bpfprog.SensitiveFileWatchedFile, ok bool) {
+		err := objs.Watched.Lookup(&bpfprog.SensitiveFileFileid{Dev: dev, Ino: inodeOf(t, path)}, &w)
+		return w, err == nil
+	}
+	replace := func(path, content string, uid int) {
+		t.Helper()
+		temp := path + ".new"
+		put(temp, content, uid)
+		if err := asUser(uintptr(uid), 0, func() error { return os.Rename(temp, path) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writes := sensitiveWrites{}
+	next := func(what string) SensitiveFileEvent {
+		t.Helper()
+		var got SensitiveFileEvent
+		select {
+		case work := <-reader.Events():
+			work.Process(func(ev SensitiveFileEvent) { got = ev; s.receive(writes, ev) })
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: no event", what)
+		}
+		return got
+	}
+
+	// Far more than the queue behind the ring holds, with nobody reading it.
+	for i := range 5000 {
+		replace(crontab, fmt.Sprintf("%d\n", i), alice)
+	}
+	put(other, "written\n", 0)
+	if ev := next("write to another file"); ev.Ino != inodeOf(t, other) || ev.Replaced != 0 {
+		t.Fatalf("the owner's changes reached the queue: %+v", ev)
+	}
+	replace(other, "replaced\n", mallory)
+	ev := next("rename of another file")
+	if ev.Ino != inodeOf(t, other) || ev.UID != mallory {
+		t.Fatalf("the owner's changes reached the queue: %+v", ev)
+	}
+	if n := reader.DroppedCount(); n != 0 {
+		t.Fatalf("%d events dropped", n)
+	}
+	if ids, err := s.watchedInodes(); err != nil || len(ids) != 1 {
+		t.Fatalf("%d inodes watched after the owner's changes, want 1: %v", len(ids), err)
+	}
+
+	s.flushWrites(writes)
+	s.digests = s.refreshDigests(present, true)
+	found := map[string]alert.Finding{}
+	for len(alerts) > 0 {
+		f := <-alerts
+		if f.FilePath == other && f.Severity < found[other].Severity {
+			continue // the write before the rename
+		}
+		found[f.FilePath] = f
+	}
+	if f, ok := found[crontab]; !ok || f.Severity != alert.High || strings.Contains(f.Details, "PID:") {
+		t.Errorf("the refresh missed the owner's change: %+v", f)
+	}
+	if f, ok := found[other]; !ok || f.Severity != alert.Critical || !strings.Contains(f.Details, fmt.Sprintf("PID: %d,", ev.PID)) {
+		t.Errorf("the other file's report lost its process: %+v", f)
+	}
+
+	// Once the refresh watches it again, another user's change is seen, and the
+	// new file is still known as the owner's.
+	id := fileid{Dev: dev, Ino: inodeOf(t, crontab)}
+	s.paths[id] = crontab
+	if err := s.watch(id, crontab); err != nil {
+		t.Fatal(err)
+	}
+	replace(crontab, "stranger\n", mallory)
+	if w, ok := watchOf(crontab); !ok || w.Owner != alice {
+		t.Fatalf("watch after another user's change = %+v, %v", w, ok)
+	}
+	if ev := next("another user's change"); ev.UID != mallory || ev.Replaced != id.Ino {
+		t.Fatalf("event = %+v", ev)
 	}
 }

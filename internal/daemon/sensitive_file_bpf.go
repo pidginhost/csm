@@ -251,14 +251,36 @@ type sensitiveWatchMap interface {
 var sensitiveWatches = func(objs *bpfprog.SensitiveFileObjects) sensitiveWatchMap { return objs.Watched }
 
 // watch adds id to the kernel's map, with the directory in which a rename over
-// it counts. Without a known directory only writes are seen.
+// it counts. Without a known directory only writes are seen. The kernel leaves
+// a crontab that its owner replaces to the refresh.
 func (s *sensitiveFileBPF) watch(id fileid, path string) error {
-	var dir syscall.Stat_t
+	var dir, file syscall.Stat_t
 	if target, err := filepath.EvalSymlinks(path); err != nil || syscall.Stat(filepath.Dir(target), &dir) != nil {
 		dir.Ino = 0
 	}
 	key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
-	return sensitiveWatches(s.objs).Put(&key, &dir.Ino)
+	value := bpfprog.SensitiveFileWatchedFile{Dir: dir.Ino}
+	if syscall.Lstat(path, &file) == nil && file.Mode&syscall.S_IFMT == syscall.S_IFREG && ownCrontab(path, file.Uid) {
+		value.Owner = uint64(file.Uid)
+	}
+	if err := sensitiveWatches(s.objs).Put(&key, &value); err != nil {
+		return err
+	}
+	// The owner may have replaced it since id was read. The next temporary
+	// file can get that number, and its writes would count as the crontab's.
+	if value.Owner != 0 && !sensitivePathMatchesFileID(path, id) {
+		return s.unwatch(id)
+	}
+	return nil
+}
+
+// unwatch frees the slot of id. The kernel may have done so already.
+func (s *sensitiveFileBPF) unwatch(id fileid) error {
+	key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
+	if err := sensitiveWatches(s.objs).Delete(&key); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+		return err
+	}
+	return nil
 }
 
 // watchedInodes lists the kernel's map. It can hold inodes that s.paths does
@@ -266,9 +288,9 @@ func (s *sensitiveFileBPF) watch(id fileid, path string) error {
 func (s *sensitiveFileBPF) watchedInodes() ([]fileid, error) {
 	var ids []fileid
 	var key bpfprog.SensitiveFileFileid
-	var dir uint64
+	var value bpfprog.SensitiveFileWatchedFile
 	it := s.objs.Watched.Iterate()
-	for it.Next(&key, &dir) {
+	for it.Next(&key, &value) {
 		ids = append(ids, fileid{Dev: key.Dev, Ino: key.Ino})
 	}
 	return ids, it.Err()
@@ -286,8 +308,7 @@ func (s *sensitiveFileBPF) refreshWatchset(reportNew bool) error {
 	// must not prevent the path comparison of an already running watcher.
 	for _, id := range watched {
 		if _, ok := next[id]; !ok {
-			key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
-			if err := sensitiveWatches(s.objs).Delete(&key); err != nil {
+			if err := s.unwatch(id); err != nil {
 				updateErr = fmt.Errorf("delete watched inode: %w", err)
 			}
 		}
@@ -559,8 +580,7 @@ func (s *sensitiveFileBPF) retire(id fileid) {
 	delete(s.paths, id)
 	delete(s.previousPaths, id)
 	if s.objs != nil {
-		key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
-		if err := sensitiveWatches(s.objs).Delete(&key); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+		if err := s.unwatch(id); err != nil {
 			csmlog.Warn("sensitive_file bpf: cannot retire watch", "err", err)
 		}
 	}

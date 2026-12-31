@@ -241,6 +241,7 @@ To silence a file completely, suppress both names for its path. If you suppress 
 Both backends key on the path, not the inode. Most tools replace a config file by writing a temporary file and renaming it over the target. The `bpf` backend records the process behind such a replacement. Its next refresh reports the change with that process and rates it like a write in place. The refresh compares content and security metadata per path:
 
 - A rename-over is reported as a change on the existing file.
+- When users replace their own crontab, only the refresh reports it. Until then the hook does not watch that crontab, so the refresh also finds a later change by someone else, without its process. Frequent crontab changes then do not affect reports about other files.
 - Only a path no previous refresh had seen is reported as newly appeared.
 - A refresh finds no change when a regular file keeps the same bytes, permissions and ownership. The live hook still reports writes to root persistence files, including CSM-managed systemd drop-ins.
 - Symlink targets are tracked, so retargeting a watched path remains visible even when both targets contain the same bytes.

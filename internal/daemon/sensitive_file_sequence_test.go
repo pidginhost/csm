@@ -4,10 +4,12 @@ package daemon
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/cilium/ebpf"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	bpfprog "github.com/pidginhost/csm/internal/daemon/sensitive_file_bpfprog"
@@ -347,15 +349,19 @@ func TestSensitiveFileRenameSuccessAfterFailedAttempt(t *testing.T) {
 	h.expect("only the successful rename", "passwd CRITICAL other")
 }
 
-type testSensitiveWatches map[bpfprog.SensitiveFileFileid]uint64
+type testSensitiveWatches map[bpfprog.SensitiveFileFileid]bpfprog.SensitiveFileWatchedFile
 
 func (m testSensitiveWatches) Put(key, value any) error {
-	m[*key.(*bpfprog.SensitiveFileFileid)] = *value.(*uint64)
+	m[*key.(*bpfprog.SensitiveFileFileid)] = *value.(*bpfprog.SensitiveFileWatchedFile)
 	return nil
 }
 
 func (m testSensitiveWatches) Delete(key any) error {
-	delete(m, *key.(*bpfprog.SensitiveFileFileid))
+	id := *key.(*bpfprog.SensitiveFileFileid)
+	if _, ok := m[id]; !ok {
+		return ebpf.ErrKeyNotExist
+	}
+	delete(m, id)
 	return nil
 }
 
@@ -372,7 +378,7 @@ func TestSensitiveFileRenameRestoresReusedWatch(t *testing.T) {
 	if err := os.Rename(h.path("saved"), h.path("group")); err != nil {
 		t.Fatal(err)
 	}
-	dir := h.id(h.dir).Ino
+	dir := bpfprog.SensitiveFileWatchedFile{Dir: h.id(h.dir).Ino}
 	reused := bpfprog.SensitiveFileFileid{Dev: first.Dev, Ino: first.Ino}
 	watches := testSensitiveWatches{
 		reused:                             dir,
@@ -386,5 +392,63 @@ func TestSensitiveFileRenameRestoresReusedWatch(t *testing.T) {
 	h.receive(ev, SensitiveFileEvent{PID: otherPID, Root: true, Dev: first.Dev, Ino: first.Ino, Replaced: second.Ino})
 	if len(watches) != 2 || watches[reused] != dir || watches[bpfprog.SensitiveFileFileid{Dev: ev.Dev, Ino: ev.Ino}] != dir {
 		t.Fatalf("lost an active watch: %v", watches)
+	}
+}
+
+// The kernel stops watching a crontab that its owner replaces, so it has to
+// know the owner, and must not get a watch back on the inode that was replaced.
+func TestSensitiveFileWatchOfOwnCrontab(t *testing.T) {
+	h := newRenameFixture(t, "cron.d/alice", "cron.d/job")
+	alice, job := h.path("cron.d/alice"), h.path("cron.d/job")
+	uid := os.Getuid()
+	if uid == 0 {
+		uid = 1001
+		if err := os.Chown(alice, uid, -1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := h.path("cron.d/link")
+	if err := os.Symlink(alice, link); err != nil {
+		t.Fatal(err)
+	}
+	oldOwn, oldWatches := ownCrontab, sensitiveWatches
+	t.Cleanup(func() { ownCrontab, sensitiveWatches = oldOwn, oldWatches })
+	ownCrontab = func(path string, id uint32) bool { return path != job && id == uint32(uid) }
+	watches := testSensitiveWatches{}
+	sensitiveWatches = func(*bpfprog.SensitiveFileObjects) sensitiveWatchMap { return watches }
+	owner := func(id fileid, path string) uint64 {
+		t.Helper()
+		if err := h.s.watch(id, path); err != nil {
+			t.Fatal(err)
+		}
+		w, ok := watches[bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}]
+		if !ok || w.Dir != h.id(filepath.Dir(alice)).Ino {
+			t.Fatalf("%s: watch = %+v, %v", path, w, ok)
+		}
+		return w.Owner
+	}
+	if got := owner(h.id(job), job); got != 0 {
+		t.Errorf("a file that is no crontab has owner %d", got)
+	}
+	// The directory of the target is not the spool.
+	if got := owner(h.id(alice), link); got != 0 {
+		t.Errorf("a linked crontab has owner %d", got)
+	}
+	first := h.id(alice)
+	if got := owner(first, alice); got != uint64(uid) {
+		t.Errorf("crontab owner = %d, want %d", got, uid)
+	}
+
+	// The owner replaces it after the refresh looked up its inode.
+	h.replace("cron.d/alice", "changed\n", uint32(uid), otherPID)
+	if err := h.s.watch(first, alice); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := watches[bpfprog.SensitiveFileFileid{Dev: first.Dev, Ino: first.Ino}]; ok {
+		t.Error("the replaced inode is watched again")
+	}
+	// The kernel can free a slot that the refresh is about to free.
+	if err := h.s.unwatch(first); err != nil {
+		t.Errorf("a slot that is already free: %v", err)
 	}
 }

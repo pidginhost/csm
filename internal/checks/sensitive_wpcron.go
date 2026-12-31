@@ -242,6 +242,9 @@ func IsOwnCrontab(path string, uid uint32) bool {
 	if !ok || uid == 0 {
 		return false
 	}
+	if LookupUser(uid) == owner {
+		return true
+	}
 	// By name: users can share an ID.
 	u, err := user.Lookup(owner)
 	return err == nil && u.Uid == strconv.FormatUint(uint64(uid), 10)
