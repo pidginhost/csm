@@ -46,6 +46,7 @@ var unrecordedActions = []string{
 	"integrate.modsec_section",
 	"integrate.panel_plugin",
 	"integrate.php_shield",
+	"integrate.php_shield_versions",
 	"integrate.waf_vendor_rules",
 	"integrate.web_peer_log",
 	"operate.apply_hardening",
