@@ -21,7 +21,7 @@ func PrepareFirewallDowngrade(statePath string) (string, error) {
 		return "", err
 	}
 	err := CheckFirewall(statePath)
-	if errors.Is(err, firewall.ErrStateCorrupt) {
+	if errors.Is(err, firewall.ErrStateCorrupt) && !errors.Is(err, firewall.ErrStateUnsupported) {
 		// The daemon reports damage and keeps the files. Here it only
 		// matters what the older version is going to read.
 		dir, openErr := openFirewallDir(statePath)
