@@ -835,7 +835,7 @@ Whole-file quarantine rechecks the original content under the same protection as
 
 When CSM quarantines or cleans a file, it clears the alert state it kept for that file. If the file is detected there again, the finding is reported as new, not held back as a repeat. Dismissals remain in effect.
 
-CSM also remembers, for seven days, the content each quarantine or clean took away. A process that writes the same bytes back to the same path raises `removed_file_restored_realtime` (Critical). With `quarantine_files` on, CSM repeats the quarantine or cleaning. Automatic [directive cleaning](detection-deep.md#automatic-htaccess-cleaning) uses `clean_htaccess` independently of `quarantine_files`.
+CSM also remembers, for seven days, the content each quarantine or clean took away. A process that writes the same bytes back to the same path raises `removed_file_restored_realtime` (Critical). With `quarantine_files` on and dry run off, CSM repeats the quarantine or cleaning. Automatic [directive cleaning](detection-deep.md#automatic-htaccess-cleaning) uses `clean_htaccess` independently of `quarantine_files`.
 
 What counts as the file coming back:
 
@@ -859,7 +859,7 @@ The daemon keeps this memory across restarts, in a private file it owns. A damag
 
 #### Stopping the process that wrote the file back
 
-With `kill_processes` on, CSM also stops the process that wrote the file back, together with its parent processes of the same account, parents first, so a loop cannot start another writer.
+With `kill_processes` on and dry run off, CSM also stops the process that wrote the file back, together with its parent processes of the same account, parents first, so a loop cannot start another writer.
 
 It does so only when those processes trace back to the web server or run detached under init, the shape of a loop a webshell leaves behind. These are left running, and the file is still handled:
 
