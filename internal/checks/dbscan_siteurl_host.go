@@ -188,3 +188,14 @@ func panelDomainOwnsDescendants(domain string) bool {
 	_, err := publicsuffix.EffectiveTLDPlusOne(domain)
 	return err == nil
 }
+
+// undecodableDomain returns the first of an account's panel domains, as
+// written, that names no host.
+func undecodableDomain(domains []string) string {
+	for _, raw := range domains {
+		if panelDomainIdentity(raw).name == "" {
+			return raw
+		}
+	}
+	return ""
+}

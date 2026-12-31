@@ -2,9 +2,12 @@ package checks
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/mysqlclient"
 )
 
@@ -215,8 +218,19 @@ func TestForeignSiteURL_UnjudgedAccountRetainsCoverageGap(t *testing.T) {
 	ctx, coverage := withCoveragePathCollector(ctx)
 	findings := CheckDatabaseContent(ctx, nil, nil)
 	summary := databaseCoverageSummary(t, findings)
-	if !incomplete.contains("db_content") || !strings.Contains(summary.Details, "incomplete_domains=1 (example: /home/bob/public_html/wp-config.php)") {
-		t.Errorf("missing coverage gap for Bob: %s", summary.Details)
+	if incomplete.contains("db_content") || !maps.Equal(coverage.unreadSites("db_content"), map[string]bool{"/home/bob/public_html": true}) {
+		t.Errorf("unread sites = %v, want Bob's only", coverage.unreadSites("db_content"))
+	}
+	for _, want := range []string{
+		"incomplete_domains=1 (example: /home/bob/public_html/wp-config.php)",
+		"Domain name that cannot be decoded, for example: \"" + undecodableHost + "\" (account: bob)\n",
+	} {
+		if !strings.Contains(summary.Details, want) {
+			t.Errorf("summary lacks %q: %s", want, summary.Details)
+		}
+	}
+	if strings.Contains(summary.Details, "additional installs may be missing") {
+		t.Errorf("summary claims missing installs: %s", summary.Details)
 	}
 	done := coverage.completedScopes("db_content")
 	var reported int
@@ -259,8 +273,8 @@ func TestForeignSiteURL_UndecodableNameStopsOnlyItsAccount(t *testing.T) {
 		creds, incomplete := panelMapCreds(t, alicePanelRow+
 			domain+": bob==root==addon==bob.example==/home/bob/public_html\n"+
 			"shop.alice.example: bob==root==main==bob.example==/home/bob/public_html\n")
-		if !incomplete {
-			t.Errorf("%q: the scan was not marked incomplete", domain)
+		if incomplete {
+			t.Errorf("%q: the search for sites was marked incomplete", domain)
 		}
 		for _, address := range []string{"https://attacker.example/", "https://shop.alice.example/"} {
 			if got := foreignSiteURLFinding("alice", creds, "wp_", "siteurl", address); got == nil {
@@ -270,5 +284,109 @@ func TestForeignSiteURL_UndecodableNameStopsOnlyItsAccount(t *testing.T) {
 		if got := foreignSiteURLFinding("bob", creds, "wp_", "siteurl", "https://attacker.example/"); got != nil {
 			t.Errorf("%q: bob was judged on a partial domain list: %s", domain, got.Message)
 		}
+	}
+}
+
+// Every check that searches for sites shares this result. The row of an
+// undecodable name still gives its document root, so no site is missing.
+func TestUndecodableDomainHidesNoSite(t *testing.T) {
+	withAccountHomeRoots(t, "/home")
+	const alice, bob = "/home/alice/public_html/wp-config.php", "/home/bob/addon/wp-config.php"
+	const good = "alice.example: alice==root==main==alice.example==/home/alice/public_html\n"
+	for name, tc := range map[string]struct {
+		row        string
+		incomplete bool
+	}{
+		"undecodable name":    {undecodableHost + ": bob==root==addon==bob.example==/home/bob/addon\n", false},
+		"undecodable pattern": {"*." + undecodableHost + ": bob==root==addon==bob.example==/home/bob/addon\n", false},
+		"unreadable account":  {undecodableHost + ": b/../b==root==addon==bob.example==/home/bob/addon\n", true},
+		"no account":          {undecodableHost + ": ==root==addon==bob.example==/home/bob/addon\n", true},
+		"foreign root":        {undecodableHost + ": bob==root==addon==bob.example==/home/alice/addon\n", true},
+		"no document root":    {undecodableHost + ": bob==root==addon\n", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withDatabaseCoverageInstalls(t, map[string]string{
+				alice: "", bob: "", userdataDomainsPath: good + tc.row,
+			}, nil)
+			for _, scope := range []string{"", "alice"} {
+				d := discoverWPInstalls(t.Context(), scope)
+				if d.incomplete != tc.incomplete || len(d.unread) != 0 {
+					t.Errorf("scope %q: incomplete = %v, unread = %v, want %v and none", scope, d.incomplete, d.unread, tc.incomplete)
+				}
+			}
+			var roots []string
+			for _, in := range discoverWPInstalls(t.Context(), "").installs {
+				roots = append(roots, in.ConfigPath)
+			}
+			if slices.Sort(roots); !slices.Equal(roots, []string{alice, bob}) {
+				t.Errorf("found %v", roots)
+			}
+		})
+	}
+}
+
+// Both owners once had a foreign site address and shared an administrator
+// password, and both sites are clean now. Bob's address may be the name that
+// cannot be decoded, so that finding stays. Nothing else does: the password
+// check depends on the shared search for sites, not on any name.
+func TestUndecodableDomainKeepsOnlyItsOwnersFindings(t *testing.T) {
+	const alice, bob = "/home/alice/public_html/wp-config.php", "/home/bob/public_html/wp-config.php"
+	const bobRow = "bob.example: bob==root==main==bob.example==/home/bob/public_html\n"
+	siteurl := map[string]string{"alice": "https://foreign.example/", "bob": "https://foreign.example/"}
+	password := map[string]string{"alice": "same", "bob": "same"}
+	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, creds mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+		if strings.Contains(query, "SELECT option_name, option_value FROM wp_options WHERE option_name IN") {
+			return []string{"siteurl\t" + siteurl[creds.DBName]}, nil
+		}
+		if strings.HasPrefix(query, "SELECT DISTINCT u.user_pass FROM") {
+			return []string{password[creds.DBName]}, nil
+		}
+		return databaseCoverageHealthyRows(query), nil
+	})
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	sites, runs := unreadSiteRuns.runs, incompleteRuns.runs
+	unreadSiteRuns.runs, incompleteRuns.runs = nil, nil
+	t.Cleanup(func() { unreadSiteRuns.runs, incompleteRuns.runs = sites, runs })
+	st := newCrontabTestStore(t)
+	checks := []namedCheck{{"db_content", CheckDatabaseContent}, {"credential_reuse", CheckCredentialReuse}}
+	scan := func(rows string) []string {
+		t.Helper()
+		withDatabaseCoverageInstalls(t, map[string]string{
+			alice: databaseCoverageConfig("alice"), bob: databaseCoverageConfig("bob"), userdataDomainsPath: rows,
+		}, nil)
+		ctx, gaps := WithCoverageGaps(t.Context())
+		found, purge := runParallelWithContext(ctx, &config.Config{}, st, checks, "deep", false)
+		StoreLatestScanFindingsWithCoverage(st, purge, found, gaps.Snapshot())
+		var held []string
+		for _, f := range st.LatestFindings() {
+			if f.Check == "db_siteurl_foreign_host" || f.Check == "credential_reuse" {
+				held = append(held, strings.TrimSpace(f.Check+" "+f.TenantID))
+			}
+		}
+		slices.Sort(held)
+		return held
+	}
+
+	want := []string{"credential_reuse", "db_siteurl_foreign_host alice", "db_siteurl_foreign_host bob"}
+	if held := scan(alicePanelRow + bobRow); !slices.Equal(held, want) {
+		t.Fatalf("first scan reported %q, want %q", held, want)
+	}
+	siteurl["alice"], siteurl["bob"] = "https://alice.example/", "https://"+undecodableHost+"/"
+	password["bob"] = "other"
+	broken := alicePanelRow + bobRow + undecodableHost + ": bob==root==addon==bob.example==/home/bob/public_html\n"
+	for run := range stuckCheckRuns {
+		if held := scan(broken); !slices.Equal(held, []string{"db_siteurl_foreign_host bob"}) {
+			t.Errorf("scan %d kept %q, want only Bob's site address", run+1, held)
+		}
+	}
+	if got := ChecksStayingIncomplete(); len(got) != 0 {
+		t.Errorf("whole checks reported incomplete: %v", got)
+	}
+	if got := SitesStayingUnread(); len(got) != 1 || !slices.Equal(got["/home/bob/public_html"], []string{"db_content"}) {
+		t.Errorf("sites reported unread: %v, want Bob's", got)
+	}
+	siteurl["bob"] = "https://bob.example/"
+	if held := scan(alicePanelRow + bobRow); len(held) != 0 {
+		t.Errorf("findings stayed after the name was removed: %v", held)
 	}
 }

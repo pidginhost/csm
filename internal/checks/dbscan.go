@@ -232,6 +232,7 @@ type dbScanCoverage struct {
 	discoveryIncomplete  bool
 	counts               map[string]int
 	examples             map[string]string
+	undecodable          string // quoted name and account behind incomplete_domains
 	queryFailures        map[string]int
 	queryFailureOverflow int
 }
@@ -280,6 +281,9 @@ func (c *dbScanCoverage) summary() string {
 		example := strconv.QuoteToASCII(c.examples[reason])
 		example = truncateDB(example[1:len(example)-1], 200)
 		fmt.Fprintf(&b, "%s=%d (example: %s)\n", reason, c.counts[reason], example)
+	}
+	if c.undecodable != "" {
+		fmt.Fprintf(&b, "Domain name that cannot be decoded, for example: %s\n", c.undecodable)
 	}
 	b.WriteString(c.queryFailureSummary())
 	if c.discoveryIncomplete {
@@ -415,6 +419,10 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 			// A successful database read cannot retire earlier findings
 			// when this account's site address was left unjudged.
 			reason = "incomplete_domains"
+			if coverage.undecodable == "" {
+				// The path of the site does not show which name to look for.
+				coverage.undecodable = fmt.Sprintf("%+q (account: %s)", truncateDB(undecodableDomain(panelDomains[user]), 200), user)
+			}
 		}
 		scopeComplete := reason == "" && !multisiteLimited
 		if prior, seen := completedScopes[scope]; seen {

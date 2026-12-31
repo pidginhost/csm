@@ -860,7 +860,7 @@ A migrated copy on an unserved root stays silent. CSM also skips the ownership c
 
 CSM accepts underscores and unusual hyphens. It compares international names with their Punycode equivalents. Only a literal `*.` prefix in the panel map delegates a wildcard.
 
-If a panel entry identifies the account and document root but its domain cannot be decoded, CSM marks the scan incomplete. It skips the ownership check for that account and keeps prior findings for its served databases. The account's readable domains still limit what other accounts can claim.
+If a panel entry identifies the account and document root but its domain cannot be decoded, CSM still scans the site. It skips the ownership check for that account, reports its served sites as incomplete, keeps prior findings for their databases, and names the domain in the warning. Other accounts are not affected. The account's readable domains still limit what other accounts can claim.
 
 #### How WordPress findings are told apart
 
@@ -890,7 +890,7 @@ The WordPress database scan reports what it could not fully inspect as `db_conte
 - `query_failed`
 - `posts_remaining`: the search for spam posts needs more time than one scan has. The next scan continues from there.
 - `incomplete_content`
-- `incomplete_domains` means CSM could not read every panel domain for the account serving the site.
+- `incomplete_domains` means CSM could not read every panel domain for the account serving the site. The warning gives one such domain. Correct or remove it in the panel.
 
 [WordPress database scan coverage](#wordpress-database-scan-coverage) has the counting rules and explains which findings an incomplete scan keeps.
 
