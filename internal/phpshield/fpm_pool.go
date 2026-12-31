@@ -17,18 +17,14 @@ import (
 // maxPoolFiles bounds the number of files read across all includes.
 const maxPoolFiles = 4096
 
-// containerSetup is how long after its start a container's settings may still
-// change before PHP-FPM reads them. The runtime creates mount points in the
-// started process, and an entrypoint can write files before it becomes PHP-FPM.
-//
-// shortcut: a change PHP-FPM missed in that time counts as read. Compare with
-// the time of the exec instead if the kernel ever reports it.
+// The runtime creates mount points in the started process, and an entrypoint
+// can write settings before it becomes PHP-FPM. The kernel reports the start
+// of the process, so we can only estimate when setup finished.
 const containerSetup = 10 * time.Second
 
-// LoadsShield reports whether every pool of m sets auto_prepend_file to
-// script, m started after its configuration last changed, and the script it
-// opens is the installed Shield. Everything is read below the root directory
-// of the process, so it also holds for one in a container.
+// LoadsShield reports whether every pool of m was configured at startup to
+// load the installed Shield. Read the settings and script under the master's
+// own root, allowing for setup in a container.
 func (m FPMMaster) LoadsShield(procRoot string, shield []byte, script string) bool {
 	if m.Started.IsZero() || len(shield) == 0 || !path.IsAbs(script) || !path.IsAbs(m.Config) {
 		return false
@@ -59,13 +55,18 @@ func (m FPMMaster) LoadsShield(procRoot string, shield []byte, script string) bo
 	if own, _, err := readRootFile(root, script); err != nil || !bytes.Equal(own, shield) {
 		return false
 	}
-	started := m.Started
+	cutoff := m.Started
 	if m.IniDir == "" {
-		started = started.Add(containerSetup)
+		cutoff = cutoff.Add(containerSetup)
+		// Once we have seen the running master, a later change cannot
+		// have been part of container setup, even in the first few seconds.
+		if m.observed.Before(cutoff) {
+			cutoff = m.observed
+		}
 	}
 	// PHP 7 and PHP 8 read some quotes differently. Both have to agree.
 	for _, old := range []bool{false, true} {
-		c := poolConfig{root: root, started: started, script: script, old: old, pools: map[string]bool{}}
+		c := poolConfig{root: root, cutoff: cutoff, script: script, old: old, pools: map[string]bool{}}
 		if !c.read(m.Config, 1) || len(c.pools) == 0 {
 			return false
 		}
@@ -79,13 +80,13 @@ func (m FPMMaster) LoadsShield(procRoot string, shield []byte, script string) bo
 }
 
 type poolConfig struct {
-	root    *os.Root
-	started time.Time
-	script  string
-	old     bool
-	files   int
-	pool    string          // the section in effect, which includes inherit
-	pools   map[string]bool // whether each pool loads the script
+	root   *os.Root
+	cutoff time.Time
+	script string
+	old    bool
+	files  int
+	pool   string          // the section in effect, which includes inherit
+	pools  map[string]bool // whether each pool loads the script
 }
 
 // read reports whether name and all it includes were read and no pool in them
@@ -96,7 +97,7 @@ func (c *poolConfig) read(name string, depth int) bool {
 		return false
 	}
 	data, changed, err := readRootFile(c.root, name)
-	if err != nil || !c.started.After(changed) || !c.unchangedLinks(name) {
+	if err != nil || !c.cutoff.After(changed) || !c.unchangedLinks(name) {
 		return false
 	}
 	// FPM passes each LF-delimited line to the ini parser separately. A BOM
@@ -136,7 +137,7 @@ func (c *poolConfig) unchangedLinks(name string) bool {
 			continue
 		}
 		// Linux follows at most 40 links during a single lookup.
-		if links++; links > 40 || !c.started.After(platform.FileChanged(info)) {
+		if links++; links > 40 || !c.cutoff.After(platform.FileChanged(info)) {
 			return false
 		}
 		target, err := c.root.Readlink(next)
@@ -241,7 +242,7 @@ func (c *poolConfig) include(pattern string, depth int) bool {
 	}
 	// A removed pool file can still be active in the running master.
 	info, err := c.root.Stat(dir)
-	return matched && err == nil && c.started.After(platform.FileChanged(info))
+	return matched && err == nil && c.cutoff.After(platform.FileChanged(info))
 }
 
 // readRootFile reads the file at the absolute path name below root.
