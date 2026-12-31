@@ -298,6 +298,11 @@ func TestSampleCageShieldMountsSkipsEveryWorkerKind(t *testing.T) {
 		`/system.slice/system-csm\x2dparse\x2dworker\x2dmail0.slice/csm-parse-worker-mail0-4.service`,
 		`/system.slice/system-csm\x2dparse\x2dworker\x2dmail12.slice/csm-parse-worker-mail12-5.service`,
 		`/system.slice/system-csm\x2dparse\x2dworker\x2dcli\x2d123.slice/csm-parse-worker-cli-123-6.service`,
+		`/system.slice/system-csm\x2dparse\x2dworker\x2dcli\x2d123\x2dgeoip0.slice/csm-parse-worker-cli-123-geoip0-6.service`,
+		`/system.slice/system-csm\x2dparse\x2dworker\x2dgeoip0.slice/csm-parse-worker-geoip0-8.service`,
+		`/system.slice/system-csm\x2dparse\x2dworker\x2dremote11.slice/csm-parse-worker-remote11-9.service`,
+		`/system.slice/system-csm\x2dparse\x2dworker\x2dcountries0.slice/csm-parse-worker-countries0-10.service`,
+		`/system.slice/system-csm\x2dparse\x2dworker\x2dadvisories0.slice/csm-parse-worker-advisories0-11.service`,
 		`/system.slice/system-csm\x2dphptaint\x2dworker.slice/csm-phptaint-worker-7.service`,
 	} {
 		for _, hierarchy := range []string{"0::", "7:memory:/\n1:name=systemd:"} {

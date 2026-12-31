@@ -32,7 +32,11 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 - PHP attempts to escape `open_basedir` restrictions by walking up parent directories. Reading the setting alone does not trigger this alert.
 - Fragmented base64 evasion (`$a="base"; $b="64_decode"`, where the function name is split across variables).
 - Concatenation payloads (hundreds of `$z .= "xxxx"` lines with eval at the end).
-- Payloads appended to the end of large legitimate PHP files (tail scanning). Realtime PHP checks scan the first 64KB and the last 32KB of a file, with the same rules in every directory. The signature scan reads the first 32KB. A match at the end of a file raises an alert. Periodic PHP content analysis scans a larger head window plus the tail.
+- Payloads appended to the end of large legitimate PHP files (tail scanning). Realtime PHP checks scan the first 64KB and the last 32KB of a file, with the same rules in every directory. The signature scan reads the first 32KB. A match at the end of a file raises an alert.
+
+  Periodic PHP content checks judge the first 1 MiB and the last 64 KiB. When there is a gap, CSM reads through it to tell code from text at the end. The gap itself does not count toward the finding. CSM checks both parts under PHP 7 and 8 with short tags on and off. These readings share a 64 MiB budget for determining how the last part starts.
+
+  A web shell in the first 1 MiB counts as it would in a small file. For evidence at the end, every reading must justify a Critical finding before CSM can quarantine the file. If the readings disagree or CSM cannot tell where the code resumes, the uncertain evidence raises at most a High alert. A failed read leaves the file due for another scan.
 - CGI backdoors: Perl, Python, Bash and Ruby scripts in web directories (for example the LEVIATHAN toolkit). A script in an image, style, script or font folder is also reported for its location. Both alerts come in addition to the signature scan.
 - SEO spam: gambling/togel dofollow link injection in PHP/HTML files.
 - Phishing pages and credential harvest logs. Under a document root, logs are checked under the same file names as in the deep scan, web pages included. In a web page, a `<br>` tag also ends a line. Only the first 4KB is read.

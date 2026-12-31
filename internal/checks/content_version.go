@@ -17,12 +17,12 @@ import (
 // heuristic set (analyzePHPContent and its helpers). BUMP IT in the same commit
 // as any change to those heuristics, so findings produced by the previous logic
 // are re-verified and cleared by the daemon sweep.
-const ContentLogicVersion = 8
+const ContentLogicVersion = 10
 
 // ContentScannerVersion identifies scanner behavior that is not represented by
 // the loaded YAML signature version or YARA rule count. Bump it when shared
 // content classification changes so the daemon re-checks stale findings.
-const ContentScannerVersion = 8
+const ContentScannerVersion = 9
 
 // JSTaintLogicVersion identifies the current semantics of the JavaScript
 // keystroke taint analyzer (internal/jstaint). BUMP IT in the same commit as

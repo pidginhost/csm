@@ -40,8 +40,17 @@ type mailboxCompromise struct {
 	Reason   string
 	Evidence compromiseEvidence
 	At       time.Time
+	replay   mailReplay
 	Previous store.MailboxSuspension
 	source   *mailResponseSource
+}
+
+// Keep the clock and the release the detector saw together. The clock
+// can change again before the response gets the mailbox lock.
+type mailReplay struct {
+	at      time.Time
+	release *time.Time
+	through time.Time
 }
 
 // Only dispatched login and filter findings carry a source. The incident
@@ -269,6 +278,18 @@ func applyMailResponse(db *store.DB, id string, c mailboxCompromise) mailRespons
 		if err == nil && ok {
 			previous = prev
 		}
+		if !c.replay.at.IsZero() && (previous.ReleasedAt == nil || previous.ReleasedAt.IsZero()) {
+			// A release may have cleared the ledger while this response
+			// waited, even if its suspension record is now unreadable.
+			release := mailLogRelease(db, c.Subject)
+			now := time.Now()
+			if c.replay.saw(release) {
+				now = c.replay.at
+			}
+			if !c.At.After(release.through(now)) {
+				return mailResponseResult{}
+			}
+		}
 		switch {
 		case err != nil:
 			fmt.Fprintf(os.Stderr, "[%s] auto-suspend: reading suspension record for %s: %v\n", stamp, c.Subject, err)
@@ -287,16 +308,24 @@ func applyMailResponse(db *store.DB, id string, c mailboxCompromise) mailRespons
 			}
 			if !known || still {
 				retained = prev
-			} else if _, err := completeMailboxRelease(db, prev, releasedOutsideCSM, false, nil); err == nil {
-				break
 			} else {
+				_, err := completeMailboxRelease(db, prev, releasedOutsideCSM, false, nil)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "[%s] auto-suspend: recording external release for %s: %v\n", stamp, prev.Subject, err)
+				}
+				// Status may have been unavailable during the startup scan.
+				if !c.replay.at.IsZero() && !c.At.After(usableReleaseTime(prev.SuspendedAt, c.replay.at)) {
+					return mailResponseResult{}
+				}
+				if err == nil {
+					break
+				}
 				// Failed bookkeeping must not leave a newly abused mailbox open.
-				fmt.Fprintf(os.Stderr, "[%s] auto-suspend: recording external release for %s: %v\n", stamp, prev.Subject, err)
 			}
 			if strings.Contains(c.Subject, "@") && store.MailboxEvidenceKey(prev.Subject) == store.MailboxEvidenceKey(c.Subject) {
 				incidentStart = releaseIncidentStart(db, prev, time.Now())
 			}
-		case ok && !c.At.After(*prev.ReleasedAt):
+		case ok && !prev.ReleasedAt.IsZero() && c.settledBy(prev, time.Now()):
 			fmt.Fprintf(os.Stderr, "[%s] auto-suspend: %s was released at %s, after this evidence; not suspending again\n",
 				stamp, c.Subject, prev.ReleasedAt.Format(time.RFC3339))
 			return mailResponseResult{}
@@ -369,6 +398,26 @@ func applyMailResponse(db *store.DB, id string, c mailboxCompromise) mailRespons
 		}
 	}
 	return result
+}
+
+// Live observations that waited for a release belong to the window it
+// cleared. A replay built afterwards can establish a new burst even if
+// the server lifted the restriction before CSM noticed.
+func (c mailboxCompromise) settledBy(prev store.MailboxSuspension, now time.Time) bool {
+	through := *prev.ReleasedAt
+	if !c.replay.at.IsZero() && store.MailboxEvidenceKey(prev.Subject) == store.MailboxEvidenceKey(c.Subject) {
+		// A different release cleared this window while it waited, even
+		// if the clock stepped back and the release looks older.
+		if !c.replay.saw(mailRelease{record: prev}) {
+			return true
+		}
+		if prev.ReleasedBy == releasedOutsideCSM || through.After(c.replay.at) {
+			through = usableReleaseTime(prev.SuspendedAt, c.replay.at)
+		}
+	} else if c.replay.at.IsZero() && c.Evidence == evidenceSending && strings.Contains(c.Subject, "@") && through.After(now) {
+		through = usableReleaseTime(prev.SuspendedAt, now)
+	}
+	return !c.At.After(through)
 }
 
 func mailRestrictionDetails(rec store.MailboxSuspension) string {
@@ -679,6 +728,120 @@ func completeMailboxRelease(db *store.DB, rec store.MailboxSuspension, actor str
 		recordRecentOutgoingMailHold(rec.Subject)
 	}
 	return now, nil
+}
+
+// A release drops both send windows under the address lock. Read the
+// cutoff once as each window starts, including on Stalwart where finding
+// an older release by address requires a walk of the suspension records.
+func (d *sendDetection) acceptReplay(window *mailReplay, user string, at time.Time) bool {
+	if window.at.IsZero() {
+		window.at = time.Now()
+		if db := store.Global(); db != nil {
+			release := mailLogRelease(db, user)
+			window.release, window.through = release.key(), release.through(window.at)
+			if rec := release.record; rec.ReleasedAt != nil && rec.ReleasedAt.After(window.at) {
+				window.through = maxTime(window.through, usableReleaseTime(rec.SuspendedAt, window.at))
+			}
+		}
+	}
+	if !at.After(window.through) {
+		return false
+	}
+	d.replay = *window
+	return true
+}
+
+type mailRelease struct {
+	record  store.MailboxSuspension
+	cleared time.Time
+}
+
+func (r mailReplay) saw(release mailRelease) bool {
+	key := release.key()
+	return key != nil && r.release != nil && r.release.Equal(*key)
+}
+
+// For an outside release, a status check and the later write of its
+// discovery time refer to the same suspension. A new suspension has its
+// own date. Keep the date even if the replay clock has not reached it.
+func (r mailRelease) key() *time.Time {
+	if r.record.ReleasedBy == releasedOutsideCSM {
+		at := r.record.SuspendedAt
+		return &at
+	}
+	if at := r.record.ReleasedAt; at != nil && !at.IsZero() {
+		return at
+	}
+	if !r.cleared.IsZero() {
+		at := r.cleared
+		return &at
+	}
+	return nil
+}
+
+// A release writes both dates atomically. Older stores may have only the
+// suspension record, and either copy can be unreadable. An outside release
+// is dated when we noticed it, possibly after abuse had already resumed.
+func mailLogRelease(db *store.DB, user string) mailRelease {
+	backend := activeMailBackend.name()
+	mailbox := store.MailboxEvidenceKey(user)
+	var rec store.MailboxSuspension
+	var readErr error
+	if backend != "stalwart" {
+		rec, _, readErr = db.GetMailboxSuspension(store.MailboxSuspensionID(backend, user))
+		if readErr != nil {
+			rec = store.MailboxSuspension{}
+		}
+	}
+	var cleared time.Time
+	if e, err := db.GetMailboxEvidence(mailbox); err == nil {
+		cleared = e.ClearedAt
+	}
+	// Stalwart keys suspensions by account ID, which is not in the send
+	// log. The ledger, on the other hand, is shared across backends.
+	if backend == "stalwart" || readErr != nil || !cleared.IsZero() && (rec.ReleasedAt == nil || !rec.ReleasedAt.Equal(cleared)) {
+		// Even a damaged list returns the readable rows, newest first.
+		rows, _ := db.ListMailboxSuspensions()
+		for _, row := range rows {
+			if store.MailboxEvidenceKey(row.Subject) != mailbox {
+				continue
+			}
+			if row.Backend != backend {
+				if row.ReleasedAt != nil && row.ReleasedAt.Equal(cleared) {
+					cleared = time.Time{}
+				}
+			} else if rec.ID == "" && (row.ReleasedAt != nil || row.ReleasedBy != "") {
+				rec = row
+			}
+		}
+	}
+	return mailRelease{record: rec, cleared: cleared}
+}
+
+func (r mailRelease) through(now time.Time) time.Time {
+	rec := r.record
+	switch {
+	case rec.ReleasedBy == releasedOutsideCSM:
+		return usableReleaseTime(rec.SuspendedAt, now)
+	case rec.ReleasedAt != nil && !rec.ReleasedAt.IsZero() && !rec.ReleasedAt.After(now):
+		return *rec.ReleasedAt
+	case !r.cleared.IsZero() && !r.cleared.After(now):
+		return r.cleared
+	case rec.ReleasedAt != nil && rec.ReleasedAt.IsZero() || rec.ReleasedAt == nil && rec.ReleasedBy != "":
+		// If only the date was lost, the release still settled the
+		// sends that led to the suspension.
+		return usableReleaseTime(rec.SuspendedAt, now)
+	}
+	return time.Time{}
+}
+
+// usableReleaseTime drops a release dated ahead of a clock that moved back:
+// it would hide new sends until the clock catches up.
+func usableReleaseTime(at, now time.Time) time.Time {
+	if at.After(now) {
+		return time.Time{}
+	}
+	return at
 }
 
 func releaseIncidentStart(db *store.DB, rec store.MailboxSuspension, now time.Time) time.Time {

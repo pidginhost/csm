@@ -45,6 +45,10 @@ type ExecutionPolicy struct {
 	// AskVerdict asks the callback this policy configures, with the
 	// client's own validation.
 	AskVerdict Asker
+	// Prepare can resolve queued addresses before Allows runs. Only the
+	// owner calls these two hooks, in order, outside and inside the write
+	// transaction respectively.
+	Prepare func(queuedBlockIPs func() ([]string, error)) error
 	// Allows reports whether the configuration still allows the response
 	// a queued candidate asks for. roots loads the candidate's root
 	// evidence; it returns nil if they cannot be read. The callback runs
@@ -284,6 +288,11 @@ func (o *Owner) lease() time.Duration {
 // capacity, retry timer or recovery hold that gates a new response.
 func (o *Owner) refuseDisabled() error {
 	if o.executable() && o.policyErr == nil {
+		if prepare := o.policy.Prepare; prepare != nil {
+			if err := prepare(o.ledger.QueuedBlockIPs); err != nil {
+				return fmt.Errorf("reading queued block addresses: %w", err)
+			}
+		}
 		if err := o.ledger.RefuseDisabled(o.policy.Allows); err != nil {
 			return fmt.Errorf("refusing disabled responses: %w", err)
 		}

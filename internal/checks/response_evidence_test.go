@@ -279,7 +279,7 @@ var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 		constituents = slices.Clone(constituents)
 	}
 	if len(constituents) == 0 {
-		taken, _, mintErr := respondRoot(admission.KindBlockSubnet, f, cidr, via)
+		taken, _, mintErr := respondRoot(admission.KindBlockSubnet, f, cidr, via, peers)
 		return refusesTarget(mintErr) || taken && mintErr == nil
 	}
 	const kind = admission.KindBlockSubnet

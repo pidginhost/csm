@@ -48,7 +48,13 @@ var exchangeOnlineRanges = []netip.Prefix{
 // and network names the kind when it does not tell where the person is.
 // Without a network database only the Exchange Online ranges are recognized.
 func mailboxLocation(ip string) (info geoip.Info, network string) {
-	info = geoLookup(ip)
+	return mailboxPlace(ip, geoLookup(ip))
+}
+
+func mailboxPlace(ip string, info geoip.Info) (geoip.Info, string) {
+	if info.Unavailable {
+		info = geoip.Info{Unavailable: true}
+	}
 	if slices.Contains(unlocatedASNs, info.ASN) {
 		return geoip.Info{}, networkSatellite
 	}

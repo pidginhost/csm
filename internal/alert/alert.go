@@ -183,6 +183,9 @@ type Finding struct {
 	// LastSendAt is the newest cloud send a mail log replay counted. It dates the
 	// mailbox response, and can be later than the send SourceIP comes from.
 	LastSendAt time.Time `json:"-"`
+	// MailReleaseKey identifies the release the scan already considered.
+	// For an outside release only the suspension time is known at scan time.
+	MailReleaseKey *time.Time `json:"-"`
 
 	// PHP-relay structured fields (Stage 1 email_php_relay_abuse). All optional;
 	// zero values mean "this finding does not carry that dimension".

@@ -31,6 +31,19 @@ func managesCountryLists(cfg *config.Config) bool {
 	return fw != nil && fw.Enabled && len(fw.CountryBlock) > 0 && fw.CountryDBPath == ""
 }
 
+// stopContext ends when the daemon stops or cancel is called.
+func (d *Daemon) stopContext() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-d.stopCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
 // updateCountryLists writes the lists from the installed database and loads
 // the changed ones into the firewall.
 func (d *Daemon) updateCountryLists(cfg *config.Config, editions []string) {
@@ -42,15 +55,8 @@ func (d *Daemon) updateCountryLists(cfg *config.Config, editions []string) {
 	if db == "" {
 		return // The failed download is already in the log.
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := d.stopContext()
 	defer cancel()
-	go func() {
-		select {
-		case <-d.stopCh:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
 	got, err := geoip.ReadCountryDatabase(ctx, db, cfg.Firewall.CountryBlock, d.readCountryRanges)
 	if err != nil {
 		if ctx.Err() == nil {

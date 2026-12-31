@@ -61,7 +61,6 @@ var (
 			`|gzinflate\s*\(` +
 			`)`)
 	cleanRegexpVarInclude = regexp.MustCompile(`(?i)^[\s\x00\x0b]*@include\s*\(\s*\$[a-zA-Z_]+\s*\)`)
-	cleanRegexpCloseOpen  = regexp.MustCompile(`(?i)\?>\s*<\?php`)
 	cleanRegexpInlineEval = regexp.MustCompile(
 		`(?i)^[\s\x00\x0b]*(?:@?)eval\s*\(\s*(?:base64_decode|gzinflate|gzuncompress|str_rot13)\s*\(`)
 	cleanRegexpMultiB64   = regexp.MustCompile(`(?i)(?:base64_decode\s*\(\s*){2,}`)
@@ -323,12 +322,8 @@ func keptCodeNeedsReview(content string, keptBlock bool) bool {
 			return true
 		}
 		block := code
-		for _, boundary := range cleanRegexpCloseOpen.FindAllStringIndex(view, -1) {
-			// PHPExecutableCode writes ";" only for a tag that ends PHP code.
-			if code[boundary[0]] == ';' {
-				block = code[:boundary[0]]
-				break
-			}
+		if boundary := phpBlockBoundary(view); boundary != nil {
+			block = code[:boundary[0]]
 		}
 		if !cleanRegexpPlainData.MatchString(block) {
 			return true
@@ -730,19 +725,14 @@ func cleanLeavesNothing(content string) bool {
 // tags stay for review. Use the lexer boundary, not its mask: the mask also
 // removes line comments ending at a closing tag and loses tag positions.
 func phpWithoutOutput(src string) bool {
-	var code strings.Builder
-	for i := 0; i < len(src); {
-		if isPHPSpace(src[i]) {
-			i++
-			continue
-		}
-		if i+5 > len(src) || !strings.EqualFold(src[i:i+5], "<?php") ||
-			i+5 < len(src) && !isPHPOpenTagSpace(src[i+5]) {
+	from := 0
+	for block := range phpBlocks(src) {
+		if block.start-block.tag != len("<?php") || skipPHPWhitespace(src, from) != block.tag {
 			return false
 		}
-		i = copyPHPModeRegion(&code, src, i+5)
+		from = block.after
 	}
-	return true
+	return skipPHPWhitespace(src, from) == len(src)
 }
 
 // removeIncludeInjections removes @include lines that load malicious files.
@@ -944,36 +934,44 @@ func completePHPCall(stmt string) bool {
 // except those of an echo block, which would be invalid without its value.
 func phpCodeBytes(content string) []bool {
 	marked := make([]bool, len(content))
-	var code strings.Builder
-	for i := 0; ; {
-		open := strings.Index(content[i:], "<?")
-		if open < 0 {
-			return marked
-		}
-		tag := i + open
-		start := tag + 2
-		rest := content[start:]
-		echo := strings.HasPrefix(rest, "=")
-		if len(rest) > 3 && strings.EqualFold(rest[:3], "php") && isPHPOpenTagSpace(rest[3]) {
-			start += 4
-		}
-		i = copyPHPModeRegion(&code, content, start)
-		end := i
-		if echo {
-			start = tag
-		} else if i-2 >= start && content[i-2:i] == "?>" {
-			end -= 2
+	for block := range phpBlocks(content) {
+		start, end := block.start, block.end
+		switch start - block.tag {
+		case len("<?="):
+			start, end = block.tag, block.after
+		case len("<?php"):
+			start++ // keep the required separator with the tag
 		}
 		for ; start < end; start++ {
 			marked[start] = true
 		}
 	}
+	return marked
 }
 
 func trimCleanRemovalLine(line string) string {
 	return strings.TrimFunc(line, func(r rune) bool {
 		return r == '\x00' || unicode.IsSpace(r)
 	})
+}
+
+// Only an outer closing tag can separate an injection from site code.
+// The intervening page text must be whitespace.
+func phpBlockBoundary(src string) []int {
+	if !strings.Contains(src, "?>") {
+		return nil
+	}
+	closed := -1
+	for block := range phpBlocks(src) {
+		if closed >= 0 && block.start-block.tag == len("<?php") && skipPHPWhitespace(src, closed+2) == block.tag {
+			return []int{closed, block.start}
+		}
+		closed = -1
+		if !block.nested {
+			closed = block.end
+		}
+	}
+	return nil
 }
 
 // suspectFirstBlock returns the "?><?php" that ends the first PHP block of
@@ -987,18 +985,8 @@ func suspectFirstBlock(content string) []int {
 		return nil
 	}
 
-	if !cleanRegexpCloseOpen.MatchString(content) {
-		return nil
-	}
-	regions := phpCodeRegions(content)
-	var loc []int
-	for _, boundary := range cleanRegexpCloseOpen.FindAllStringIndex(content, -1) {
-		if regions[boundary[0]] == ';' {
-			loc = boundary
-			break
-		}
-	}
-	if loc == nil || loc[1] < len(content) && !isPHPOpenTagSpace(content[loc[1]]) {
+	loc := phpBlockBoundary(content)
+	if loc == nil {
 		return nil
 	}
 
@@ -1203,50 +1191,23 @@ func removeAppendInjection(content string) (string, []string) {
 // phpShortTagViews returns content as PHP reads it with short_open_tag on
 // and, where that differs, with it off. Offsets are the same in both.
 func phpShortTagViews(content string) []string {
-	var masked []byte
-	var code strings.Builder
-	for i := 0; ; {
-		open := strings.Index(content[i:], "<?")
-		if open < 0 {
-			break
-		}
-		tag := i + open
-		i = tag + 2
-		switch rest := content[i:]; {
-		case strings.HasPrefix(rest, "="):
-		case len(rest) >= 3 && strings.EqualFold(rest[:3], "php") && (len(rest) == 3 || isPHPOpenTagSpace(rest[3])):
-		default:
-			if masked == nil {
-				masked = []byte(content)
-			}
-			masked[tag+1] = ' '
-			continue
-		}
-		i = copyPHPModeRegion(&code, content, i)
-	}
-	if masked == nil {
+	masked := phpNoShortTags.view(content)
+	if masked == content {
 		return []string{content}
 	}
-	return []string{content, string(masked)}
+	return []string{content, masked}
 }
 
 // phpCloseTagEnds returns the offsets after the last two "?>" that end PHP
 // code, or -1. One inside a string or block comment ends nothing.
 func phpCloseTagEnds(content string) (previous, last int) {
 	previous, last = -1, -1
-	var code strings.Builder
-	for i := 0; ; {
-		open := strings.Index(content[i:], "<?")
-		if open < 0 {
-			return previous, last
+	for block := range phpBlocks(content) {
+		if !block.nested && block.after > block.end {
+			previous, last = last, block.after
 		}
-		start := i + open + 2
-		i = copyPHPModeRegion(&code, content, start)
-		if i-2 < start || content[i-2:i] != "?>" {
-			return previous, last
-		}
-		previous, last = last, i
 	}
+	return previous, last
 }
 
 const (
@@ -1463,17 +1424,6 @@ func phpDeclarationEnd(code string, start int) (int, bool) {
 		}
 	}
 	return 0, false
-}
-
-// phpStringEnd returns the offset after the string or heredoc at i, or i.
-func phpStringEnd(code string, i int) int {
-	if label, body, ok := phpHeredocOpen(code, i); ok {
-		return phpHeredocEnd(code, body, label)
-	}
-	if isPHPQuote(code[i]) || code[i] == '`' {
-		return min(skipPHPString(code, i)+1, len(code))
-	}
-	return i
 }
 
 func codeNeedsReview(code string) bool {

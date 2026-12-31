@@ -81,13 +81,22 @@ func (p *webPeerLog) hostSpec(path string, info platform.Info) logWatchSpec {
 		return !blocked
 	}
 	spec.beforeRead = func() { trusted() }
-	spec.handler = func(line string, cfg *config.Config) []alert.Finding {
+	record := func(o checks.WebPeerObservation) checks.PeerVerdict {
 		mu.Lock()
 		defer mu.Unlock()
 		if blocked {
+			return checks.PeerUnknown
+		}
+		return o.Record()
+	}
+	spec.handler = func(line string, cfg *config.Config) []alert.Finding {
+		mu.Lock()
+		skip := blocked
+		mu.Unlock()
+		if skip {
 			return nil
 		}
-		return p.handle(line, cfg)
+		return p.handleLine(line, cfg, record)
 	}
 	spec.onWatch = func(w *LogWatcher) {
 		trusted()
@@ -103,6 +112,10 @@ func (p *webPeerLog) hostSpec(path string, info platform.Info) logWatchSpec {
 }
 
 func (p *webPeerLog) handle(line string, cfg *config.Config) []alert.Finding {
+	return p.handleLine(line, cfg, checks.WebPeerObservation.Record)
+}
+
+func (p *webPeerLog) handleLine(line string, cfg *config.Config, record func(checks.WebPeerObservation) checks.PeerVerdict) []alert.Finding {
 	now := p.now()
 	at, vhost, peer, client, ok := checks.ParseWebPeerLine(line)
 	// A request starts before its line is written, so a line from the future
@@ -114,7 +127,7 @@ func (p *webPeerLog) handle(line string, cfg *config.Config) []alert.Finding {
 		checks.MarkWebPeerLoss(now)
 		return nil
 	}
-	if checks.ObserveWebPeer(at, peer, client, cfg) != checks.PeerForged {
+	if record(checks.ClassifyWebPeer(at, peer, client, cfg)) != checks.PeerForged {
 		return nil
 	}
 	origin, advice := "remote", "If this peer is a proxy you run or use, list it in web_server.trusted_proxies."

@@ -1291,7 +1291,7 @@ func anchorFollowedByFold(raw []byte, anchor byte, suffixes ...string) bool {
 	return false
 }
 
-func hasPrefixFoldASCII(b []byte, lower string) bool {
+func hasPrefixFoldASCII[T string | []byte](b T, lower string) bool {
 	if len(b) < len(lower) {
 		return false
 	}
@@ -1313,7 +1313,8 @@ func analyzePHPPhishingContent(content string) *phishingResult {
 	contentLower := strings.ToLower(content)
 	// Superglobal names are case-sensitive. Resolve aliases before folding
 	// and share that view across credential capture and exfiltration checks.
-	phpLower := strings.ToLower(stripPHPCommentsFromCode(phpCodeOnly(content)))
+	php := stripPHPCommentsFromCode(phpCodeOnly(content))
+	phpLower := strings.ToLower(php)
 
 	var indicators []string
 	score := 0
@@ -1364,7 +1365,8 @@ func analyzePHPPhishingContent(content string) *phishingResult {
 			}
 		}
 	}
-	if brandMatch == "" && hasPHPSubmittedPassword(phpLower) {
+	// Heredoc labels must still match byte for byte while skipping literals.
+	if brandMatch == "" && hasPHPSubmittedPassword(php) {
 		bodyContent := visiblePageContent(PhishingBrandText(pageMarkup), true)
 		for _, brand := range phishingBrands {
 			if brand.generic {
@@ -1460,9 +1462,9 @@ func hasPHPSubmittedPassword(code string) bool {
 
 		nameLen := 0
 		switch {
-		case strings.HasPrefix(code[i:], "$_post"):
+		case hasPrefixFoldASCII(code[i:], "$_post"):
 			nameLen = len("$_post")
-		case strings.HasPrefix(code[i:], "$_request"):
+		case hasPrefixFoldASCII(code[i:], "$_request"):
 			nameLen = len("$_request")
 		}
 		if nameLen == 0 || (i+nameLen < len(code) && isPHPIdentifierPart(code[i+nameLen])) {
@@ -1484,7 +1486,7 @@ func hasPHPSubmittedPassword(code string) bool {
 		if keyEnd <= j || keyEnd >= len(code) || code[keyEnd] != code[j] {
 			return false
 		}
-		key := code[j+1 : keyEnd]
+		key := strings.ToLower(code[j+1 : keyEnd])
 		j = skipPHPWhitespace(code, keyEnd+1)
 		if j < len(code) && code[j] == ']' && passwordKeys[key] {
 			return true

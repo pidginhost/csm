@@ -213,48 +213,63 @@ func (f batchSinkFunc) Write(Record) error {
 func (f batchSinkFunc) WriteDurableBatch(rs []Record) error { return f(rs) }
 
 // A delivery batch is written and synced once. Every record gets
-// the stream's defaults, and an empty batch writes nothing.
+// the stream's defaults, and an empty batch writes nothing. The bubble
+// keeps a slow disk sync from reaching the write deadline.
 func TestFileSinkDurableBatchSyncsOnce(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "actions.jsonl")
-	sink := NewFileSink(func() string { return path }, nil)
-	syncs := 0
-	sink.syncFile = func(f *os.File) error {
-		if f.Name() == path {
-			syncs++
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "actions.jsonl")
+		sink := NewFileSink(func() string { return path }, nil)
+		SetSink(sink, "example.test")
+		t.Cleanup(func() { SetSink(nil, "") })
+		write := func(batch []Record, wantSyncs int, syncErr error) {
+			t.Helper()
+			syncs := 0
+			sink.syncFile = func(f *os.File) error {
+				// A directory error must not mask an ignored log sync error.
+				if f.Name() == path {
+					syncs++
+					if syncErr != nil {
+						return syncErr
+					}
+				}
+				return f.Sync()
+			}
+			if err := WriteDurableBatch(batch); !errors.Is(err, syncErr) {
+				t.Fatalf("batch error = %v, want %v", err, syncErr)
+			}
+			if syncs != wantSyncs {
+				t.Fatalf("%d records: %d log syncs, want %d", len(batch), syncs, wantSyncs)
+			}
 		}
-		return f.Sync()
-	}
-	SetSink(sink, "example.test")
-	t.Cleanup(func() { SetSink(nil, "") })
-	at := time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)
-	batch := []Record{{ActionID: "act-1", ActionVersion: 2, Timestamp: at, Op: "respond.block_ip"}, {ActionID: "act-1", ActionVersion: 3, Timestamp: at, Op: "respond.block_ip"}}
-	if err := WriteDurableBatch(batch); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteDurableBatch(nil); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != 2 || syncs != 1 {
-		t.Fatalf("%d lines with %d syncs, want 2 lines and one sync", len(lines), syncs)
-	}
-	for i, line := range lines {
-		var got Record
-		if err := json.Unmarshal([]byte(line), &got); err != nil {
+		at := time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)
+		records := []Record{
+			{ActionID: "act-1", ActionVersion: 2, Timestamp: at, Op: "respond.block_ip"},
+			{ActionID: "act-1", ActionVersion: 3, Timestamp: at, Op: "respond.block_ip"},
+			{ActionID: "act-2", ActionVersion: 1, Timestamp: at, Op: "respond.block_ip"},
+			{ActionID: "act-2", ActionVersion: 2, Timestamp: at, Op: "respond.block_ip"},
+		}
+		write(records[:2], 1, nil)
+		write(records[2:], 1, nil)
+		write(nil, 0, nil)
+		data, err := os.ReadFile(path)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if got.ActionVersion != batch[i].ActionVersion || got.Hostname != "example.test" || got.V != SchemaVersion || got.Actor != Daemon {
-			t.Fatalf("record %d = %+v", i, got)
+		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+		if len(lines) != len(records) {
+			t.Fatalf("%d lines, want %d", len(lines), len(records))
 		}
-	}
-	sink.syncFile = func(*os.File) error { return errors.New("sync failed") }
-	if err := WriteDurableBatch(batch); err == nil {
-		t.Fatal("a failed sync acknowledged the batch")
-	}
+		for i, line := range lines {
+			var got Record
+			if err := json.Unmarshal([]byte(line), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.ActionID != records[i].ActionID || got.ActionVersion != records[i].ActionVersion || got.Hostname != "example.test" || got.V != SchemaVersion || got.Actor != Daemon {
+				t.Fatalf("record %d = %+v", i, got)
+			}
+		}
+		write(records[:2], 1, errors.New("sync failed"))
+	})
 }
 
 func TestWriteDurableBatchNeedsABatchSink(t *testing.T) {

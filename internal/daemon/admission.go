@@ -178,6 +178,7 @@ func (d *Daemon) executionPolicy() admissionowner.ExecutionPolicy {
 	// The long and netblock rules' windows are clamped to the admission
 	// history; the legacy trackers keep the configured spans.
 	count, _ := checks.PermBlockLimits(cfg)
+	var networks map[string]uint
 	return admissionowner.ExecutionPolicy{
 		Epoch: epoch, Observe: cfg.ObserveMode(), DryRun: cfg.AutoResponseDryRunEnabled(),
 		VerdictEnabled: cfg.AutoResponse.VerdictCallback.Enabled,
@@ -190,13 +191,33 @@ func (d *Daemon) executionPolicy() admissionowner.ExecutionPolicy {
 		AskVerdict: func(ctx context.Context, ip, reason string) (verdict.Response, error) {
 			return client.Ask(ctx, verdict.Request{IP: ip, Reason: reason, Severity: "auto", Source: "auto_response"})
 		},
+		Prepare: func(load func() ([]string, error)) error {
+			clear(networks)
+			live, db := config.Active(), getGeoIPDB()
+			if live == nil || len(live.Thresholds.HTTPASNCrawlReverseProxyASNs) == 0 || !db.HasASN() {
+				return nil
+			}
+			ips, err := load()
+			if err != nil {
+				return err
+			}
+			for _, info := range db.LookupAll(ips) {
+				if !info.Unavailable && info.ASN != 0 {
+					if networks == nil {
+						networks = make(map[string]uint)
+					}
+					networks[info.IP] = info.ASN
+				}
+			}
+			return nil
+		},
 		// Switches outside auto_response change without a new epoch, so
 		// queued work is tested against the config live at each turn.
 		// A queued block of an address that became a trusted proxy or a
 		// known edge ends too, as the mint would refuse it now.
 		Allows: func(c admission.Candidate, roots func() []admission.Evidence) bool {
 			live := config.Active()
-			return checks.AutomaticResponseAllowed(live, c.Key.Kind, c.Entry, c.Check) && !checks.BlocksAProxy(live, c, roots)
+			return checks.AutomaticResponseAllowed(live, c.Key.Kind, c.Entry, c.Check) && !checks.BlocksAProxy(live, c, networks, roots)
 		},
 		BlockPaths: func() ([]admission.Entry, []string, []admission.Entry) {
 			return admissionBlockPaths(config.Active(), lease)

@@ -1152,6 +1152,18 @@
       "rationale": "Starts a DNS refresh after a firewall configuration change; each cycle reads the configuration in force, so a dropped duplicate loses nothing."
     },
     {
+      "id": "internal/geoip/geoip.go::*DB.ask::batches::channel::1",
+      "path": "internal/geoip/geoip.go",
+      "owner": "*DB.ask",
+      "target": "batches",
+      "kind": "channel",
+      "source": "make(chan []Info)",
+      "capacity": "0",
+      "class": "work",
+      "rationale": "Hands each completed batch to its caller. The reader releases its files after cancellation even if cleanup outlasts the caller.",
+      "queue": "geoip_parse"
+    },
+    {
       "id": "internal/incident/persist_queue.go::*Correlator.queuePersistLocked::done::channel::1",
       "path": "internal/incident/persist_queue.go",
       "owner": "*Correlator.queuePersistLocked",
@@ -4448,6 +4460,59 @@
         {
           "path": "internal/parseworker/remote.go",
           "symbol": "RemoteReader.pool",
+          "shape": "*workerproc.Pool"
+        }
+      ]
+    },
+    {
+      "id": "geoip_parse",
+      "rows": [
+        "geoip_parse.requests"
+      ],
+      "bounds": "One lookup and one update RPC at a time. A lookup waits at most two seconds and pauses after a failure; the updater waits for each step. An archive is bounded by the download limit and a database by its size limit.",
+      "publication": [
+        {
+          "package": "github.com/pidginhost/csm/internal/parseworker",
+          "name": "TestGeoIPReaderStops",
+          "mode": "portable"
+        },
+        {
+          "package": "github.com/pidginhost/csm/internal/daemon",
+          "name": "TestParseWorkersInstallGeoIPReader",
+          "mode": "portable"
+        }
+      ],
+      "lifecycle": [
+        {
+          "package": "github.com/pidginhost/csm/internal/workerproc",
+          "name": "TestPoolSlotFailureIsolated",
+          "mode": "portable"
+        },
+        {
+          "package": "github.com/pidginhost/csm/internal/parseworker",
+          "name": "TestGeoIPLyingWorkerIsRejected",
+          "mode": "portable"
+        },
+        {
+          "package": "github.com/pidginhost/csm/internal/geoip",
+          "name": "TestLookupAllKeepsOnlyCompletedBatches",
+          "mode": "portable"
+        },
+        {
+          "package": "github.com/pidginhost/csm/internal/geoip",
+          "name": "TestGeoIPLookupDoesNotWaitForCleanup",
+          "mode": "portable"
+        },
+        {
+          "package": "github.com/pidginhost/csm/internal/workerproc",
+          "name": "TestCallRecyclesAfterMaxJobs",
+          "mode": "portable"
+        }
+      ],
+      "anchors": [
+        {
+          "path": "internal/parseworker/geoip.go",
+          "symbol": "GeoIPReader.pool",
           "shape": "*workerproc.Pool"
         }
       ]

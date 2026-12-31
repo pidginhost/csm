@@ -1328,6 +1328,15 @@ func stripPHPStringsFromCode(code string) string {
 	return stripPHPStringsKeeping(code, nil)
 }
 
+// Some detectors need quoted literal arguments, but text inside a heredoc
+// cannot supply quotes or operators in the surrounding expression.
+func blankPHPHeredocs(code string) string {
+	if !strings.Contains(code, "<<<") {
+		return code
+	}
+	return stripPHPStringsKeeping(code, func(string) bool { return true })
+}
+
 // stripPHPStringsKeeping blanks string literals like stripPHPStringsFromCode,
 // except quoted literals for which keep reports true.
 func stripPHPStringsKeeping(code string, keep func(token string) bool) string {
@@ -1374,7 +1383,8 @@ func phpHeredocOpen(code string, i int) (label string, bodyStart int, ok bool) {
 	if i+3 > len(code) || code[i] != '<' || code[i+1] != '<' || code[i+2] != '<' {
 		return "", 0, false
 	}
-	if i > 0 && code[i-1] == '<' {
+	// PHP reads a longer run of "<" as shifts first: only "<<" can stand before.
+	if i > 0 && code[i-1] == '<' && (i == 1 || code[i-2] != '<' || i > 2 && code[i-3] == '<') {
 		return "", 0, false
 	}
 	j := i + 3
@@ -1386,22 +1396,18 @@ func phpHeredocOpen(code string, i int) (label string, bodyStart int, ok bool) {
 		quote = code[j]
 		j++
 	}
-	if j >= len(code) || !isPHPIdentifierStart(code[j]) {
-		return "", 0, false
-	}
 	start := j
-	j++
-	for j < len(code) && isPHPIdentifierPart(code[j]) {
+	for j < len(code) && isPHPNameByte(code[j]) {
 		j++
+	}
+	if j == start || isPHPDecimalDigit(code[start]) {
+		return "", 0, false
 	}
 	label = code[start:j]
 	if quote != 0 {
 		if j >= len(code) || code[j] != quote {
 			return "", 0, false
 		}
-		j++
-	}
-	for j < len(code) && (code[j] == ' ' || code[j] == '\t') {
 		j++
 	}
 	if j >= len(code) || (code[j] != '\n' && code[j] != '\r') {
@@ -1414,33 +1420,19 @@ func phpHeredocOpen(code string, i int) (label string, bodyStart int, ok bool) {
 }
 
 // phpHeredocEnd returns the byte index just past the closing label of a heredoc
-// whose body begins at bodyStart. PHP 7.3+ permits the closing label to be
-// indented; the label must appear at the start of a line (after optional
-// spaces/tabs) and be followed by a non-identifier byte. An unterminated
-// heredoc consumes the rest of the input.
+// whose body begins at bodyStart. An unterminated heredoc consumes the rest of
+// the input.
 func phpHeredocEnd(code string, bodyStart int, label string) int {
-	i := bodyStart
-	for i < len(code) {
-		lineEnd := i
-		for lineEnd < len(code) && code[lineEnd] != '\n' && code[lineEnd] != '\r' {
-			lineEnd++
-		}
-		k := i
-		for k < lineEnd && (code[k] == ' ' || code[k] == '\t') {
-			k++
-		}
-		if k+len(label) <= lineEnd && code[k:k+len(label)] == label {
-			after := k + len(label)
-			if after >= len(code) || !isPHPIdentifierPart(code[after]) {
-				return after
-			}
-		}
-		if lineEnd >= len(code) {
-			break
-		}
-		i = lineEnd + 1
+	mode := byte(phpModeHeredoc)
+	if strings.HasSuffix(strings.TrimRight(code[:bodyStart], "\r\n"), "'") {
+		mode = phpModeNowdoc
 	}
-	return len(code)
+	return skipPHPNested(code, mode, phpHeredoc{label: label, body: bodyStart}, nil) + 1
+}
+
+// The lexer already consumed the indentation. A longer name is body text.
+func phpHeredocClose(rest, label string) bool {
+	return strings.HasPrefix(rest, label) && (len(rest) == len(label) || !isPHPNameByte(rest[len(label)]))
 }
 
 func copyPHPString(b *strings.Builder, code string, start int) int {
@@ -1505,56 +1497,41 @@ func normalizeIndirectFunctionName(value string) (string, bool) {
 	return strings.ToLower(value), true
 }
 
+// phpStringEnd returns the offset after the string or heredoc at i, or i.
+func phpStringEnd(code string, i int) int {
+	if label, body, ok := phpHeredocOpen(code, i); ok {
+		return phpHeredocEnd(code, body, label)
+	}
+	if isPHPQuote(code[i]) || code[i] == '`' {
+		return skipPHPString(code, i) + 1
+	}
+	return i
+}
+
 func skipPHPString(code string, start int) int {
-	// Complex interpolation enters PHP mode, where array keys and nested
-	// expressions can use the enclosing quote. Track those modes iteratively
-	// so their quotes cannot end the outer string or exhaust the call stack.
-	modes := []byte{code[start]}
-	for i := start + 1; i < len(code); i++ {
-		mode := modes[len(modes)-1]
-		if mode != '{' {
-			if code[i] == '\\' && i+1 < len(code) {
-				i++
-				continue
+	return skipPHPNested(code, code[start], phpHeredoc{body: start + 1}, nil)
+}
+
+// skipPHPNested returns the offset of the closing byte, or the last byte
+// if the text runs off the end. Use the same stack for strings, heredocs
+// and their nested expressions as for the streaming reader. Indexing the
+// closures in this pass avoids rescanning each nested body.
+func skipPHPNested(code string, first byte, open phpHeredoc, ends phpHeredocEnds) int {
+	l := phpLexer{modes: []byte{first}, lineStart: true}
+	if first == phpModeHeredoc || first == phpModeNowdoc {
+		l.heredocs = []phpHeredoc{open}
+	}
+	for i := open.body; i < len(code); {
+		token, _ := l.lexToken(code, i)
+		if ends != nil && token.pop {
+			if mode := l.modes[len(l.modes)-1]; mode == phpModeHeredoc || mode == phpModeNowdoc {
+				ends[l.heredocs[len(l.heredocs)-1].body] = i + token.width
 			}
-			if code[i] == mode {
-				modes = modes[:len(modes)-1]
-				if len(modes) == 0 {
-					return i
-				}
-				continue
-			}
-			if mode != '\'' && i+1 < len(code) {
-				if code[i] == '{' && code[i+1] == '$' {
-					modes = append(modes, '{')
-				} else if code[i] == '$' && code[i+1] == '{' {
-					modes = append(modes, '{')
-					i++
-				}
-			}
-			continue
 		}
-		if label, bodyStart, ok := phpHeredocOpen(code, i); ok {
-			i = phpHeredocEnd(code, bodyStart, label) - 1
-			continue
-		}
-		if isPHPLineCommentStart(code, i) {
-			i = skipPHPLineComment(code, i) - 1
-			continue
-		}
-		if code[i] == '/' && i+1 < len(code) && code[i+1] == '*' {
-			end := strings.Index(code[i+2:], "*/")
-			if end < 0 {
-				return len(code) - 1
-			}
-			i += end + 3
-			continue
-		}
-		switch code[i] {
-		case '\'', '"', '`', '{':
-			modes = append(modes, code[i])
-		case '}':
-			modes = modes[:len(modes)-1]
+		l.advance(code, i, token)
+		i += token.width
+		if len(l.modes) == 0 {
+			return i - 1
 		}
 	}
 	return len(code) - 1

@@ -37,6 +37,12 @@ func handle(ctx context.Context, req workerproc.Frame, fds []*os.File) (workerpr
 		return countryRanges(req, fds)
 	case OpParseRemote:
 		return parseRemote(req, fds)
+	case OpUnpackGeoIP:
+		return unpackGeoIP(req, fds), nil
+	case OpVerifyGeoIP:
+		return verifyGeoIP(req, fds), nil
+	case OpLookupGeoIP:
+		return lookupGeoIP(req, fds), nil
 	default:
 		return workerproc.Frame{Error: fmt.Sprintf("unknown op %q", req.Op)}, nil
 	}

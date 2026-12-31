@@ -9,10 +9,16 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 )
 
-type asnLookupFunc func(ip string) (asn uint, org string)
+// ASNAnswer distinguishes an address without a network from an interrupted
+// lookup. Only the latter can still be a listed proxy.
+type ASNAnswer struct {
+	ASN         uint
+	Org         string
+	Interrupted bool
+}
 
 type asnLookupHolder struct {
-	fn asnLookupFunc
+	lookup func([]string) []ASNAnswer
 }
 
 // asnLookup resolves an IP to its autonomous system number and organization
@@ -28,7 +34,36 @@ func SetASNLookup(fn func(ip string) (asn uint, org string)) {
 		asnLookup.Store(nil)
 		return
 	}
-	asnLookup.Store(&asnLookupHolder{fn: fn})
+	SetASNResolver(func(ip string) (uint, string, bool) {
+		asn, org := fn(ip)
+		return asn, org, true
+	})
+}
+
+// SetASNResolver is SetASNLookup for a resolver that can be interrupted.
+func SetASNResolver(fn func(ip string) (asn uint, org string, known bool)) {
+	if fn == nil {
+		asnLookup.Store(nil)
+		return
+	}
+	SetASNBatchResolver(func(ips []string) []ASNAnswer {
+		answers := make([]ASNAnswer, len(ips))
+		for i, ip := range ips {
+			asn, org, known := fn(ip)
+			answers[i] = ASNAnswer{ASN: asn, Org: org, Interrupted: !known}
+		}
+		return answers
+	})
+}
+
+// SetASNBatchResolver installs a resolver returning one answer per input,
+// in order. A block cycle asks once before taking the state lock.
+func SetASNBatchResolver(fn func([]string) []ASNAnswer) {
+	if fn == nil {
+		asnLookup.Store(nil)
+		return
+	}
+	asnLookup.Store(&asnLookupHolder{lookup: fn})
 }
 
 // CurrentASNLookup returns the wired ASN resolver, or nil when none is set.
@@ -39,7 +74,13 @@ func CurrentASNLookup() func(ip string) (asn uint, org string) {
 	if h == nil {
 		return nil
 	}
-	return h.fn
+	return func(ip string) (uint, string) {
+		answer := h.lookup([]string{ip})[0]
+		if answer.Interrupted {
+			return 0, ""
+		}
+		return answer.ASN, answer.Org
+	}
 }
 
 // EvaluateBadASNOutbound classifies one outbound connection's destination by

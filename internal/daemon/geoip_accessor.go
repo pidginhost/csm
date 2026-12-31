@@ -21,15 +21,43 @@ func setGeoIPDB(db *geoip.DB) {
 		checks.SetASNLookup(nil)
 		return
 	}
-	checks.SetASNLookup(func(ip string) (uint, string) {
-		info := db.Lookup(ip)
-		return info.ASN, info.ASOrg
+	checks.SetASNBatchResolver(func(ips []string) []checks.ASNAnswer {
+		answers := make([]checks.ASNAnswer, len(ips))
+		if !db.HasASN() {
+			return answers
+		}
+		infos := db.LookupAll(ips)
+		interrupted := db.Interrupted()
+		for i, info := range infos {
+			if info.Unavailable {
+				answers[i].Interrupted = interrupted
+			} else {
+				answers[i].ASN, answers[i].Org = info.ASN, info.ASOrg
+			}
+		}
+		return answers
 	})
 }
 
 // getGeoIPDB returns the daemon's GeoIP database, or nil.
 func getGeoIPDB() *geoip.DB {
 	return daemonGeoIPDB.Load()
+}
+
+func (d *Daemon) closeGeoIP() {
+	d.geoipMu.Lock()
+	defer d.geoipMu.Unlock()
+	if d.geoipDB == nil {
+		return
+	}
+	if getGeoIPDB() == d.geoipDB {
+		setGeoIPDB(nil)
+	}
+	if d.webServer != nil {
+		d.webServer.SetGeoIPDB(nil)
+	}
+	d.geoipDB.Close()
+	d.geoipDB = nil
 }
 
 // isTrustedCountry checks if an IP's country is in the trusted list.

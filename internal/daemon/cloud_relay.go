@@ -145,6 +145,7 @@ func extractEximHostname(line string) string {
 // Bounded so memory can't grow unbounded from a misbehaving log stream.
 type cloudRelayWindow struct {
 	mu        sync.Mutex
+	replay    mailReplay
 	events    []cloudRelayEvent
 	firedAt   time.Time // last Critical emission; dedup guard
 	response  *sendResponse
@@ -245,6 +246,9 @@ func cloudRelayObserve(cfg *config.Config, user, ip, ptr string, now time.Time) 
 	defer unlock()
 	w := lockCloudRelayWindowForUpdate(user, now)
 	defer w.mu.Unlock()
+	if logReplaying() && !detection.acceptReplay(&w.replay, user, now) {
+		return detection
+	}
 
 	// Prune anything older than the window.
 	cutoff := now.Add(-cloudRelayWindow_)
@@ -356,7 +360,9 @@ func handleCloudRelayCredentialAbuse(cfg *config.Config, authUser string, at tim
 // released mailbox again.
 func retroCloudRelayResponse(cfg *config.Config, f alert.Finding) {
 	if sender := extractSenderFromCloudRelayMessage(f.Message); sender != "" {
-		handleCloudRelayCredentialAbuse(cfg, sender, f.LastSendAt)
+		c := mailboxCompromise{Subject: sender, Check: cloudRelayCheck, Reason: cloudRelayReason,
+			Evidence: evidenceSending, At: f.LastSendAt, replay: mailReplay{at: f.Timestamp, release: f.MailReleaseKey}}
+		c.respondToSend(cfg)
 	}
 }
 

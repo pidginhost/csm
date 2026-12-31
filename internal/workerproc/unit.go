@@ -638,6 +638,17 @@ func systemctlConfigureSlice(ctx context.Context, name string) error {
 	return nil
 }
 
+// RemoveSlice removes the slice and settings that prefix's units leave behind.
+// It is for a command, which never uses its prefix again. Its workers must be
+// stopped. A failure only leaves an empty slice until the next reboot.
+func RemoveSlice(prefix string) {
+	ctx, cancel := context.WithTimeout(context.Background(), unitKillTimeout)
+	defer cancel()
+	for _, verb := range []string{"stop", "revert"} {
+		_ = exec.CommandContext(ctx, "systemctl", verb, unitSlice(prefix)).Run() // #nosec G204 -- the slice name comes from the caller's unit prefix.
+	}
+}
+
 func systemctlKill(ctx context.Context, p *unitProcess) error {
 	out, err := exec.CommandContext(ctx, "systemctl", "kill", "--signal=SIGKILL", p.unit+".service").CombinedOutput() // #nosec G204 -- the unit name is ours.
 	if err != nil && !strings.Contains(string(out), "not loaded") {

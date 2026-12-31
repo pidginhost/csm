@@ -67,8 +67,8 @@ func (d *Daemon) initParseWorkers() error {
 	unitConfig := func(name string, memoryLimit, fileSizeLimit uint64) workerproc.UnitConfig {
 		return d.parseWorkerUnit(name, memoryLimit, fileSizeLimit, hidden)
 	}
-	launcher := func(pool, slot string) workerproc.Launcher {
-		launch := countParseWorkerStarts(pool, parseWorkerLauncher(unitConfig(parseWorkerUnitPrefix+slot, parseworker.DefaultMemoryLimit, 64<<20)))
+	launcher := func(pool, slot string, fileSizeLimit uint64) workerproc.Launcher {
+		launch := countParseWorkerStarts(pool, parseWorkerLauncher(unitConfig(parseWorkerUnitPrefix+slot, parseworker.DefaultMemoryLimit, fileSizeLimit)))
 		return func(ctx context.Context) (workerproc.Process, error) {
 			proc, err := launch(ctx)
 			// Descriptor exhaustion bypasses the failure hook and breaker,
@@ -80,7 +80,7 @@ func (d *Daemon) initParseWorkers() error {
 		}
 	}
 	lister, err := parseworker.NewLister(parseworker.ListerConfig{
-		Launch: launcher("zip", "zip0"),
+		Launch: launcher("zip", "zip0", 64<<20),
 		Log:    logf,
 		OnJob:  func(outcome string, memory uint64) { recordParseJob("zip", outcome, memory) },
 	})
@@ -92,7 +92,7 @@ func (d *Daemon) initParseWorkers() error {
 	checks.SetZipLister(lister)
 	signatures.SetPharSplitter(lister)
 	remote, err := parseworker.NewRemoteReader(parseworker.RemoteConfig{
-		Launch: func(slot int) workerproc.Launcher { return launcher("remote", fmt.Sprintf("remote%d", slot)) },
+		Launch: func(slot int) workerproc.Launcher { return launcher("remote", fmt.Sprintf("remote%d", slot), 64<<20) },
 		Log:    logf,
 		OnJob:  func(outcome string, memory uint64) { recordParseJob("remote", outcome, memory) },
 	})
@@ -102,6 +102,18 @@ func (d *Daemon) initParseWorkers() error {
 	d.remoteReader = remote
 	d.registerQueueSource("remote_parse", remote)
 	remotedata.SetReader(remote)
+	geo, err := parseworker.NewGeoIPReader(parseworker.RemoteConfig{
+		Launch: func(slot int) workerproc.Launcher {
+			return launcher("geoip", fmt.Sprintf("geoip%d", slot), parseworker.GeoIPFileSize(slot))
+		},
+		Log:   logf,
+		OnJob: func(outcome string, memory uint64) { recordParseJob("geoip", outcome, memory) },
+	})
+	if err != nil {
+		return err
+	}
+	d.geoipReader = geo
+	d.registerQueueSource("geoip_parse", geo)
 	if d.cfg == nil || !d.cfg.EmailAV.Enabled {
 		return nil
 	}
@@ -136,7 +148,7 @@ func mailWorkerMemoryLimit(cfg *config.Config) uint64 {
 // workers that cannot run. It shares the spool watcher's hourly allowance.
 func (d *Daemon) reportIsolationUnavailable(err error) {
 	d.parseFindings.emit(d.alertCh, "email_av_isolation_unavailable", alert.Critical, isolationAlertInterval,
-		fmt.Sprintf("Parse worker units cannot run: %q. Email attachments are handled as incomplete scans under email_av.fail_mode, phishing-kit zips are reported as not checked, and downloaded address lists, central lists, rule updates and reputation replies are refused.", err))
+		fmt.Sprintf("Parse worker units cannot run: %q. Email attachments are handled as incomplete scans under email_av.fail_mode, phishing-kit zips are reported as not checked, and downloaded address lists, central lists, rule updates, GeoIP databases and reputation replies are refused. Addresses have no country or network name.", err))
 }
 
 // mailExtractor is what the spool watcher needs from the mail parse workers;
@@ -174,6 +186,11 @@ func (d *Daemon) stopParseWorkers() {
 	case <-d.stopCh:
 		d.wg.Wait()
 	default:
+	}
+	// Log readers look addresses up until they have drained.
+	d.closeGeoIP()
+	if geo, ok := d.geoipReader.(*parseworker.GeoIPReader); ok {
+		_ = geo.Stop()
 	}
 	checks.SetZipLister(nil)
 	signatures.SetPharSplitter(nil)

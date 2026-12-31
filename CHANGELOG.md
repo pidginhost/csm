@@ -45,6 +45,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Travelling, satellite or in-flight internet and Outlook's cloud sync no longer suspend a mailbox only because it was used from two new countries.
 - Mailbox alerts now follow the times in the mail logs and keep new incidents separate from released ones.
 - CSM no longer raises critical malware alerts for the public PHP developer tools PHPStan, ApiGen and Deployer.
+- CSM quarantines fewer clean large PHP files whose strings or page text near the end only look like a web shell.
 - CSM no longer quarantines plugins just for checking a callback or letting visitors choose between fixed commands.
 - PHP Shield lets more legitimate requests through when plugins store callbacks for later or reuse names in separate functions.
 - Mail alerts report the same local delivery for every recipient of a large mailing list.
@@ -57,19 +58,26 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - With SELinux enforcing, CSM now detects ModSecurity on Apache and Nginx and installs its rules, and web server configuration errors show their reason.
 - If configuration reports are missing, unclear or inconsistent, CSM keeps working ModSecurity rules and retries at the next check.
 - CSM no longer reports an empty mail queue or confirms removals when it cannot read the queue.
+- `csm doctor` no longer counts CSM's own download workers as CageFS accounts without the PHP Shield mount.
 - `csm doctor` no longer warns about PHP-FPM in containers, and counts PHP-FPM pools that load PHP Shield themselves.
 - CSM restarts only PHP-FPM services it can confirm belong to the host.
+- GeoIP reloads keep the latest locations, and updates leave unrelated files in the database folder alone.
+- During short GeoIP interruptions, CSM no longer attributes webmail sends to a previous login or automatically blocks possible CDN edges.
 
 ### Security
 
 - Standalone upgrades no longer wait for or stop unrelated programs that look like the CSM daemon.
 - Exports leave your previous backup and saved state intact if the destination is unsafe or the archive cannot be built.
 - Nginx configuration errors in CSM no longer expose directive values.
+- After a restart, old mail no longer triggers another suspension, and new abuse still counts after a clock change or a release outside CSM.
 - CSM now checks the address of a served WordPress site even when an unused copy shares its database.
 - The priority PHP scan catches files changed during a clock correction across a container restart.
 - In containers, CSM only alerts on FTP failures until it can confirm that pure-ftpd read the current settings.
 - CSM keeps separate PAM login failures distinct across container restarts even when their timestamps match.
 - PHP content checks now read files in any text encoding.
+- PHP content checks now report a web shell at the end of a large file even when it follows a long string or comment.
+- PHP content checks now report a web shell that follows a heredoc with an accented name or with code inside it.
+- CSM catches more web shells in large PHP files and leaves uncertain matches for review without quarantining the file.
 - Install and deploy instructions now download scripts to a new private folder and run only a complete copy you reviewed.
 - With automatic quarantine on, CSM now quarantines WordPress backdoor plugins that create a hidden administrator. Delete the unknown administrator yourself.
 - CSM reports more `.htaccess` rules that send only search engine crawlers to another site.
@@ -80,6 +88,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Mail scanning no longer mistakes text that the mail server stores with a queued message for its headers.
 - PHP Shield now also blocks scripts that copy, pad or pipe a function name from the visitor before calling it.
 - CSM keeps security plugins active when it cannot confirm that PHP Shield will load them on every PHP version.
+- GeoIP updates and lookups now require root and systemd, with database parsing under an unprivileged account.
 
 ## [4.26.0] - 2026-12-30
 

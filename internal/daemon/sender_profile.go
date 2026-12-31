@@ -60,6 +60,7 @@ type senderEvent struct {
 
 type senderWindow struct {
 	mu            sync.Mutex
+	replay        mailReplay
 	events        []senderEvent
 	firedAt       time.Time
 	firedSeverity alert.Severity
@@ -242,7 +243,7 @@ func sendCountry(cfg *config.Config, user, ip string, now time.Time) (country, n
 			return "", "", nil
 		}
 		// The login may predate a network database update or an upgrade.
-		if _, gateway := mailboxLocation(h.Webmail.IP); gateway != "" {
+		if info, gateway := mailboxLocation(h.Webmail.IP); gateway != "" || info.Unavailable || unplacedLogins.superseded(user, h.Webmail.At) {
 			return "", "", nil
 		}
 		return h.Webmail.Country, "", h.Webmail
@@ -275,7 +276,7 @@ func observeSendCountry(cfg *config.Config, user, ip, country string, webmail *s
 			return nil
 		}
 		h, _ := db.GetGeoHistory(user)
-		if h.LoginCount < geoMinLoginCount || loginBeforeSend(h, country, now) {
+		if h.LoginCount < geoMinLoginCount || loginBeforeSend(h, country, now) || unplacedLogins.explain(user, country, now) {
 			return nil
 		}
 		detail = fmt.Sprintf("authenticated send from %s (%s)", country, ip)
@@ -340,7 +341,11 @@ func senderProfileAtCountry(cfg *config.Config, user, ip, country string, recipi
 			}
 		}
 		w.profile = profile
+		w.replay = mailReplay{}
 		w.db, w.loaded, w.dayKey = db, true, ""
+	}
+	if logReplaying() && !detection.acceptReplay(&w.replay, user, now) {
+		return detection
 	}
 	if w.profile.Days == nil {
 		w.profile.Days = map[string]*store.SenderDay{}
@@ -486,6 +491,7 @@ func updateSenderDay(day *store.SenderDay, ip, country string, recipients []stri
 type sendDetection struct {
 	findings []alert.Finding
 	response *sendResponse
+	replay   mailReplay
 }
 
 // Each Critical report owns its retry marker. It follows the window through
@@ -502,11 +508,11 @@ func (d sendDetection) respond(cfg *config.Config, at time.Time) bool {
 	if r == nil || replayTooOldToAct(at) {
 		return false
 	}
+	c := mailboxCompromise{Subject: r.subject, Check: r.check, Reason: r.reason, Evidence: evidenceSending, At: at, replay: d.replay}
 	var result mailResponseResult
 	if len(d.findings) > 0 {
-		result = respondToMailboxCompromise(cfg, r.subject, r.check, r.reason, at)
+		result = c.respondToSend(cfg)
 	} else {
-		c := mailboxCompromise{Subject: r.subject, Check: r.check, Reason: r.reason, Evidence: evidenceSending, At: at}
 		if !r.muted.Load() || !hostHasMailBackend() || c.muted() || !r.muted.CompareAndSwap(true, false) {
 			return false
 		}
@@ -518,20 +524,25 @@ func (d sendDetection) respond(cfg *config.Config, at time.Time) bool {
 	return result.stopped
 }
 
-// respondToMailboxCompromise suspends the abused credential and marks its
+func respondToMailboxCompromise(cfg *config.Config, authUser, check, reason string, at time.Time) {
+	c := mailboxCompromise{Subject: authUser, Check: check, Reason: reason, Evidence: evidenceSending, At: at}
+	c.respondToSend(cfg)
+}
+
+// respondToSend suspends the abused credential and marks its
 // domain so rate alerts stay quiet while the response settles. The domain
 // marker is correlation state, not an auto-response action, so it is kept
 // even when the suspension is disabled or dry-run gated.
-func respondToMailboxCompromise(cfg *config.Config, authUser, check, reason string, at time.Time) (result mailResponseResult) {
-	domain := extractDomainFromEmail(authUser)
+func (c mailboxCompromise) respondToSend(cfg *config.Config) (result mailResponseResult) {
+	domain := extractDomainFromEmail(c.Subject)
 	if domain == "" {
 		return result
 	}
 	if hostHasMailBackend() {
-		result = maybeSuspendMailbox(cfg, authUser, check, reason, at)
+		result = compromiseResponse(cfg, c)
 	} else {
 		fmt.Fprintf(os.Stderr, "[%s] auto-suspend: no mailbox suspension on this mail server; %s left active\n",
-			time.Now().Format("2006-01-02 15:04:05"), authUser)
+			time.Now().Format("2006-01-02 15:04:05"), c.Subject)
 	}
 	RecordCompromisedDomain(domain)
 	return result

@@ -27,7 +27,8 @@ You can also enter the credentials on the Settings page. A save warns about data
 - CSM does not read `GeoIP2-Domain`, `GeoIP2-Connection-Type` or `GeoIP2-Anonymous-IP`. A configuration that names them stays valid.
 - CSM downloads the databases on first use.
 - CSM updates them every 24 hours. The interval is configurable.
-- An update checks the database records and lookup tree even when the download date is unchanged. CSM downloads a missing or damaged database again.
+- An update checks the database records and lookup tree even when the download date is unchanged. CSM downloads a missing or damaged database again. If the check cannot run, CSM keeps the installed database.
+- Downloads and lookups run in unprivileged [workers](service-confinement.md#parse-worker-units), which need root and systemd. See [When lookups are not available](#when-lookups-are-not-available).
 - For detailed ISP and organization information, CSM queries RDAP. It caches successful lookups for 24 hours and failures for 10 minutes.
 
 ## Where it's used
@@ -38,6 +39,22 @@ You can also enter the credentials on the Settings page. A save warns about data
 - Country-based login suppression (`trusted_countries`) uses the country.
 - Mailbox checks use the network number to recognize satellite and in-flight gateways. See [A login or send from a new country](detection-realtime.md#a-login-or-send-from-a-new-country).
 - Country blocking (`firewall.country_block`) uses address lists made from the databases. See [Country blocking](firewall.md#country-blocking).
+
+## When lookups are not available
+
+The workers cannot run without systemd or without root, or on RHEL 8 with SELinux enforcing. CSM then reports `email_av_isolation_unavailable` and works as if no database were installed:
+
+- Addresses have no country, city or network name in the web interface, in alerts and in `csm firewall lookup`. Updates fail and the installed databases stay.
+- `trusted_countries` matches nothing, so cPanel logins from these countries are reported.
+- Mailbox checks for new countries and satellite networks, `bad_asn_outbound` and the crawl check by network do nothing.
+- CSM recognizes a CDN edge only by the built-in address ranges, not by its network number.
+
+Country blocking keeps its current address lists.
+
+A lookup waits at most 2 seconds, including for a batch of addresses. If the worker stops partway through a batch, CSM keeps completed answers and reports the rest as unavailable. When a worker fails, or its slow answers add up to 4 seconds within 30 seconds, CSM answers new lookups with "unknown" for 30 seconds and then tries again. Cached answers stay in use for up to an hour or until a database reload.
+
+- For up to 10 minutes after the ASN lookup stops working, CSM withholds new automatic web blocks when it cannot rule out a configured CDN edge. This includes blocks of a range containing a possible edge. Blocks already queued are not affected. A host with only a City or Country database uses the built-in edge ranges as usual.
+- A mailbox login that cannot be placed adds no country to the login history. A newer webmail login clears the previous origin even when the lookup fails. CSM remembers up to 10,000 mailbox and address pairs in memory until restart. A login can explain later sends from its country for 30 days. This applies to longer interruptions too.
 
 ## CLI
 

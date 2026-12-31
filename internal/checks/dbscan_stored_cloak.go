@@ -47,7 +47,7 @@ func storedCloakComponents(code []byte) (cacheDefeat, crawler []string) {
 	// Heredoc and nowdoc bodies are string data. Keep them available to the
 	// crawler-literal scan, but do not parse helper calls or $_SERVER accesses
 	// written inside them as executable PHP.
-	executablePHP := blankStoredPHPHeredocs(php)
+	executablePHP := blankPHPHeredocs(php)
 	cacheDefeat = storedCacheDefeatSignals(executablePHP)
 	if len(cacheDefeat) == 0 {
 		return nil, nil
@@ -89,30 +89,6 @@ func limitStoredCloakNames(names []string) []string {
 		return names[:maxStoredCloakDetailNames]
 	}
 	return names
-}
-
-func blankStoredPHPHeredocs(code string) string {
-	var out strings.Builder
-	out.Grow(len(code))
-	for i := 0; i < len(code); i++ {
-		// A quoted string can contain text that looks like an unterminated
-		// heredoc opener. Skip it whole so that text cannot blank executable
-		// code after the closing quote.
-		if isPHPQuote(code[i]) {
-			end := skipPHPString(code, i)
-			out.WriteString(code[i : end+1])
-			i = end
-			continue
-		}
-		if label, bodyStart, ok := phpHeredocOpen(code, i); ok {
-			end := phpHeredocEnd(code, bodyStart, label)
-			blankInlineHTML(&out, code[i:end])
-			i = end - 1
-			continue
-		}
-		out.WriteByte(code[i])
-	}
-	return out.String()
 }
 
 type storedPHPBool uint8

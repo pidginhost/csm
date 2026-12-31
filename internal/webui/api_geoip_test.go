@@ -1,11 +1,18 @@
 package webui
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/geoip"
 )
 
 // apiGeoIPLookup:
@@ -111,5 +118,29 @@ func TestApiGeoIPBatchReportsPerIPErrors(t *testing.T) {
 	}
 	if !strings.Contains(resp.Results["8.8.8.8"].Error, "GeoIP database not loaded") {
 		t.Errorf("missing DB should surface in error field, got %q", resp.Results["8.8.8.8"].Error)
+	}
+}
+
+type deadGeoIPReader struct{ geoip.InProcess }
+
+func (deadGeoIPReader) Lookup(context.Context, *os.File, *os.File, []netip.Addr) ([]geoip.Info, error) {
+	return nil, errors.New("worker died")
+}
+
+// An address that could not be looked up must not pass for one without a
+// country.
+func TestGeoIPBatchNamesAnUnavailableLookup(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "GeoLite2-City.mmdb"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db := geoip.Open(deadGeoIPReader{}, dir)
+	defer db.Close()
+	s := &Server{}
+	s.SetGeoIPDB(db)
+	w := httptest.NewRecorder()
+	s.apiGeoIPBatch(w, httptest.NewRequest(http.MethodPost, "/api/v1/geoip/batch", strings.NewReader(`{"ips":["192.0.2.1"]}`)))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"error":"GeoIP lookup unavailable"`) {
+		t.Errorf("%d %s", w.Code, w.Body)
 	}
 }
