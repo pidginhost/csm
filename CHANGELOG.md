@@ -29,8 +29,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM no longer pairs crawler checks with unrelated redirects in other sections.
 - On a quiet server, a mail, SSH, FTP or haproxy journal entry is no longer sometimes held back until another program logs something.
 - After a reboot and a clock correction, CSM no longer counts journal entries twice or misses new login attempts while catching up.
-- A temporary journal read error no longer makes CSM skip the rest of the previous boot's entries.
-- CSM now warns and retries when it cannot identify the current boot for journal alerts.
 
 ### Security
 
