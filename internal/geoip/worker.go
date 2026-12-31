@@ -204,7 +204,7 @@ func ExtractMMDB(r io.Reader, w io.Writer, edition string) error {
 			return fmt.Errorf("archive entry too large: %d bytes", header.Size)
 		}
 
-		if _, err := io.Copy(w, tr); err != nil {
+		if _, err := io.CopyN(w, tr, header.Size); err != nil {
 			return fmt.Errorf("writing mmdb: %w", err)
 		}
 		return nil
