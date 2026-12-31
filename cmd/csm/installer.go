@@ -3927,18 +3927,22 @@ func globShieldIni(pattern string) ([]string, error) {
 			}
 		}
 	}
+	// Disable can remove the settings it found even when uninstall must
+	// stop and keep the script.
 	var paths []string
+	var scanErr error
 	for _, path := range candidates {
 		_, err := os.Lstat(path)
 		if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			scanErr = errors.Join(scanErr, err)
+			continue
 		}
 		paths = append(paths, path)
 	}
-	return paths, nil
+	return paths, scanErr
 }
 
 func discoverPHPShieldIniDirs() []string {
@@ -3968,6 +3972,10 @@ func discoverPHPShieldIniDirs() []string {
 func writePHPShieldIniFiles(pinDirs []string) (deployed int, changed []string, err error) {
 	iniContent := phpshield.IniContent(phpShieldPath, pinDirs)
 	for _, iniDir := range discoverPHPShieldIniDirs() {
+		if refused, refusal := refusedShieldIni(iniDir); refused {
+			err = errors.Join(err, refusal)
+			continue
+		}
 		iniPath := filepath.Join(iniDir, phpshield.IniName)
 		if info, statErr := os.Lstat(iniPath); statErr == nil && info.Mode().IsRegular() && info.Size() == int64(len(iniContent)) {
 			if current, readErr := os.ReadFile(iniPath); readErr == nil && string(current) == iniContent { // #nosec G304 -- fixed regular file in a root-owned PHP scan directory.
@@ -4036,8 +4044,14 @@ func (inst *Installer) restartShieldFPM(dirs []string) error {
 	if scanErr != nil {
 		err = errors.Join(err, fmt.Errorf("incomplete PHP-FPM scan, verify affected services manually: %w", scanErr))
 	}
+	// A single write or unlink affects every master sharing the directory.
+	// Expand only known installation paths, never paths from process titles.
+	var affected []string
+	for _, dir := range dirs {
+		affected = append(affected, phpshield.SharedIniDirs(dir, phpShieldIniDirGlobs)...)
+	}
 	for _, m := range masters {
-		if !slices.Contains(dirs, m.IniDir) || slices.Contains(done, m.Unit) {
+		if !slices.Contains(affected, m.IniDir) || slices.Contains(done, m.Unit) {
 			continue
 		}
 		if m.Unit == "" {
@@ -4185,20 +4199,35 @@ func (inst *Installer) DisablePHPShield() error {
 		return err
 	}
 
-	var removed []string
+	var paths, removed []string
 	var removeErr error
-	for _, dir := range discoverPHPShieldIniDirs() {
-		path := filepath.Join(dir, phpshield.IniName)
+	for _, pattern := range phpShieldIniDirGlobs {
+		found, err := ops.glob(filepath.Join(pattern, phpshield.IniName))
+		if err != nil {
+			removeErr = errors.Join(removeErr, fmt.Errorf("finding PHP Shield configuration: %w", err))
+		}
+		paths = append(paths, found...)
+	}
+	for _, path := range paths {
 		if err := ops.remove(path); err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				removeErr = errors.Join(removeErr, fmt.Errorf("removing %s: %w", path, err))
 			}
 			continue
 		}
-		removed = append(removed, dir)
+		removed = append(removed, filepath.Dir(path))
 	}
 	restartErr := inst.restartShieldPHP(removed)
-	if err := errors.Join(removeErr, restartErr, inst.patchConfigPHPShield(false)); err != nil {
+	patchErr := inst.patchConfigPHPShield(false)
+	if patchErr == nil {
+		cfg, loadErr := inst.loadPHPShieldConfig()
+		if loadErr != nil {
+			patchErr = fmt.Errorf("verifying PHP Shield is disabled: %w", loadErr)
+		} else if cfg.PHPShield.Enabled {
+			patchErr = fmt.Errorf("a file in %s still sets php_shield.enabled, so CSM adds the Shield again. Set it to false there and restart CSM", cfg.ConfigDir)
+		}
+	}
+	if err := errors.Join(removeErr, restartErr, patchErr); err != nil {
 		return err
 	}
 

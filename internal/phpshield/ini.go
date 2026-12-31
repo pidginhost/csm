@@ -8,6 +8,7 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -25,6 +26,91 @@ var IniDirGlobs = []string{
 	"/opt/cpanel/ea-php*/root/etc/php.d",
 	"/opt/alt/php*/etc/php.d",
 	"/usr/local/lsws/lsphp*/etc/php.d",
+	// Debian and Ubuntu give each SAPI its own directory. Leave out the CLI's.
+	"/etc/php/*/fpm/conf.d",
+	"/etc/php/*/apache2/conf.d",
+	"/etc/php/*/cgi/conf.d",
+	"/etc/php/*/litespeed/conf.d",
+	// The RHEL family and Remi share one directory between all SAPIs.
+	rhelIniDir,
+	"/etc/opt/remi/php*/php.d",
+}
+
+// ManualIniDirGlobs are scan directories an operator sets the Shield up in by
+// hand. CSM reads them to tell whether every PHP loads it, and never writes or
+// removes a setting there: the panel owns them.
+var ManualIniDirGlobs = []string{
+	"/opt/plesk/php/*/etc/php.d",
+	"/usr/local/php[0-9]*/lib/php.conf.d", // DirectAdmin
+}
+
+var (
+	rhelIniDir     = "/etc/php.d"
+	debianIniDir   = regexp.MustCompile(`^(.*)/etc/php/([^/]+)/(fpm|apache2|cgi|litespeed)/conf\.d$`)
+	remiIniDir     = regexp.MustCompile(`^(.*)/etc/opt/remi/(php[^/]*)/php\.d$`)
+	pleskIniDir    = regexp.MustCompile(`^(.*)/opt/plesk/php/[^/]+/etc/php\.d$`)
+	directAdminPHP = regexp.MustCompile(`^(.*)/usr/local/php[0-9][^/]*$`)
+)
+
+// mayHavePHP finds the PHP that reads dir. Most stacks keep both in one tree.
+func mayHavePHP(dir string) bool {
+	if m := debianIniDir.FindStringSubmatch(dir); m != nil {
+		return platform.MayHaveDebianPHP(m[1]+"/", m[2], m[3])
+	}
+	if m := remiIniDir.FindStringSubmatch(dir); m != nil {
+		return platform.MayHavePHP(filepath.Join(m[1]+"/", "opt/remi", m[2], "root"))
+	}
+	return platform.MayHavePHP(filepath.Dir(filepath.Dir(dir)))
+}
+
+// UnconfiguredIniDirs lists installed PHP versions with no Shield setting at
+// all that could load it. A setting another file overrides is the operator's
+// choice, not a gap.
+func UnconfiguredIniDirs(globs []string) []string {
+	var dirs []string
+	for _, dir := range iniDirectories(globs) {
+		if !dir.installed || !dir.readable {
+			continue
+		}
+		if CanAddIni(dir.path, globs) {
+			dirs = append(dirs, dir.path)
+		}
+	}
+	return dirs
+}
+
+// CanAddIni checks again before publication. A later ini can opt this PHP
+// out before the first sync. Locks can also replace earlier per-site settings.
+func CanAddIni(dir string, globs []string) bool {
+	if _, err := os.Lstat(filepath.Join(dir, IniName)); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, file := range files {
+		name := file.Name()
+		if !strings.HasSuffix(name, ".ini") {
+			continue
+		}
+		data, err := readConfigFile(filepath.Join(dir, name), maxPHPConfig)
+		if err != nil {
+			return false
+		}
+		for _, settings := range prependReadings(data) {
+			for _, setting := range settings {
+				if setting.ExactKey && (name > IniName || setting.Scoped) {
+					return false
+				}
+			}
+		}
+	}
+	// Pins inherited from other versions can also displace settings in
+	// php.ini, PHP-FPM pools or the web server.
+	return !slices.ContainsFunc(SharedIniDirs(dir, globs), func(alias string) bool {
+		return len(refusedBy(alias, ScriptPath)) != 0
+	})
 }
 
 // IniCoverage records the Shield ini write time for each discovered PHP
@@ -39,7 +125,8 @@ func IniCoverage(globs []string, script string) (written map[string]time.Time, m
 		var at time.Time
 		if dir.readable {
 			ini, err := os.Lstat(filepath.Join(dir.path, IniName))
-			if err == nil && ini.Mode().IsRegular() && iniDirLoadsShield(dir.path, script) {
+			if err == nil && ini.Mode().IsRegular() && IniDirLoadsShield(dir.path, script) &&
+				!slices.ContainsFunc(dir.aliases, func(alias string) bool { return len(refusedBy(alias, script)) != 0 }) {
 				at = ini.ModTime()
 			}
 		}
@@ -90,9 +177,7 @@ func iniDirectories(globs []string) []iniDirectory {
 		}
 		for _, dir := range dirs {
 			aliases, err := iniDirAliases(dir)
-			present := err != nil && !isAbsent(err) || slices.ContainsFunc(aliases, func(alias string) bool {
-				return platform.MayHavePHP(filepath.Dir(filepath.Dir(alias)))
-			})
+			present := err != nil && !isAbsent(err) || slices.ContainsFunc(aliases, mayHavePHP)
 			if present || err == nil {
 				out = append(out, iniDirectory{path: dir, aliases: aliases, installed: present, readable: err == nil})
 			}
@@ -106,6 +191,16 @@ func iniDirectories(globs []string) []iniDirectory {
 func iniCandidates(pattern string) ([]string, error) {
 	i := strings.IndexAny(pattern, "*?[")
 	if i < 0 {
+		// A PHP executable alone may belong to another stack. A system
+		// php.ini identifies RHEL PHP even if its scan directory is gone.
+		if _, err := os.Lstat(pattern); isAbsent(err) {
+			if pattern != rhelIniDir {
+				return nil, nil
+			}
+			if _, err := os.Lstat(filepath.Join(filepath.Dir(pattern), "php.ini")); isAbsent(err) {
+				return nil, nil
+			}
+		}
 		return []string{pattern}, nil
 	}
 	root, _ := filepath.Split(pattern[:i])
@@ -178,7 +273,22 @@ func isAbsent(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
-func iniDirLoadsShield(dir, script string) bool {
+// IniDirLoadsShield checks only the settings in the scan directory. It tells
+// enable whether it is updating a live setting or introducing a new one.
+func IniDirLoadsShield(dir, script string) bool {
+	// CGI and LiteSpeed can start as the site account. RHEL and Remi
+	// share their scan directory between privileged and unprivileged PHP.
+	m := debianIniDir.FindStringSubmatch(dir)
+	if dir == rhelIniDir || remiIniDir.MatchString(dir) || m != nil && (m[3] == "cgi" || m[3] == "litespeed") {
+		parent, err := os.Stat(dir)
+		if err != nil || parent.Mode().Perm()&0o555 != 0o555 {
+			return false
+		}
+		ini, err := os.Lstat(filepath.Join(dir, IniName))
+		if err != nil || ini.Mode().Perm()&0o444 != 0o444 {
+			return false
+		}
+	}
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		return false
@@ -198,7 +308,7 @@ func iniDirLoadsShield(dir, script string) bool {
 			}
 			installed = true
 		}
-		data, err := readINIFile(filepath.Join(dir, name))
+		data, err := readConfigFile(filepath.Join(dir, name), 64<<10)
 		if err != nil {
 			return false
 		}
@@ -223,25 +333,26 @@ func iniDirLoadsShield(dir, script string) bool {
 	return installed && loaded[0] && loaded[1]
 }
 
-func readINIFile(path string) ([]byte, error) {
-	info, err := os.Stat(path)
+func readConfigFile(path string, limit int64) ([]byte, error) {
+	// Check the opened file, including for links changed during discovery.
+	// A FIFO must not stall PHP setup while waiting for a writer.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- root-owned PHP or web server configuration.
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
 		return nil, os.ErrInvalid
 	}
-	f, err := os.Open(path) // #nosec G304 -- file in a root-owned PHP ini scan directory.
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	const maxINI = 64 << 10
-	data, err := io.ReadAll(io.LimitReader(f, maxINI+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxINI {
+	if int64(len(data)) > limit {
 		return nil, os.ErrInvalid
 	}
 	return data, nil

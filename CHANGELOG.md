@@ -13,10 +13,12 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - CSM checks WordPress plugins, Composer packages and npm packages against daily advisories by default and emails critical alerts for active plugins. Set a public key for custom mirrors.
 - A public advisory page now lists CSM security problems with severity, affected and fixed versions, and what to do. Release pages link to it.
+- PHP Shield now covers Debian, Ubuntu, RHEL-family and Remi PHP, and picks up PHP versions installed later. Hosts with it enabled start blocking after the upgrade, so allow `/opt/csm/` in `open_basedir` first.
 
 ### Changed
 
 - CSM reports each new mailbox country once across logins and sends, even when the activity spans midnight.
+- `csm disable --php-shield` now reports an error when a drop-in file still enables PHP Shield. Set it to false in that file.
 
 ### Fixed
 
@@ -29,6 +31,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM no longer pairs crawler checks with unrelated redirects in other sections.
 - On a quiet server, a mail, SSH, FTP or haproxy journal entry is no longer sometimes held back until another program logs something.
 - After a reboot and a clock correction, CSM no longer counts journal entries twice or misses new login attempts while catching up.
+- Enabling or disabling PHP Shield restarts all affected PHP-FPM services that share their settings.
 
 ### Security
 
@@ -42,6 +45,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Forwarder checks now read the lists that aliases include and report external addresses and commands in them. Review any include reported as unchecked.
 - Mail scanning no longer mistakes text that the mail server stores with a queued message for its headers.
 - PHP Shield now also blocks scripts that copy, pad or pipe a function name from the visitor before calling it.
+- CSM keeps security plugins active when it cannot confirm that PHP Shield will load them on every PHP version.
 
 ## [4.26.0] - 2026-12-30
 

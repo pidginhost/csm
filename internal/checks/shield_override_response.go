@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,7 +25,7 @@ var (
 	shieldPreludeListPath  = phpshield.PreludeListPath
 	shieldPreludeListOwner = 0 // the installed list belongs to root
 	shieldScriptPath       = phpshield.ScriptPath
-	shieldIniDirGlobs      = phpshield.IniDirGlobs
+	shieldIniDirGlobs      = slices.Concat(phpshield.IniDirGlobs, phpshield.ManualIniDirGlobs)
 	shieldProcRoot         = "/proc"
 )
 
@@ -38,12 +37,7 @@ var shieldOverrideMu sync.Mutex
 // plugin preludes and every installed PHP version loads that Shield.
 // Otherwise switching a plugin's setting off would stop the plugin loading.
 func shieldChainsPreludes() bool {
-	f, err := os.Open(shieldScriptPath) // #nosec G304 -- the root-owned Shield path.
-	if err != nil {
-		return false
-	}
-	defer func() { _ = f.Close() }()
-	script, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	script, err := phpshield.ReadScript(shieldScriptPath)
 	if err != nil || !bytes.Contains(script, []byte("'"+phpshield.PreludeListPath+"'")) {
 		return false
 	}

@@ -188,6 +188,28 @@ func runStaleFPM(t *testing.T, iniDir string) {
 // unknown file is switched off regardless.
 func TestAutoNeutralizeKeepsPluginWhenShieldCannotChain(t *testing.T) {
 	for name, setup := range map[string]func(t *testing.T){
+		"workers cannot read script": func(t *testing.T) {
+			if err := os.Chmod(shieldScriptPath, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"pool can read script alone": func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "etc/php/8.4/fpm/conf.d")
+			shieldIniDirGlobs = append(slices.Clone(shieldIniDirGlobs), dir)
+			for path, data := range map[string]string{
+				filepath.Join(root, "usr/sbin/php-fpm8.4"):          "",
+				filepath.Join(dir, phpshield.IniName):               phpshield.IniContent(shieldScriptPath, nil),
+				filepath.Join(filepath.Dir(dir), "pool.d/www.conf"): "[www]\nphp_admin_value[open_basedir]=/srv:" + phpshield.ScriptPath + "\n",
+			} {
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(data), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
 		"proc unavailable": func(t *testing.T) { shieldProcRoot = filepath.Join(t.TempDir(), "missing") },
 		"incomplete master title": func(t *testing.T) {
 			runStaleFPM(t, installShieldForResponse(t, true, true))
@@ -596,5 +618,67 @@ func TestAutoNeutralizeIgnoresFPMOutsideShieldDirs(t *testing.T) {
 	if _, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
 		body, _ := os.ReadFile(ini)
 		t.Fatalf("plugin left on because of an unrelated PHP-FPM: %q", body)
+	}
+}
+
+// Covered distribution PHP says nothing about the panel's own PHP. A site there
+// would lose its plugin and still run without the Shield.
+func TestAutoNeutralizeKeepsPluginBesidePanelPHP(t *testing.T) {
+	defaults := shieldIniDirGlobs
+	for name, panel := range map[string]struct{ program, dir string }{
+		"plesk":       {"opt/plesk/php/8.3/bin/php", "opt/plesk/php/8.3/etc/php.d"},
+		"directadmin": {"usr/local/php83/bin/php", "usr/local/php83/lib/php.conf.d"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, ini, _, f := shieldResponseFixture(t, "")
+			root := t.TempDir()
+			shieldIniDirGlobs = nil
+			for _, pattern := range defaults {
+				shieldIniDirGlobs = append(shieldIniDirGlobs, filepath.Join(root, pattern))
+			}
+			debian := filepath.Join(root, "etc/php/8.4/fpm/conf.d")
+			for _, path := range []string{"usr/sbin/php-fpm8.4", panel.program} {
+				path = filepath.Join(root, path)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, nil, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			load := func(dir string) {
+				t.Helper()
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, phpshield.IniName), []byte(phpshield.IniContent(shieldScriptPath, nil)), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			load(debian)
+			before, _ := os.ReadFile(ini)
+			actions, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f})
+			if after, _ := os.ReadFile(ini); string(after) != string(before) || len(actions) != 0 || len(fixed) != 0 {
+				t.Fatalf("plugin switched off: %q %+v %v", after, actions, fixed)
+			}
+			load(filepath.Join(root, panel.dir))
+			pool := filepath.Join(root, filepath.Dir(filepath.Dir(panel.program)), "etc/php-fpm.d/site.conf")
+			if err := os.MkdirAll(filepath.Dir(pool), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(pool, []byte("[site]\nphp_admin_value[auto_prepend_file] = none\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			actions, fixed = AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f})
+			if after, _ := os.ReadFile(ini); string(after) != string(before) || len(actions) != 0 || len(fixed) != 0 {
+				t.Fatalf("plugin switched off despite pool override: %q %+v %v", after, actions, fixed)
+			}
+			if err := os.Remove(pool); err != nil {
+				t.Fatal(err)
+			}
+			if _, fixed = AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
+				t.Fatal("plugin setting left in place although every PHP loads the Shield")
+			}
+		})
 	}
 }

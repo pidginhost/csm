@@ -1492,6 +1492,9 @@ func (d *Daemon) Run() error {
 	d.wg.Add(1)
 	obs.Go("backup-scheduler", d.backupScheduler)
 
+	d.wg.Add(1)
+	obs.Go("php-shield-sync", d.phpShieldSyncer)
+
 	// Refresh the sd_notify status line now that AF_ALG, BPF trackers,
 	// and the periodic scanners have all reported in. The initial
 	// READY=1 fired earlier so systemctl restart didn't have to wait

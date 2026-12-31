@@ -82,7 +82,6 @@ Two gates are open:
 - Account and CMS scans on hosts without cPanel
 - Email AV on Postfix hosts
 - PHP Shield content checks stop at WordPress
-- PHP Shield installs only on cPanel, CloudLinux and LiteSpeed PHP
 - PHP Shield cannot see what a script does once it runs
 - Load balancer and container host blind spots
 

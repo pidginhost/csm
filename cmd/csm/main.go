@@ -35,6 +35,7 @@ import (
 	"github.com/pidginhost/csm/internal/integrity"
 	"github.com/pidginhost/csm/internal/obs"
 	"github.com/pidginhost/csm/internal/parseworker"
+	"github.com/pidginhost/csm/internal/phpshield"
 	"github.com/pidginhost/csm/internal/phptaintworker"
 	"github.com/pidginhost/csm/internal/sdnotify"
 	"github.com/pidginhost/csm/internal/signatures"
@@ -130,6 +131,8 @@ func main() {
 		os.Exit(runConfigWrite(os.Stdin, os.Stderr))
 	case auditd.DeployCommand:
 		os.Exit(runAuditRulesDeploy(auditd.Deploy, os.Stderr))
+	case phpshield.SyncCommand:
+		os.Exit(runPHPShieldSync(os.Stderr))
 	case "install":
 		runInstall()
 	case "uninstall":

@@ -91,6 +91,18 @@ sh scripts/php-shield-apache-test.sh ./csm
 
 The test starts a disposable container with external networking disabled. It sends local HTTP requests to an ordinary application, a nested site and a site with distinct Apache and PHP-FPM plugin settings. It checks enable, plugin selection, a script update, doctor and removal. The container runs Apache without systemd. A test adapter forwards reload requests to Apache's graceful reload command.
 
+### PHP Shield with distribution PHP
+
+`scripts/ci-php-shield-test.sh` enables the Shield, then installs PHP and requires the running daemon to make it refuse a blocked path. It verifies PHP-FPM on both hosts and the Apache module on Debian. It also checks that command-line PHP loads the Shield on the RHEL family and stays separate on Debian. It then checks disable, enable and package removal. The integration job runs it on both servers after the suite.
+
+It installs and removes packages, so run it as root only on a disposable server or in a container that boots systemd, with the CSM package installed and no PHP:
+
+```bash
+CSM_PHP_SHIELD_TEST=1 bash scripts/ci-php-shield-test.sh
+```
+
+Debian container images carry `/usr/sbin/policy-rc.d`, which keeps packages from starting services. Delete it first.
+
 ### Running Linux tests from macOS
 
 On macOS, use `scripts/go-linux.sh` for Linux code. Build the repository's PHP-enabled test image once with an available container builder:
@@ -272,7 +284,7 @@ The integration stage does this:
 
 1. It restores the configured cPanel test server and creates disposable AlmaLinux and Ubuntu hosts.
 2. It installs the pipeline-built amd64 packages.
-3. It runs the integration test binary and merges the resulting profiles with `coverage.out` from `test:coverage`. Both default jobs must pass first.
+3. It starts the service, runs the integration test binary on each host, runs the PHP Shield test on the two disposable hosts, and merges the resulting profiles with `coverage.out` from `test:coverage`. Both default jobs must pass first.
 4. It verifies deletion of the two disposable hosts.
 
 The cloud integration job is manual on `main` and can omit cPanel. Version tags exercise the package upgrade, installer, WHM, mail watcher and forward guard on the restored server unless the release records a waiver.

@@ -254,7 +254,13 @@ remove_modsec_rules || true
 rm -f -- \
     /opt/cpanel/ea-php*/root/etc/php.d/zzz_csm_shield.ini \
     /opt/alt/php*/etc/php.d/zzz_csm_shield.ini \
-    /usr/local/lsws/lsphp*/etc/php.d/zzz_csm_shield.ini ||
+    /usr/local/lsws/lsphp*/etc/php.d/zzz_csm_shield.ini \
+    /etc/php/*/fpm/conf.d/zzz_csm_shield.ini \
+    /etc/php/*/apache2/conf.d/zzz_csm_shield.ini \
+    /etc/php/*/cgi/conf.d/zzz_csm_shield.ini \
+    /etc/php/*/litespeed/conf.d/zzz_csm_shield.ini \
+    /etc/php.d/zzz_csm_shield.ini \
+    /etc/opt/remi/php*/php.d/zzz_csm_shield.ini ||
     echo "WARNING: could not remove all PHP Shield settings" >&2
 
 # Clean up runtime files

@@ -101,7 +101,9 @@ With PHP Shield enabled, `php_shield_override` reports an `.htaccess` or `.user.
 | A cleared value | High | Commented out with `csm-shield-off`. | Put back |
 | Any other file, including a file set through `PHP_VALUE` | High | Commented out with `csm-shield-blocked`. | Stays commented out |
 
-The response runs with `auto_response.enabled` and `auto_response.clean_htaccess`. CSM keeps the plugin setting active until it finds the chaining Shield and its effective prepend setting for every installed PHP version. It follows linked directories and ignores a version only when it can confirm removal.
+The response runs with `auto_response.enabled` and `auto_response.clean_htaccess`. CSM keeps the plugin setting active until it finds the chaining Shield and its effective prepend setting for every installed PHP version, including Plesk and DirectAdmin PHP that you set up by hand. It follows linked directories and ignores a version only when it can confirm removal.
+
+On distribution, Remi, Plesk and DirectAdmin PHP, check for overrides in PHP-FPM pools, web server settings and conditional ini sections. If `open_basedir` allows only the Shield script, PHP cannot read the plugin list. Allow `/opt/csm/` so both are readable.
 
 Each running PHP-FPM master for a supported installation must have started after the Shield setting was written. This applies even if the installation has since been deleted. Unrelated services such as cPanel's own PHP-FPM do not count. If the process scan is incomplete, existing plugin entries remain available to other PHP versions. Run `csm doctor` to check coverage.
 
@@ -124,7 +126,7 @@ The response has its own hourly budget with the same limits as automatic quarant
 
 For Apache, CSM checks for `php_module`, `php7_module` or `php8_module` and adds a guarded server include. The lock covers the top-level directories containing account homes and configured web roots. It also covers nested sites. Apache must load the include directly from its main configuration, outside any section. A wildcard can load it alongside other settings. If CSM cannot verify that the lock applies server-wide, enable stops and doctor warns. CSM accepts an alias to the standard EasyApache configuration directory. A custom configuration tree or a per-site include is unsupported.
 
-Run `csm enable --php-shield` after upgrading to apply the lock. A script update alone preserves existing settings. Check `csm doctor` and verify a request for each site where you use a different handler or an administrator setting. The Apache check cannot tell which handler serves a request or detect a later administrator override.
+Run `csm enable --php-shield` after upgrading to apply the lock. A script update alone preserves existing settings. A PHP version installed later gets the lock the other versions already have. Check `csm doctor` and verify a request for each site where you use a different handler or an administrator setting. The Apache check cannot tell which handler serves a request or detect a later administrator override.
 
 | Site setting | After locking |
 |--------------|---------------|
@@ -134,7 +136,7 @@ Run `csm enable --php-shield` after upgrading to apply the lock. A script update
 
 CSM registers only plugins that apply to the whole directory. It lists settings it cannot keep and continues with the other sites. Running the command again keeps existing registrations that still qualify and applies the same account limit. If registration fails, existing locks stay in place.
 
-A security plugin installed later starts loading once CSM has seen its setting and switched it off. On a host with only the Apache PHP module and no supported PHP ini directory, CSM cannot register extra plugins automatically. Use an unconditional `.htaccess` setting. For plugins over the limit, reduce the number of settings or raise the account limit. Run `csm enable --php-shield` again to register new or deferred plugins. `php_shield_override` still reports site settings, because CSM cannot tell which handler serves each site.
+A security plugin installed later starts loading once CSM has seen its setting and switched it off. On a host where only an unsupported PHP build runs as an Apache module, CSM cannot register extra plugins automatically. Use an unconditional `.htaccess` setting. For plugins over the limit, reduce the number of settings or raise the account limit. Run `csm enable --php-shield` again to register new or deferred plugins. `php_shield_override` still reports site settings, because CSM cannot tell which handler serves each site.
 
 To let sites use their own setting again, turn either option off and run `csm enable --php-shield`, or disable the Shield. Unlocking drops registrations for active site settings. The Shield still loads plugins whose settings CSM switched off. Uninstall leaves files that CSM only registered untouched.
 

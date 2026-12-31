@@ -378,7 +378,7 @@ var settingsSections = []SettingsSection{
 		Group:    SectionGroupDetection,
 		Restart:  true,
 		Fields: []SettingsField{
-			{YAMLPath: "enabled", Type: "bool", Label: "PHP Shield enabled"},
+			{YAMLPath: "enabled", Type: "bool", Label: "PHP Shield enabled", Help: "Report PHP Shield events. If the Shield is installed, CSM also loads it into every supported PHP version that lacks it and restarts that PHP. Takes effect after a restart."},
 			{YAMLPath: "exempt_accounts", Type: "[]string", Label: "Exempt accounts", Help: "Hosting accounts where the Shield logs what it would block instead of blocking it. One per line. Takes effect after a restart."},
 		},
 	},

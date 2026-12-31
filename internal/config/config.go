@@ -991,7 +991,7 @@ type Config struct {
 	} `yaml:"challenge" hotreload:"restart"`
 
 	PHPShield struct {
-		Enabled bool `yaml:"enabled"` // watch PHP Shield event log for alerts (default: false)
+		Enabled bool `yaml:"enabled"` // report Shield events, and load an installed Shield into every supported PHP version (default: false)
 		// ExemptAccounts are hosting accounts where the Shield reports what
 		// it would block instead of blocking it.
 		ExemptAccounts []string `yaml:"exempt_accounts"`

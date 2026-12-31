@@ -93,7 +93,7 @@ On hosts without cPanel:
 - Before you set `account_roots`, read [Before you list a site](docs/src/custom-account-roots.md#before-you-list-a-site).
 - Many account and CMS scans still expect `public_html` beneath account homes; see [Deep checks](docs/src/detection-deep.md#platform-support).
 - SMTP brute-force detection on Postfix needs [Dovecot rejection logging](docs/src/detection-realtime.md#smtp--dovecot-brute-force-tracker). Learning from Junk folders needs Dovecot 2.3 and Maildir; see [Postfix hosts](docs/src/antispam.md#postfix-hosts).
-- PHP Shield setup finds EA-PHP, alt-PHP and lsphp builds and handles CageFS on CloudLinux. Other PHP builds need a manual `auto_prepend_file` line.
+- PHP Shield setup finds EA-PHP, alt-PHP and lsphp builds, handles CageFS on CloudLinux, and finds the PHP packages of Debian, Ubuntu, the RHEL family and Remi. PHP from Plesk, DirectAdmin or your own build needs a [manual `auto_prepend_file` line](docs/src/cli.md#php-versions-the-shield-covers).
 
 ## Quick start
 
