@@ -1,9 +1,12 @@
 package store
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -404,5 +407,41 @@ func TestAdmissionClockSetBackRejectsIncompleteLedger(t *testing.T) {
 				t.Fatalf("reset with an invalid bucket layout = %v, want refusal without changes", err)
 			}
 		})
+	}
+}
+
+// The switch to the firewall database reads the ledger's clock at most. No
+// budget, charge, failure pause or clock in it may change.
+func TestFirewallSwitchLeavesTheLedgerAlone(t *testing.T) {
+	f := clockResetFixture(t)
+	before, path := f.everyRow(), filepath.Dir(f.db.Path())
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(f.db.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := settleHost{path: path, dir: filepath.Join(path, "firewall")}
+	if err = os.Mkdir(h.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h.putState(t, "no stamp")
+	h.putClock(t, 1, false)
+	h.olderMarker(t)
+	asked := false
+	d, settled, err := OpenFirewall(path, func() (time.Time, error) {
+		asked = true
+		_, at, readErr := readLedgerPosition(f.db.Path(), true)
+		return at, readErr
+	})
+	if err != nil || !asked || !settled.Imported || len(before) == 0 {
+		t.Fatalf("switch = %+v, %v; read the clock: %t; %d ledger rows", settled, err, asked, len(before))
+	}
+	if err = d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if after, readErr := os.ReadFile(f.db.Path()); readErr != nil || !bytes.Equal(after, raw) {
+		t.Fatalf("the ledger's file changed: %v", readErr)
 	}
 }
