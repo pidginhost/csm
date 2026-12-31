@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/emailspool"
 )
@@ -175,5 +177,30 @@ func checkKnownProxyAddressBoundary(t *testing.T, raw string) {
 	}
 	if !want && calls != 0 {
 		t.Fatalf("decorated or invalid address reached ASN lookup %d times", calls)
+	}
+}
+
+// While the network database cannot be asked, no web address is blocked that
+// may be a CDN edge, and none is trusted as one.
+func TestUnresolvedNetworkRefusesABlock(t *testing.T) {
+	withKnownProxyPrefixes(t, "192.0.2.0/24")
+	cfg := &config.Config{}
+	cfg.Thresholds.HTTPASNCrawlReverseProxyASNs = []uint{54113}
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	config.SetActive(cfg)
+	for _, known := range []bool{true, false} {
+		SetASNResolver(func(string) (uint, string, bool) { return 0, "", known })
+		if KnownProxyPeer("203.0.113.9", cfg) {
+			t.Error("an unknown address passes for a proxy")
+		}
+		if got := MayBeKnownProxy("203.0.113.9", cfg); got == known {
+			t.Errorf("network known %v: may be a proxy = %v", known, got)
+		}
+		w := WebAddress{ip: "203.0.113.9", kind: admission.AttributionHTTPPeer, producer: checkpolicy.ProducerHAProxyJournal}
+		_, err := w.Verify(&WebPeerReads{})
+		if got := admission.CauseOf(err) == admission.CauseProxyPeer; got == known {
+			t.Errorf("network known %v: err = %v", known, err)
+		}
 	}
 }

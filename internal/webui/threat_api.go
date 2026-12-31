@@ -90,8 +90,13 @@ func (s *Server) apiThreatTopAttackers(w http.ResponseWriter, r *http.Request) {
 			Blocked:      intels[i].CurrentlyBlocked,
 			SpamScore:    attackdb.SpamScore(rec.Mail, now),
 		}
-		if gdb := s.geoIPDB.Load(); gdb != nil {
-			geo := gdb.Lookup(rec.IP)
+	}
+	if gdb := s.geoIPDB.Load(); gdb != nil {
+		ips := make([]string, len(recs))
+		for i, rec := range recs {
+			ips[i] = rec.IP
+		}
+		for i, geo := range gdb.LookupAll(ips) {
 			results[i].Country = geo.Country
 			results[i].ASOrg = geo.ASOrg
 		}

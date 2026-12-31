@@ -183,7 +183,7 @@ func TestReload_PreservesReadersOnFailure(t *testing.T) {
 	writeTestMMDB(t, filepath.Join(tmpDir, "GeoLite2-City.mmdb"))
 	writeTestMMDB(t, filepath.Join(tmpDir, "GeoLite2-ASN.mmdb"))
 
-	db := Open(tmpDir)
+	db := Open(InProcess{}, tmpDir)
 	if db == nil {
 		t.Fatal("failed to open test DB")
 	}
@@ -226,7 +226,7 @@ func TestReload_PartialSuccess(t *testing.T) {
 	writeTestMMDB(t, filepath.Join(tmpDir, "GeoLite2-City.mmdb"))
 	writeTestMMDB(t, filepath.Join(tmpDir, "GeoLite2-ASN.mmdb"))
 
-	db := Open(tmpDir)
+	db := Open(InProcess{}, tmpDir)
 	if db == nil || db.cityDB == nil || db.asnDB == nil {
 		t.Fatal("failed to open test DB with both readers")
 	}
@@ -252,7 +252,7 @@ func TestReload_PartialSuccess(t *testing.T) {
 
 func TestOpenFresh_EmptyDir(t *testing.T) {
 	tmpDir := t.TempDir()
-	db := OpenFresh(tmpDir)
+	db := OpenFresh(InProcess{}, tmpDir)
 	if db != nil {
 		t.Fatal("expected nil DB for empty directory")
 	}

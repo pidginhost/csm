@@ -208,7 +208,7 @@ curl -o goroutine.txt 'http://127.0.0.1:<port>/debug/pprof/goroutine?debug=2'
   - Overflow scans can use every scan slot.
   - `overflow` growth raises an `email_av_source_backlog` finding naming the sender, at most once a minute.
 - `csm_parse_worker_jobs_total{pool,outcome}` (counter): parse worker jobs.
-  - `pool` is `mail` (email attachments), `zip` (tenant zips checked for phishing kits and PHP archives split for the signature rules), `advisories` (the downloaded advisory feed), `countries` (GeoLite2 databases read for country blocking) or `remote` (downloaded address lists, central lists, rule updates and reputation replies).
+  - `pool` is `mail` (email attachments), `zip` (tenant zips checked for phishing kits and PHP archives split for the signature rules), `advisories` (the downloaded advisory feed), `countries` (GeoLite2 databases read for country blocking), `remote` (downloaded address lists, central lists, rule updates and reputation replies) or `geoip` (GeoIP updates and address lookups).
   - `outcome` is `ok`, `timeout`, `oom`, `crash`, `protocol` (reply rejected), `spawn` (the unit did not start), `refused` (the worker is failing repeatedly) or `skipped` (the message killed workers before, so it was not unpacked again).
   - Anything but `ok` means a message or zip was not fully checked, a PHP archive was scanned as one piece, or a download or reply was not used.
   - Canceled requests, stopped workers and local descriptor exhaustion do not increment this counter.

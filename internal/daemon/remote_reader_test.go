@@ -152,8 +152,8 @@ func TestParseWorkersInstallGeoIPReader(t *testing.T) {
 	realStop, realLaunch := stopParseWorkerUnits, parseWorkerLauncher
 	stopParseWorkerUnits = func(context.Context, string) error { return nil }
 	parseWorkerLauncher = func(cfg workerproc.UnitConfig) workerproc.Launcher {
-		if cfg.Prefix == "csm-parse-worker-geoip0" && cfg.FileSizeLimit != geoip.MaxDatabaseBytes {
-			t.Errorf("the update worker may write %d bytes", cfg.FileSizeLimit)
+		if want, ok := map[string]uint64{"csm-parse-worker-geoip0": 0, "csm-parse-worker-geoip1": geoip.MaxDatabaseBytes}[cfg.Prefix]; ok && cfg.FileSizeLimit != want {
+			t.Errorf("%s may write %d bytes, want %d", cfg.Prefix, cfg.FileSizeLimit, want)
 		}
 		return func(context.Context) (workerproc.Process, error) { return nil, errors.New("systemd-run missing") }
 	}

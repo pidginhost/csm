@@ -7,9 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -183,6 +185,100 @@ func TestGeoIPLyingWorkerIsRejected(t *testing.T) {
 	}
 }
 
+func TestGeoIPLookupInAWorker(t *testing.T) {
+	city := feedFile(t, geoiptest.Database(t, map[string][]string{"RO": {"192.0.2.0/24", "2001:db8:1::/48"}}))
+	junk, empty := feedFile(t, []byte("junk")), feedFile(t, nil)
+	addrs := []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("198.51.100.1"), netip.MustParseAddr("2001:db8:1::1")}
+	r := geoipReader(t)
+	for name, asn := range map[string]*os.File{"one database": nil, "damaged second": junk, "empty second": empty} {
+		got, err := r.Lookup(context.Background(), city, asn, addrs)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(got) != 3 || got[0].Country != "RO" || got[0].Network != "192.0.2.0/24" || got[1].Country != "" || got[2].Country != "RO" {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	if got, err := r.Lookup(context.Background(), city, nil, nil); err != nil || len(got) != 0 {
+		t.Errorf("open check = %+v, %v", got, err)
+	}
+	for name, call := range map[string]func() ([]geoip.Info, error){
+		"nothing usable": func() ([]geoip.Info, error) { return r.Lookup(context.Background(), junk, empty, addrs) },
+		"open check":     func() ([]geoip.Info, error) { return r.Lookup(context.Background(), city, junk, nil) },
+	} {
+		if _, err := call(); !isRefusal(err) {
+			t.Errorf("%s: err = %v, want a refusal", name, err)
+		}
+	}
+	if got := r.pool.Stats()[geoipLookupSlot]; got.Spawns != 1 {
+		t.Errorf("%d processes, want one for all lookups", got.Spawns)
+	}
+}
+
+func TestGeoIPLyingLookupIsRejected(t *testing.T) {
+	addrs := []netip.Addr{netip.MustParseAddr("192.0.2.1")}
+	const good = `{"ip":"192.0.2.1","country":"RO","country_name":""}`
+	if _, err := geoipReader(t, "CSM_TEST_GEOIP_LIE="+`{"infos":[`+good+`]}`).Lookup(context.Background(), feedFile(t, []byte("x")), nil, addrs); err != nil {
+		t.Fatalf("a good answer: %v", err)
+	}
+	for _, lie := range []string{"die", "descriptor", `{}`, `{"infos":[]}`, `{"infos":[` + good + `,` + good + `]}`,
+		`{"infos":[` + good + `],"refused":"x"}`,
+		`{"infos":[{"ip":"192.0.2.2","country":"RO","country_name":""}]}`,
+		`{"infos":[{"ip":"192.0.2.1","country":"ro","country_name":""}]}`,
+		`{"infos":[{"ip":"192.0.2.1","country":"RO","country_name":"a\u001b[2J"}]}`,
+		`{"infos":[{"ip":"192.0.2.1","country":"RO","country_name":"","network":"198.51.100.0/24"}]}`,
+		`{"infos":[{"ip":"192.0.2.1","country":"RO","country_name":"","unavailable":true}]}`,
+		`{"infos":[{"ip":"192.0.2.1","country":"RO","country_name":"` + strings.Repeat("x", 300) + `"}]}`,
+		`{"infos":[{"ip":"192.0.2.1","country":"RO","country_name":"` + strings.Repeat("x", 100<<10) + `"}]}`,
+	} {
+		t.Run(lie[:min(len(lie), 90)], func(t *testing.T) {
+			got, err := geoipReader(t, "CSM_TEST_GEOIP_LIE="+lie).Lookup(context.Background(), feedFile(t, []byte("x")), nil, addrs)
+			if got != nil || !errors.Is(err, workerproc.ErrWorkerFailed) || errors.Is(err, geoip.ErrRefused) {
+				t.Errorf("%+v, %v; want ErrWorkerFailed", got, err)
+			} else if len(err.Error()) > maxIncomplete {
+				t.Errorf("worker error reached the caller with %d bytes", len(err.Error()))
+			}
+		})
+	}
+}
+
+// Lookups go on with a new worker after one dies, and the database outlives
+// a reload.
+func TestGeoIPLookupsSurviveWorkerDeathAndReload(t *testing.T) {
+	dir := t.TempDir()
+	install := func(code string) {
+		t.Helper()
+		path := filepath.Join(dir, "GeoLite2-City.mmdb")
+		data := geoiptest.Database(t, map[string][]string{code: {"192.0.2.0/24"}})
+		if err := errors.Join(os.WriteFile(path+".new", data, 0o600), os.Rename(path+".new", path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	install("RO")
+	r := geoipReader(t)
+	db := geoip.Open(r, dir)
+	if db == nil {
+		t.Fatal("no database")
+	}
+	defer db.Close()
+	if got := db.Lookup("192.0.2.1"); got.Country != "RO" {
+		t.Fatalf("%+v", got)
+	}
+	if err := syscall.Kill(r.pool.Stats()[geoipLookupSlot].LastPID, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.Lookup("192.0.2.2"); got.Country != "RO" && !got.Unavailable {
+		t.Errorf("%+v, want the country or no answer", got)
+	}
+	install("DE")
+	if err := db.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.LookupAll([]string{"192.0.2.1"})[0]; got.Country != "DE" && !got.Unavailable {
+		t.Errorf("after the reload %+v", got)
+	}
+}
+
 func TestGeoIPReaderStops(t *testing.T) {
 	r := geoipReader(t)
 	if q, ok := r.QueueStatuses(time.Now())["requests"]; !ok || q.InFlight != 0 || q.Capacity != GeoIPSlots {
@@ -198,6 +294,8 @@ func FuzzGeoIPRequest(f *testing.F) {
 	db := geoiptest.Database(f, map[string][]string{"RO": {"192.0.2.0/24", "2001:db8:1::/48"}})
 	f.Add([]byte(`{"edition":"GeoLite2-City"}`), geoipArchive(f, tarMember{"GeoLite2-City.mmdb", db}))
 	f.Add([]byte(`{}`), db)
+	f.Add([]byte(`{"city":true,"asn":false,"addrs":["192.0.2.1","2001:db8:1::1"]}`), db)
+	f.Add([]byte(`{"city":true,"asn":true,"addrs":[""]}`), db)
 	f.Add([]byte(`{}`), db[:len(db)/2])
 	f.Add([]byte(`{"path":"/etc"}`), []byte{})
 	f.Fuzz(func(t *testing.T, payload, data []byte) {
@@ -207,6 +305,7 @@ func FuzzGeoIPRequest(f *testing.F) {
 		for op, reply := range map[string]workerproc.Frame{
 			OpUnpackGeoIP: unpackGeoIP(workerproc.Frame{Op: OpUnpackGeoIP, Payload: payload}, []*os.File{fuzzFile(t, "archive", data), outFile(t)}),
 			OpVerifyGeoIP: verifyGeoIP(workerproc.Frame{Op: OpVerifyGeoIP, Payload: payload}, []*os.File{fuzzFile(t, "db", data)}),
+			OpLookupGeoIP: lookupGeoIP(workerproc.Frame{Op: OpLookupGeoIP, Payload: payload}, []*os.File{fuzzFile(t, "db", data)}),
 		} {
 			var res GeoIPResult
 			if reply.Error == "" && json.Unmarshal(reply.Payload, &res) != nil {
@@ -222,7 +321,7 @@ func FuzzGeoIPRequest(f *testing.F) {
 // Whatever a worker sends is a refusal in its own words, a worker failure or
 // the one canonical success.
 func FuzzGeoIPReply(f *testing.F) {
-	for _, seed := range []string{`{}`, `{"refused":"cut"}`, `{"refused":"a\u001b[2Jb"}`, `{"path":"/etc"}`, `null`} {
+	for _, seed := range []string{`{}`, `{} `, `{"infos":[{"ip":"192.0.2.1","country":"RO","country_name":""}]}`, `{"refused":"cut"}`, `{"refused":"a\u001b[2Jb"}`, `{"path":"/etc"}`, `null`} {
 		f.Add([]byte(seed))
 	}
 	f.Fuzz(func(t *testing.T, payload []byte) {
@@ -231,8 +330,15 @@ func FuzzGeoIPReply(f *testing.F) {
 		}
 		r := fuzzGeoIPReader(t, payload)
 		err := r.Verify(context.Background(), fuzzFile(t, "db", nil))
-		if err == nil && string(payload) != "{}" {
+		var sent bytes.Buffer
+		_ = json.Compact(&sent, payload) // as a frame carries it
+		if err == nil && sent.String() != "{}" {
 			t.Fatalf("%q passed as a checked database", payload)
+		}
+		addr := netip.MustParseAddr("192.0.2.1")
+		got, err := r.Lookup(context.Background(), fuzzFile(t, "db", nil), nil, []netip.Addr{addr})
+		if err == nil && (len(got) != 1 || geoip.CheckInfo(addr, got[0]) != nil) {
+			t.Fatalf("%q passed as an answer", payload)
 		}
 	})
 }

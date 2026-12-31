@@ -58,6 +58,46 @@ func verifyGeoIP(req workerproc.Frame, fds []*os.File) workerproc.Frame {
 	return geoipResult(geoip.VerifyMMDB(data))
 }
 
+func lookupGeoIP(req workerproc.Frame, fds []*os.File) workerproc.Frame {
+	var args GeoIPLookupArgs
+	if err := geoipArgs(req, fds, len(fds), &args); err != nil {
+		return workerproc.Frame{Error: err.Error()}
+	}
+	if len(args.Addrs) > geoip.MaxLookupBatch {
+		return workerproc.Frame{Error: fmt.Sprintf("%d addresses, at most %d", len(args.Addrs), geoip.MaxLookupBatch)}
+	}
+	var dbs [2][]byte // city, network
+	next := 0
+	for i, present := range []bool{args.City, args.ASN} {
+		if !present {
+			continue
+		}
+		if next == len(fds) {
+			return workerproc.Frame{Error: "a database is missing"}
+		}
+		data, err := mapFile(fds[next])
+		next++
+		if errors.Is(err, errEmptyFile) {
+			dbs[i] = []byte{}
+			continue
+		}
+		if err != nil {
+			return workerproc.Frame{Error: err.Error()}
+		}
+		defer func() { _ = unix.Munmap(data) }()
+		dbs[i] = data
+	}
+	if next == 0 || next != len(fds) {
+		return workerproc.Frame{Error: fmt.Sprintf("%d descriptors for %d databases", len(fds), next)}
+	}
+	infos, err := geoip.LookupMMDB(dbs[0], dbs[1], args.Addrs)
+	if err != nil {
+		return geoipResult(err)
+	}
+	payload, _ := json.Marshal(GeoIPResult{Infos: infos}) // Strings and a number cannot fail to marshal.
+	return workerproc.Frame{Payload: payload}
+}
+
 func geoipArgs(req workerproc.Frame, fds []*os.File, want int, args any) error {
 	if len(fds) != want {
 		return fmt.Errorf("%s takes %d descriptors, got %d", req.Op, want, len(fds))

@@ -7,11 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"net/netip"
 	"os"
 	"strings"
 	"syscall"
 
 	"github.com/oschwald/maxminddb-golang/v2"
+
+	"github.com/pidginhost/csm/internal/remotedata"
 )
 
 // ErrRefused means a reader read the content and found it malformed. Any
@@ -25,6 +29,10 @@ type Reader interface {
 	Unpack(ctx context.Context, archive, out *os.File, edition string) error
 	// Verify checks the whole tree and every record of a database.
 	Verify(ctx context.Context, db *os.File) error
+	// Lookup answers for each of addrs, at most MaxLookupBatch, in their
+	// order, with only the fields of the databases set. Either file may be
+	// nil. Without addrs it only checks that the databases open.
+	Lookup(ctx context.Context, city, asn *os.File, addrs []netip.Addr) ([]Info, error)
 }
 
 // openDatabase opens a database file to hand to a Reader.
@@ -52,6 +60,115 @@ func VerifyMMDB(data []byte) error {
 	}
 	// Opening reads metadata but does not check the tree or data records.
 	return db.Verify()
+}
+
+// MaxLookupBatch is the most addresses one Reader.Lookup takes.
+const MaxLookupBatch = 100
+
+// MaxMind GeoLite2 record structures
+type cityRecord struct {
+	Country struct {
+		ISOCode string            `maxminddb:"iso_code"`
+		Names   map[string]string `maxminddb:"names"`
+	} `maxminddb:"country"`
+	City struct {
+		Names map[string]string `maxminddb:"names"`
+	} `maxminddb:"city"`
+}
+
+type asnRecord struct {
+	ASN uint   `maxminddb:"autonomous_system_number"`
+	Org string `maxminddb:"autonomous_system_organization"`
+}
+
+// LookupMMDB is the worker's side of Reader.Lookup. A nil database is absent.
+// Without addrs it refuses a database that does not open. With them, one
+// usable database is enough.
+func LookupMMDB(city, asn []byte, addrs []netip.Addr) ([]Info, error) {
+	var readers [2]*maxminddb.Reader
+	var errs []error
+	for i, data := range [][]byte{city, asn} {
+		if data == nil {
+			continue
+		}
+		r, err := maxminddb.OpenBytes(data)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		readers[i] = r
+	}
+	if len(errs) > 0 && (len(addrs) == 0 || readers == [2]*maxminddb.Reader{}) {
+		return nil, errors.Join(errs...)
+	}
+	infos := make([]Info, len(addrs))
+	for i, addr := range addrs {
+		infos[i] = lookupOne(readers[0], readers[1], addr)
+	}
+	return infos, nil
+}
+
+func lookupOne(city, asn *maxminddb.Reader, addr netip.Addr) Info {
+	info := Info{IP: addr.String()}
+	if city != nil {
+		var record cityRecord
+		result := city.Lookup(addr)
+		if err := result.Decode(&record); err == nil {
+			if validCountry(record.Country.ISOCode) {
+				info.Country = record.Country.ISOCode
+			}
+			info.CountryName = remotedata.CleanText(record.Country.Names["en"])
+			info.City = remotedata.CleanText(record.City.Names["en"])
+			// The prefix of an IPv4 address in a database without IPv4 is an
+			// IPv6 one.
+			if prefix := result.Prefix(); prefix.Contains(addr) {
+				info.Network = prefix.Masked().String()
+			}
+		}
+	}
+	if asn != nil {
+		var record asnRecord
+		if err := asn.Lookup(addr).Decode(&record); err == nil && record.ASN <= math.MaxUint32 {
+			info.ASN = record.ASN
+			info.ASOrg = remotedata.CleanText(record.Org)
+		}
+	}
+	return info
+}
+
+func validCountry(code string) bool {
+	return len(code) == 2 && code[0] >= 'A' && code[0] <= 'Z' && code[1] >= 'A' && code[1] <= 'Z'
+}
+
+// CheckInfo returns an error unless info is what LookupMMDB can say about
+// addr.
+func CheckInfo(addr netip.Addr, info Info) error {
+	if info.IP != addr.String() {
+		return errors.New("answer for another address")
+	}
+	if info.Country != "" && !validCountry(info.Country) {
+		return errors.New("invalid country code")
+	}
+	for _, text := range []string{info.CountryName, info.City, info.ASOrg} {
+		if text != remotedata.CleanText(text) {
+			return errors.New("invalid text")
+		}
+	}
+	if info.ASN > math.MaxUint32 {
+		return errors.New("invalid network number")
+	}
+	if info.Network != "" {
+		prefix, err := netip.ParsePrefix(info.Network)
+		if err != nil || prefix.Masked().String() != info.Network || !prefix.Contains(addr) {
+			return errors.New("invalid network")
+		}
+	}
+	rest := info
+	rest.IP, rest.Country, rest.CountryName, rest.City, rest.ASN, rest.ASOrg, rest.Network = "", "", "", "", 0, "", ""
+	if rest != (Info{}) {
+		return errors.New("fields no database has")
+	}
+	return nil
 }
 
 // ExtractMMDB is the worker's side of Reader.Unpack: it copies the .mmdb file
@@ -111,9 +228,27 @@ func (InProcess) Unpack(_ context.Context, archive, out *os.File, edition string
 
 // Verify implements Reader.
 func (InProcess) Verify(_ context.Context, db *os.File) error {
-	data, err := io.ReadAll(db)
+	data, err := readFile(db)
 	if err != nil {
 		return err
 	}
 	return refuse(VerifyMMDB(data))
+}
+
+// Lookup implements Reader.
+func (InProcess) Lookup(_ context.Context, city, asn *os.File, addrs []netip.Addr) ([]Info, error) {
+	cityData, cityErr := readFile(city)
+	asnData, asnErr := readFile(asn)
+	if err := errors.Join(cityErr, asnErr); err != nil {
+		return nil, err
+	}
+	infos, err := LookupMMDB(cityData, asnData, addrs)
+	return infos, refuse(err)
+}
+
+func readFile(f *os.File) ([]byte, error) {
+	if f == nil {
+		return nil, nil
+	}
+	return io.ReadAll(io.NewSectionReader(f, 0, math.MaxInt64))
 }

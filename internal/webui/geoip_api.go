@@ -72,7 +72,8 @@ func (s *Server) apiGeoIPBatch(w http.ResponseWriter, r *http.Request) {
 
 	db := s.geoIPDB.Load()
 	results := make(map[string]geoResult, len(req.IPs))
-	for _, ip := range req.IPs {
+	infos := db.LookupAll(req.IPs)
+	for i, ip := range req.IPs {
 		if net.ParseIP(ip) == nil {
 			results[ip] = geoResult{Error: "invalid IP format"}
 			continue
@@ -81,7 +82,11 @@ func (s *Server) apiGeoIPBatch(w http.ResponseWriter, r *http.Request) {
 			results[ip] = geoResult{Error: "GeoIP database not loaded"}
 			continue
 		}
-		info := db.Lookup(ip)
+		info := infos[i]
+		if info.Unavailable {
+			results[ip] = geoResult{Error: "GeoIP lookup unavailable"}
+			continue
+		}
 		results[ip] = geoResult{
 			Country:     info.Country,
 			CountryName: info.CountryName,

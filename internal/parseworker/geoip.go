@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"time"
 
@@ -20,6 +21,9 @@ const (
 	OpUnpackGeoIP = "unpack_geoip"
 	// OpVerifyGeoIP checks a whole database, the one descriptor.
 	OpVerifyGeoIP = "verify_geoip"
+	// OpLookupGeoIP looks addresses up in the databases passed as
+	// descriptors. The payload is a GeoIPLookupArgs.
+	OpLookupGeoIP = "lookup_geoip"
 )
 
 // GeoIPUnpackArgs are the unpack_geoip arguments.
@@ -27,25 +31,47 @@ type GeoIPUnpackArgs struct {
 	Edition string `json:"edition"`
 }
 
-// GeoIPResult is the reply to every GeoIP operation.
-type GeoIPResult struct {
-	Refused string `json:"refused,omitempty"`
+// GeoIPLookupArgs are the lookup_geoip arguments. City and ASN say which
+// databases are passed, in that order.
+type GeoIPLookupArgs struct {
+	City  bool         `json:"city"`
+	ASN   bool         `json:"asn"`
+	Addrs []netip.Addr `json:"addrs"`
 }
 
-// GeoIPSlots is the number of workers a GeoIPReader runs.
-const GeoIPSlots = 1
+// GeoIPResult is the reply to every GeoIP operation. Infos has one answer for
+// each address of a lookup.
+type GeoIPResult struct {
+	Infos   []geoip.Info `json:"infos,omitempty"`
+	Refused string       `json:"refused,omitempty"`
+}
 
-const geoipUpdateSlot = 0
+// GeoIPSlots is the number of workers a GeoIPReader runs: an update must not
+// hold up lookups.
+const GeoIPSlots = 2
+
+const (
+	geoipLookupSlot = iota
+	geoipUpdateSlot
+)
 
 // geoipUpdateTimeout bounds unpacking or checking one database, on a slow
 // disk too.
 const geoipUpdateTimeout = 3 * time.Minute
 
+// geoipLookupTimeout bounds one batch. Callers wait less.
+const geoipLookupTimeout = 10 * time.Second
+
 // geoipLimits takes no descriptor back.
-var geoipLimits = workerproc.Limits{MaxFrameBytes: 64 << 10}
+var geoipLimits = workerproc.Limits{MaxFrameBytes: WorkerLimits.MaxFrameBytes}
 
 // GeoIPFileSize is the LimitFSIZE the worker of slot needs.
-func GeoIPFileSize(int) uint64 { return geoip.MaxDatabaseBytes }
+func GeoIPFileSize(slot int) uint64 {
+	if slot == geoipUpdateSlot {
+		return geoip.MaxDatabaseBytes
+	}
+	return 0
+}
 
 // GeoIPReader is the geoip.Reader that parses in parse workers.
 type GeoIPReader struct {
@@ -58,17 +84,22 @@ type GeoIPReader struct {
 // 0..GeoIPSlots-1, its launcher.
 func NewGeoIPReader(cfg RemoteConfig) (*GeoIPReader, error) {
 	pool, err := workerproc.NewPool(workerproc.PoolConfig{Size: GeoIPSlots, Config: func(slot int) workerproc.Config {
-		return workerproc.Config{
-			Name:    "parse worker (geoip update)",
-			Launch:  cfg.Launch(slot),
-			Timeout: geoipUpdateTimeout,
-			Limits:  geoipLimits,
-			Log:     cfg.Log,
-			OnJob:   cfg.OnJob,
+		conf := workerproc.Config{
+			Name:        "parse worker (geoip lookup)",
+			Launch:      cfg.Launch(slot),
+			Timeout:     geoipLookupTimeout,
+			Limits:      geoipLimits,
+			Log:         cfg.Log,
+			OnJob:       cfg.OnJob,
+			IdleTimeout: 10 * time.Minute,
+		}
+		if slot == geoipUpdateSlot {
+			conf.Name, conf.Timeout = "parse worker (geoip update)", geoipUpdateTimeout
 			// A process that read a hostile archive must not get to vouch
 			// for the database that came out of it.
-			MaxJobs: 1,
+			conf.MaxJobs = 1
 		}
+		return conf
 	}})
 	if err != nil {
 		return nil, err
@@ -79,18 +110,32 @@ func NewGeoIPReader(cfg RemoteConfig) (*GeoIPReader, error) {
 
 // Unpack implements geoip.Reader.
 func (r *GeoIPReader) Unpack(ctx context.Context, archive, out *os.File, edition string) error {
-	return r.call(ctx, geoipUpdateSlot, OpUnpackGeoIP, GeoIPUnpackArgs{Edition: edition}, archive, out)
+	_, err := r.call(ctx, geoipUpdateSlot, OpUnpackGeoIP, GeoIPUnpackArgs{Edition: edition}, nil, archive, out)
+	return err
 }
 
 // Verify implements geoip.Reader.
 func (r *GeoIPReader) Verify(ctx context.Context, db *os.File) error {
-	return r.call(ctx, geoipUpdateSlot, OpVerifyGeoIP, struct{}{}, db)
+	_, err := r.call(ctx, geoipUpdateSlot, OpVerifyGeoIP, struct{}{}, nil, db)
+	return err
 }
 
-func (r *GeoIPReader) call(ctx context.Context, slot int, op string, args any, files ...*os.File) error {
+// Lookup implements geoip.Reader.
+func (r *GeoIPReader) Lookup(ctx context.Context, city, asn *os.File, addrs []netip.Addr) ([]geoip.Info, error) {
+	var files []*os.File
+	for _, f := range []*os.File{city, asn} {
+		if f != nil {
+			files = append(files, f)
+		}
+	}
+	return r.call(ctx, geoipLookupSlot, OpLookupGeoIP, GeoIPLookupArgs{City: city != nil, ASN: asn != nil, Addrs: addrs}, addrs, files...)
+}
+
+// call returns one checked answer for each of addrs.
+func (r *GeoIPReader) call(ctx context.Context, slot int, op string, args any, addrs []netip.Addr, files ...*os.File) ([]geoip.Info, error) {
 	payload, err := json.Marshal(args)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -107,18 +152,32 @@ func (r *GeoIPReader) call(ctx context.Context, slot int, op string, args any, f
 			if !bytes.Equal(reply.Payload, canonical) {
 				return false, fmt.Errorf("noncanonical %s reply", op)
 			}
-			return false, checkText(res.Refused, maxIncomplete)
+			if res.Refused != "" {
+				if len(res.Infos) != 0 {
+					return false, fmt.Errorf("refused %s reply came with answers", op)
+				}
+				return false, checkText(res.Refused, maxIncomplete)
+			}
+			if len(res.Infos) != len(addrs) {
+				return false, fmt.Errorf("%s reply has %d answers, want %d", op, len(res.Infos), len(addrs))
+			}
+			for i, info := range res.Infos {
+				if wrong := geoip.CheckInfo(addrs[i], info); wrong != nil {
+					return false, fmt.Errorf("%s reply: %w", op, wrong)
+				}
+			}
+			return false, nil
 		})
 	if workerproc.FailureReason(err) == workerproc.ReasonProtocol {
-		return remoteProtocolError{err}
+		return nil, remoteProtocolError{err}
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if res.Refused != "" {
-		return fmt.Errorf("%w: %s", geoip.ErrRefused, res.Refused)
+		return nil, fmt.Errorf("%w: %s", geoip.ErrRefused, res.Refused)
 	}
-	return nil
+	return res.Infos, nil
 }
 
 // Stop kills the workers and refuses later calls.

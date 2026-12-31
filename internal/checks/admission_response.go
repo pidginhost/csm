@@ -419,7 +419,7 @@ func (req ApplyBlockRequest) finalRefusal(cfg *config.Config) error {
 		return proxiedClientRefusal()
 	}
 	// A closed ingress can send even an eligible block directly to legacy.
-	if KnownProxyPeer(req.IP, cfg) && (producerMayRelay(req.Root.Producer()) || mayBeProxyEdge(f.Attribution, admission.ProducerID(f.Observation.Producer))) {
+	if MayBeKnownProxy(req.IP, cfg) && (producerMayRelay(req.Root.Producer()) || mayBeProxyEdge(f.Attribution, admission.ProducerID(f.Observation.Producer))) {
 		return proxyPeerRefusal()
 	}
 	return nil

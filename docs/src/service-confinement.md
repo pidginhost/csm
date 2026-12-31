@@ -126,8 +126,9 @@ The daemon hands these parsing jobs to separate workers:
 - Mail workers unpack email attachments when email AV is on.
 - Remote reply workers read downloaded address lists and the replies of reputation and RDAP services. Each kind of reply has a worker of its own: a hostile threat feed cannot change what CSM reads from AbuseIPDB. Sources of the same kind, such as the public threat feeds, share a worker.
 - GeoIP update workers unpack a downloaded MaxMind archive and check the database in it. Each step runs in a new process.
+- One GeoIP lookup worker reads the installed databases and answers which country and network an address belongs to.
 
-Each worker starts on demand as a transient unit with `systemd-run`. There is one unit for zip listings and PHP archives, one per `email_av.scan_concurrency` slot for mail, one per kind of remote reply, and one for GeoIP updates. A remote reply worker stops after a minute without work.
+Each worker starts on demand as a transient unit with `systemd-run`. There is one unit for zip listings and PHP archives, one per `email_av.scan_concurrency` slot for mail, one per kind of remote reply, one for GeoIP updates and one for GeoIP lookups. A remote reply worker stops after a minute without work, and the GeoIP lookup worker after ten.
 
 ### Unit properties
 
@@ -163,6 +164,8 @@ Input and output pass as open descriptors. The zip worker receives the zip as an
 
 A GeoIP update worker writes the unpacked database to a temporary file through a write-only descriptor. The daemon copies that file, has another worker check the copy, and installs the copy. No worker ever has write access to an installed database.
 
+The GeoIP lookup worker receives the installed databases as read-only descriptors with each request. The daemon checks every field of its answer.
+
 ### Binary permissions
 
 The unit runs the daemon's own binary as its dynamic user, so the binary is installed as mode 0711. Others can execute it but not read it, and only root can replace it.
@@ -177,7 +180,7 @@ Package, CLI and script installs set this mode under any umask and make the inst
 | The worker's memory cannot be capped or measured | Sends the worker no request. See [Worker memory and swap caps](#worker-memory-and-swap-caps). |
 | A unit fails to start | Raises the same finding, at most once an hour. See [Limit on the start-failure finding](#limit-on-the-start-failure-finding). |
 
-In each case the phishing check reports itself incomplete, and mail is handled as an incomplete scan under `email_av.fail_mode`. Downloaded lists, rule updates and GeoIP databases are refused and the previous ones stay in use. Reputation lookups count as failed.
+In each case the phishing check reports itself incomplete, and mail is handled as an incomplete scan under `email_av.fail_mode`. Downloaded lists, rule updates and GeoIP databases are refused and the previous ones stay in use. Reputation lookups count as failed. Addresses have no country or network name; see [When lookups are not available](geoip.md#when-lookups-are-not-available).
 
 ### Turning the workers off
 

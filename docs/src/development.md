@@ -768,7 +768,7 @@ Each kind has its own supervisor, in units `csm-parse-worker-remote<slot>-<gener
 
 #### GeoIP databases
 
-`parseworker.GeoIPReader` implements `geoip.Reader`. `internal/geoip` cannot import `parseworker`, so callers pass the reader in. Without one, updates fail and the installed databases stay. `geoip.InProcess` is for tests only.
+`parseworker.GeoIPReader` implements `geoip.Reader`. `internal/geoip` cannot import `parseworker`, so callers pass the reader in. Without one, updates fail, the installed databases stay and `geoip.Open` returns nil. `geoip.InProcess` is for tests only.
 
 `geoip.Update` works in these steps:
 
@@ -780,7 +780,11 @@ Each kind has its own supervisor, in units `csm-parse-worker-remote<slot>-<gener
 
 An unchanged download is checked again with `verify_geoip`. CSM downloads it again only when the worker refuses the file or the file is missing, not when the worker fails.
 
-The unit is `csm-parse-worker-geoip<slot>-<generation>`. The pool publishes `geoip_parse.requests`.
+`geoip.DB` holds the installed databases as open files and passes them with each lookup (op `lookup_geoip`, up to 100 addresses). The worker maps them for that request only. `geoip.CheckInfo` checks every answer. `DB` caches answers, bounds how long a caller waits and pauses after a failure. Use `LookupAll` for lists.
+
+`Info.Unavailable` marks an address the worker could not be asked about. Treat it as an unknown country, and never store it. A caller about to block an address asks `checks.MayBeKnownProxy`, a caller about to trust one asks `checks.KnownProxyPeer`.
+
+The unit is `csm-parse-worker-geoip<slot>-<generation>`: slot 0 answers lookups and slot 1 handles updates. The pool publishes `geoip_parse.requests`.
 
 #### Mail extraction
 

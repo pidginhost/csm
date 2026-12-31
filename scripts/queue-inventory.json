@@ -4457,7 +4457,7 @@
       "rows": [
         "geoip_parse.requests"
       ],
-      "bounds": "One update RPC at a time; the updater waits for each step. An archive is bounded by the download limit and a database by its size limit.",
+      "bounds": "One lookup and one update RPC at a time. A lookup waits at most two seconds and pauses after a failure; the updater waits for each step. An archive is bounded by the download limit and a database by its size limit.",
       "publication": [
         {
           "package": "github.com/pidginhost/csm/internal/parseworker",

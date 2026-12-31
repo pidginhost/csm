@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,6 +73,7 @@ func TestFirewallLookupReportsPartialGeoIP(t *testing.T) {
 			prev := os.Args
 			os.Args = []string{"csm", "firewall", "lookup", "192.0.2.1", "--config", cfgPath, "--config-dir", filepath.Join(dir, "conf.d")}
 			t.Cleanup(func() { os.Args = prev })
+			withGeoIPReader(t, geoip.InProcess{}, nil)
 			got := captureStdout(t, fwLookup)
 			if !strings.Contains(got, "ASN      AS64512 (Example Network)\n") {
 				t.Errorf("resolved ASN missing: %q", got)
@@ -79,6 +83,57 @@ func TestFirewallLookupReportsPartialGeoIP(t *testing.T) {
 			}
 			if tc.cityDB && (!strings.Contains(got, "CITY     Example City\n") || !strings.Contains(got, "NETWORK  192.0.2.0/24\n")) {
 				t.Errorf("resolved city/network missing: %q", got)
+			}
+		})
+	}
+}
+
+func withGeoIPReader(t *testing.T, reader geoip.Reader, err error) {
+	t.Helper()
+	real := openGeoIPReader
+	openGeoIPReader = func() (geoip.Reader, func(), error) { return reader, func() {}, err }
+	t.Cleanup(func() { openGeoIPReader = real })
+}
+
+// deadGeoIPReader is a worker that cannot start.
+type deadGeoIPReader struct{ geoip.InProcess }
+
+func (deadGeoIPReader) Lookup(context.Context, *os.File, *os.File, []netip.Addr) ([]geoip.Info, error) {
+	return nil, errors.New("no systemd")
+}
+
+// Another download does not help a host whose workers cannot run.
+func TestFirewallLookupNamesAnUnreadableDatabase(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reader geoip.Reader
+		err    error
+		want   string
+	}{
+		"no worker":      {nil, errors.New("no systemd"), "cannot be read"},
+		"worker fails":   {deadGeoIPReader{}, nil, "cannot be read"},
+		"unknown to all": {geoip.InProcess{}, nil, "csm update-geoip"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			confDir := filepath.Join(dir, "conf.d")
+			if err := errors.Join(os.Mkdir(confDir, 0o700), os.Mkdir(filepath.Join(dir, "geoip"), 0o700)); err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(filepath.Join("testdata", "geoip", "GeoLite2-ASN.mmdb"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfgPath := filepath.Join(dir, "csm.yaml")
+			if err := errors.Join(os.WriteFile(filepath.Join(dir, "geoip", "GeoLite2-ASN.mmdb"), body, 0o600),
+				os.WriteFile(cfgPath, []byte(fmt.Sprintf("state_path: %q\n", dir)), 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			prev := os.Args
+			os.Args = []string{"csm", "firewall", "lookup", "198.51.100.77", "--config", cfgPath, "--config-dir", confDir}
+			t.Cleanup(func() { os.Args = prev })
+			withGeoIPReader(t, tc.reader, tc.err)
+			if got := captureStdout(t, fwLookup); !strings.Contains(got, tc.want) {
+				t.Errorf("lookup prints %q, want %q", got, tc.want)
 			}
 		})
 	}

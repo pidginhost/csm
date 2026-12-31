@@ -32,7 +32,7 @@ func TestLookupReadsEveryOfferedEdition(t *testing.T) {
 			} else {
 				write(edition, country("RO"))
 			}
-			db := Open(dir, edition)
+			db := Open(InProcess{}, dir, edition)
 			if db == nil {
 				t.Fatal("the downloaded database is not used")
 			}
@@ -68,7 +68,7 @@ func TestLookupEditionChoice(t *testing.T) {
 	}
 	check := func(want string, editions ...string) {
 		t.Helper()
-		db := Open(dir, editions...)
+		db := Open(InProcess{}, dir, editions...)
 		defer db.Close()
 		if got := db.Lookup("192.0.2.1").Country; got != want {
 			t.Errorf("editions %v: country %q, want %q", editions, got, want)

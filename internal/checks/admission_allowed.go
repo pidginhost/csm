@@ -69,7 +69,7 @@ func BlocksAProxy(cfg *config.Config, c admission.Candidate, roots func() []admi
 	if IsTrustedProxy(ip, cfg) {
 		return true
 	}
-	if !KnownProxyPeer(ip, cfg) {
+	if !MayBeKnownProxy(ip, cfg) {
 		return false
 	}
 	for _, e := range roots() {

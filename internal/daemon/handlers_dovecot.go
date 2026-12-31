@@ -90,6 +90,9 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 		info, network = mailboxLocation(ip)
 	}
 	country := info.Country
+	if info.Unavailable && record {
+		unplacedLogins.add(user, ip, at)
+	}
 	if country == "" && !webmail && network == "" {
 		return nil
 	}
@@ -149,6 +152,9 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 		// A newer unlocated session invalidates the last webmail origin.
 		if webmail && (h.Webmail == nil || !at.Before(h.Webmail.At)) {
 			h.Webmail = &store.WebmailLogin{IP: ip, Country: country, At: at, New: novel}
+			if info.Unavailable {
+				h.Webmail = nil // An unknown origin, not one without a country.
+			}
 		}
 		return novel
 	})

@@ -51,21 +51,34 @@ func SetCloudflarePrefixesForTest(set []netip.Prefix) func() {
 // visitors, so it is never the attacker an HTTP, cPanel or reputation finding
 // names, whether or not cloudflare.enabled is set.
 func KnownProxyPeer(addr string, cfg *config.Config) bool {
+	proxy, _ := proxyPeer(addr, cfg)
+	return proxy
+}
+
+// MayBeKnownProxy is KnownProxyPeer for a caller about to block addr. While
+// the ASN database is interrupted it is also true for an address only that
+// database could tell from an edge.
+func MayBeKnownProxy(addr string, cfg *config.Config) bool {
+	proxy, known := proxyPeer(addr, cfg)
+	return proxy || !known
+}
+
+func proxyPeer(addr string, cfg *config.Config) (proxy, known bool) {
 	// ASN readers use address bytes and can discard a zone.
 	a, err := netip.ParseAddr(strings.TrimSpace(addr))
 	if err != nil || a.Zone() != "" {
-		return false
+		return false, true
 	}
 	a = a.Unmap()
 	for _, p := range knownProxyPrefixes {
 		if p.Contains(a) {
-			return true
+			return true, true
 		}
 	}
-	lookup := CurrentASNLookup()
-	if lookup == nil || cfg == nil {
-		return false
+	h := asnLookup.Load()
+	if h == nil || cfg == nil || len(cfg.Thresholds.HTTPASNCrawlReverseProxyASNs) == 0 {
+		return false, true
 	}
-	asn, _ := lookup(a.String())
-	return asn != 0 && slices.Contains(cfg.Thresholds.HTTPASNCrawlReverseProxyASNs, asn)
+	asn, _, known := h.fn(a.String())
+	return asn != 0 && slices.Contains(cfg.Thresholds.HTTPASNCrawlReverseProxyASNs, asn), known
 }

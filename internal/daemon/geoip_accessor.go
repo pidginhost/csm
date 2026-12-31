@@ -21,9 +21,9 @@ func setGeoIPDB(db *geoip.DB) {
 		checks.SetASNLookup(nil)
 		return
 	}
-	checks.SetASNLookup(func(ip string) (uint, string) {
+	checks.SetASNResolver(func(ip string) (uint, string, bool) {
 		info := db.Lookup(ip)
-		return info.ASN, info.ASOrg
+		return info.ASN, info.ASOrg, !info.Unavailable || !db.Interrupted()
 	})
 }
 

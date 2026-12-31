@@ -36,17 +36,18 @@ func installRemoteReader(binary string) (stop func(), err error) {
 	}, nil
 }
 
-// newGeoIPReader gives a command its own GeoIP parse workers.
-func newGeoIPReader() (*parseworker.GeoIPReader, error) {
+// openGeoIPReader gives a command its own GeoIP parse workers until stop. It
+// is a seam for tests, which must not start units.
+var openGeoIPReader = func() (reader geoip.Reader, stop func(), err error) {
 	binary, err := ownBinary()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	unit, err := cliParseWorkerUnit(binary)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return parseworker.NewGeoIPReader(parseworker.RemoteConfig{
+	workers, err := parseworker.NewGeoIPReader(parseworker.RemoteConfig{
 		Launch: func(slot int) workerproc.Launcher {
 			own := unit
 			own.Prefix = fmt.Sprintf("%s-geoip%d", unit.Prefix, slot)
@@ -55,16 +56,20 @@ func newGeoIPReader() (*parseworker.GeoIPReader, error) {
 		},
 		Log: unit.Log,
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return workers, func() { _ = workers.Stop() }, nil
 }
 
 // downloadGeoIP updates the databases in dbDir, which only workers read.
 func downloadGeoIP(dbDir, accountID, licenseKey string, editions []string) []geoip.EditionResult {
-	reader, err := newGeoIPReader()
+	reader, stop, err := openGeoIPReader()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Downloads cannot be read: %v\n", err)
 		return geoip.Update(context.Background(), nil, dbDir, accountID, licenseKey, editions)
 	}
-	defer func() { _ = reader.Stop() }()
+	defer stop()
 	return geoip.Update(context.Background(), reader, dbDir, accountID, licenseKey, editions)
 }
 
