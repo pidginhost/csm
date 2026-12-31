@@ -33,7 +33,19 @@
   },
   {
     "Package": "github.com/pidginhost/csm/internal/maillog",
+    "Name": "TestKernelJournalEarlierBoot"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/maillog",
+    "Name": "TestKernelJournalOtherBootView"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/maillog",
     "Name": "TestKernelJournalResume"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/maillog",
+    "Name": "TestKernelJournalUnfinishedAppend"
   },
   {
     "Package": "github.com/pidginhost/csm/internal/daemon",

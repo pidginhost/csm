@@ -4,10 +4,14 @@ package maillog
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/coreos/go-systemd/v22/sdjournal"
@@ -51,45 +55,114 @@ func (r *JournalReader) Run(ctx context.Context) (<-chan Line, error) {
 		close(out)
 		return nil, err
 	}
-	placed := false
-	if r.after == JournalHead {
-		err = j.SeekHead()
-		placed = true
-	} else if r.after != "" {
-		placed, err = seekAfter(j, r.after)
-	}
-	if err == nil && !placed {
-		err = seekJournalTail(j)
-	}
-	if err != nil {
-		_ = j.Close()
-		close(out)
-		return nil, err
+	// Cancellation still needs the loop's accounting and close, but
+	// there is no position to seek if it will never read.
+	var follow journalEntries = j
+	if ctx.Err() == nil {
+		follow, err = r.place(j)
+		if err != nil {
+			_ = j.Close()
+			close(out)
+			return nil, err
+		}
 	}
 
 	r.queue.file.replaced()
-	go r.loop(ctx, j, out)
+	go r.loop(ctx, follow, out)
 	return out, nil
 }
 
-// seekJournalTail places j so that Next returns the first entry written from
-// now on.
-func seekJournalTail(j *sdjournal.Journal) error {
+// place puts j where r starts and returns the journal to follow from there.
+func (r *JournalReader) place(j *sdjournal.Journal) (*followJournal, error) {
+	boot, err := journalBootID()
+	if err != nil {
+		return nil, fmt.Errorf("boot id: %w", err)
+	}
+	live := followMatches(r.units, r.identifiers, boot)
+	follow := &followJournal{journalEntries: j, boot: boot}
+	follow.refilter = func() error {
+		j.FlushMatches()
+		return addJournalMatches(j, live)
+	}
+	if r.after == JournalHead {
+		follow.resume = j
+		return follow, j.SeekHead()
+	}
+	if err = follow.refilter(); err != nil {
+		return nil, err
+	}
+	if r.after == "" {
+		_, err = seekJournalTail(j)
+		return follow, err
+	}
+
+	// A cursor can identify this boot's entry by sequence alone. Ask
+	// the journal first. A boot field also identifies a rotated entry.
+	match, err := matchCursor(j, r.after)
+	if match || err != nil && !errors.Is(err, sdjournal.ErrNoTestCursor) {
+		return follow, err
+	}
+	follow.resume = j
+	if strings.Contains(";"+r.after+";", ";b="+boot+";") {
+		follow.liveCursor = r.after
+		follow.ended = true
+		return follow, nil
+	}
+
+	// An older cursor may itself be the tail saved at attachment.
+	// Remember this boot's tail before catching up, never after waiting
+	// for a new entry, which would skip that entry.
+	follow.liveCursor, err = seekJournalTail(j)
+	if err != nil {
+		return nil, err
+	}
+	follow.atTail = true
+	j.FlushMatches()
+	if err = addJournalMatches(j, journalMatchGroups(r.units, r.identifiers, nil)); err != nil {
+		return nil, err
+	}
+	placed, err := seekAfter(j, r.after)
+	follow.ended = !placed && err == nil
+	return follow, err
+}
+
+// journalBootID returns the boot id journald records, which is the one init
+// sees. In a container, systemd 249 and 252 show the host's id to a service with
+// ProtectKernelTunables, and a filter on that id would match nothing.
+func journalBootID() (string, error) {
+	// #nosec G304 -- fixed kernel path under the journal probe's proc root.
+	id, err := os.ReadFile(filepath.Join(journalProcPath, "1/root/proc/sys/kernel/random/boot_id"))
+	if err != nil {
+		return "", err
+	}
+	boot := strings.TrimSpace(string(id))
+	if len(boot) == 36 && boot[8] == '-' && boot[13] == '-' && boot[18] == '-' && boot[23] == '-' {
+		boot = strings.ReplaceAll(boot, "-", "")
+	}
+	if _, err := hex.DecodeString(boot); err != nil || len(boot) != 32 || boot == strings.Repeat("0", 32) {
+		return "", errors.New("invalid boot id from init")
+	}
+	return strings.ToLower(boot), nil
+}
+
+// seekJournalTail returns the last matching cursor and leaves j after it.
+func seekJournalTail(j *sdjournal.Journal) (string, error) {
 	if err := j.SeekTail(); err != nil {
-		return fmt.Errorf("seek tail: %w", err)
+		return "", fmt.Errorf("seek tail: %w", err)
 	}
 	previous, err := j.Previous()
 	if err != nil {
-		return fmt.Errorf("position tail: %w", err)
+		return "", fmt.Errorf("position tail: %w", err)
 	}
 	// An empty filtered journal has no tail cursor. Start at the head so the
 	// first record from a selected service can advance the reader.
 	if previous == 0 {
 		if err := j.SeekHead(); err != nil {
-			return fmt.Errorf("seek empty journal: %w", err)
+			return "", fmt.Errorf("seek empty journal: %w", err)
 		}
+		return "", nil
 	}
-	return nil
+	return j.GetCursor()
 }
 
 type cursorJournal interface {
@@ -100,9 +173,9 @@ type cursorJournal interface {
 	SeekHead() error
 }
 
-// seekAfter places j so that Next returns the first entry after cursor. It
-// reports false when the journal has nothing at or after it.
-func seekAfter(j cursorJournal, cursor string) (bool, error) {
+// matchCursor distinguishes an exact match, the next surviving entry
+// (ErrNoTestCursor), and the end of the journal (false, nil).
+func matchCursor(j cursorJournal, cursor string) (bool, error) {
 	if err := j.SeekCursor(cursor); err != nil {
 		return false, fmt.Errorf("seek cursor: %w", err)
 	}
@@ -117,11 +190,18 @@ func seekAfter(j cursorJournal, cursor string) (bool, error) {
 	if err == nil {
 		return true, nil
 	}
+	return false, fmt.Errorf("test cursor: %w", err)
+}
+
+// seekAfter places j so that Next returns the first entry after cursor. It
+// reports false when the journal has nothing at or after it.
+func seekAfter(j cursorJournal, cursor string) (bool, error) {
+	match, err := matchCursor(j, cursor)
 	if !errors.Is(err, sdjournal.ErrNoTestCursor) {
-		return false, fmt.Errorf("test cursor: %w", err)
+		return match, err
 	}
 	// The entry is gone and j stands on the one after it, not read yet.
-	moved, err = j.Previous()
+	moved, err := j.Previous()
 	if err == nil && moved == 0 {
 		err = j.SeekHead()
 	}
@@ -136,6 +216,72 @@ type journalEntries interface {
 	GetEntry() (*sdjournal.JournalEntry, error)
 	Wait(time.Duration) int
 	Close() error
+}
+
+// followJournal sets the filter again after each end of the journal. journald
+// counts a new entry before it links the entry to its fields. A search in
+// between finds nothing, and libsystemd then skips the file until the count
+// changes again. Setting the filter drops that shortcut and keeps the place.
+type followJournal struct {
+	journalEntries
+	refilter   func() error
+	ended      bool
+	boot       string
+	resume     cursorJournal
+	liveCursor string
+	atTail     bool
+}
+
+func (j *followJournal) GetEntry() (*sdjournal.JournalEntry, error) {
+	entry, err := j.journalEntries.GetEntry()
+	if err == nil && j.resume != nil {
+		// Once there is history to deliver, the saved cursor was not
+		// the tail. Only this boot's entries actually read count.
+		if j.atTail {
+			j.liveCursor, j.atTail = "", false
+		}
+		if entry.Fields["_BOOT_ID"] == j.boot {
+			j.liveCursor = entry.Cursor
+		}
+	}
+	return entry, err
+}
+
+func (j *followJournal) Next() (uint64, error) {
+	if j.ended {
+		if err := j.refilter(); err != nil {
+			return 0, err
+		}
+		// Another boot's last entry can fall on either side of this boot's
+		// entries by wall clock. Switch at this boot's own cursor only once.
+		if j.resume != nil {
+			if j.liveCursor == "" {
+				if err := j.resume.SeekHead(); err != nil {
+					return 0, err
+				}
+			} else if placed, err := seekAfter(j.resume, j.liveCursor); err != nil || !placed {
+				return 0, err
+			}
+			j.resume = nil
+		}
+	}
+	n, err := j.journalEntries.Next()
+	j.ended = err == nil && n == 0
+	return n, err
+}
+
+// followMatches selects this boot's entries only. A new search orders entries
+// of other boots by wall clock, so after a clock correction it would read old
+// ones again.
+func followMatches(units, identifiers []string, boot string) [][]string {
+	groups := journalMatchGroups(units, identifiers, nil)
+	if len(groups) == 0 {
+		return [][]string{{"_BOOT_ID=" + boot}}
+	}
+	for i := range groups {
+		groups[i] = append(groups[i], "_BOOT_ID="+boot)
+	}
+	return groups
 }
 
 func (r *JournalReader) loop(ctx context.Context, j journalEntries, out chan<- Line) {
@@ -202,23 +348,28 @@ func openJournal(units, identifiers []string, rules []SenderRule) (*sdjournal.Jo
 	if err != nil {
 		return nil, fmt.Errorf("opening journal: %w", err)
 	}
-	groups := journalMatchGroups(units, identifiers, rules)
+	if err = addJournalMatches(j, journalMatchGroups(units, identifiers, rules)); err != nil {
+		_ = j.Close()
+		return nil, err
+	}
+	return j, nil
+}
+
+func addJournalMatches(j *sdjournal.Journal, groups [][]string) error {
 	for i, group := range groups {
 		for _, match := range group {
-			if err = j.AddMatch(match); err != nil {
-				_ = j.Close()
-				return nil, fmt.Errorf("AddMatch %s: %w", match, err)
+			if err := j.AddMatch(match); err != nil {
+				return fmt.Errorf("AddMatch %s: %w", match, err)
 			}
 		}
 		if i == len(groups)-1 {
 			continue
 		}
-		if err = j.AddDisjunction(); err != nil {
-			_ = j.Close()
-			return nil, fmt.Errorf("AddDisjunction: %w", err)
+		if err := j.AddDisjunction(); err != nil {
+			return fmt.Errorf("AddDisjunction: %w", err)
 		}
 	}
-	return j, nil
+	return nil
 }
 
 // ReadJournalTail returns the newest n entries of the units and identifiers
