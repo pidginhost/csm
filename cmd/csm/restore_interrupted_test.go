@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -237,5 +238,60 @@ func TestInterruptedRestoreKeepsTheOldLearningDirectory(t *testing.T) {
 		if got, err := os.ReadFile(filepath.Join(parent, name)); err != nil || string(got) != want {
 			t.Errorf("%s = %q, %v; want %q", name, got, err, want)
 		}
+	}
+}
+
+// A failed restore must not leave the list that would finish it: the next
+// start would delete old files that were just put back.
+func TestFailedRestoreLeavesNoList(t *testing.T) {
+	for _, tc := range []string{"a pipe among the old files", "an old file is lost"} {
+		t.Run(tc, func(t *testing.T) {
+			src, dst := filepath.Join(t.TempDir(), "state"), filepath.Join(t.TempDir(), "state")
+			settledRestoreHost(t, src, restoreLedgerT0, "archive")
+			settledRestoreHost(t, dst, restoreLedgerT0.Add(time.Hour), "target")
+			// "aaa" is replaced before the failure, "zzz" is only on the target.
+			for name, dir := range map[string]string{"aaa/new": src, "aaa/old": dst, "zzz": dst} {
+				path := filepath.Join(dir, name)
+				if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte("x"), 0o600)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc == "a pipe among the old files" {
+				if err := syscall.Mkfifo(filepath.Join(dst, "aaa", "pipe"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			archive := filepath.Join(t.TempDir(), "backup.tar.gz")
+			if err := WriteBackupArchive(archive, BackupSources{StateDir: src}); err != nil {
+				t.Fatal(err)
+			}
+			moved := ""
+			renameRestorePath = func(from, to string) error {
+				if from == filepath.Join(dst, "aaa") {
+					moved = to
+				}
+				if to == filepath.Join(dst, "firewall") {
+					if tc == "an old file is lost" {
+						if err := os.RemoveAll(moved); err != nil {
+							t.Fatal(err)
+						}
+					}
+					renameRestorePath = os.Rename
+					return errors.New("injected install failure")
+				}
+				return os.Rename(from, to)
+			}
+			t.Cleanup(func() { renameRestorePath = os.Rename })
+			if err := RestoreBackupArchive(archive, BackupSources{StateDir: dst}); err == nil || !strings.Contains(err.Error(), "injected install failure") {
+				t.Fatalf("restore = %v", err)
+			}
+			wantRestoreHost(t, dst, "target")
+			if _, err := os.Stat(filepath.Join(dst, "zzz")); err != nil {
+				t.Fatalf("the next start removed an old file: %v", err)
+			}
+			if _, err := os.Lstat(filepath.Join(dst, "aaa", "pipe")); tc == "a pipe among the old files" && err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

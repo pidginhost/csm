@@ -448,9 +448,10 @@ func commitBackupRestore(staged stagedBackupRestore, dst BackupSources) error {
 		}
 		replacements = append(replacements, restoreReplacement{prepared: prepared, target: item.target, deleteOnly: item.deleteOnly, keepOld: item.keepOld})
 	}
+	unfinished := false
 	defer func() {
 		for _, replacement := range replacements {
-			if replacement.prepared != "" {
+			if replacement.prepared != "" && !unfinished {
 				_ = os.RemoveAll(replacement.prepared)
 			}
 		}
@@ -476,7 +477,9 @@ func commitBackupRestore(staged stagedBackupRestore, dst BackupSources) error {
 			listed = true
 		}
 		if err := replacements[i].install(); err != nil {
-			return errors.Join(err, undoRestore(replacements[:i+1], listDir, listed))
+			undoErr := undoRestore(replacements[:i+1], listDir, listed)
+			unfinished = errors.Is(undoErr, errRestoreNotUndone)
+			return errors.Join(err, undoErr)
 		}
 	}
 	for _, replacement := range replacements {
@@ -560,6 +563,10 @@ func restoreSteps(replacements []restoreReplacement, stateDir string) []csmstore
 	return append(steps, old...)
 }
 
+// errRestoreNotUndone leaves the restore to the next start, with every file it
+// needs in place.
+var errRestoreNotUndone = errors.New("the restore could not be undone; the next start of CSM finishes it")
+
 // undoRestore puts every begun target back. If it is killed or fails, the next
 // start goes on with putting them back, not with the restore.
 func undoRestore(replacements []restoreReplacement, stateDir string, listed bool) error {
@@ -577,6 +584,13 @@ func undoRestore(replacements []restoreReplacement, stateDir string, listed bool
 		}
 	}
 	err := csmstore.SaveReplaceList(stateDir, steps)
+	if err != nil {
+		// The list that finishes the restore would delete old files after
+		// they were put back.
+		if dropErr := csmstore.DropReplaceList(stateDir); dropErr != nil {
+			return errors.Join(errRestoreNotUndone, err, dropErr)
+		}
+	}
 	if rollbackErr := rollbackRestoreReplacements(replacements); rollbackErr != nil || err != nil {
 		return errors.Join(err, rollbackErr)
 	}

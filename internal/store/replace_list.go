@@ -228,7 +228,7 @@ func syncTree(path string) error {
 			return err
 		}
 		if !entry.IsDir() && !entry.Type().IsRegular() {
-			return fmt.Errorf("%s is not a regular file", name)
+			return nil // putting old files back can meet a pipe
 		}
 		f, err := os.Open(name) // #nosec G304 G122 -- a private tree this restore prepared
 		if err != nil {

@@ -20,6 +20,7 @@ func TestExportDuringChangesIsOneMoment(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = j.Close() }()
+	j.db.NoSync = true // a power cut is not the subject
 	save := func(n int) error {
 		id := fmt.Sprintf("change-%04d", n)
 		if beginErr := j.BeginFirewallAction(journalRecord(id, ledgerT0.Add(time.Duration(n)*time.Second))); beginErr != nil {
