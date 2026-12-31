@@ -247,6 +247,58 @@ func TestReloadDuringALookup(t *testing.T) {
 	}
 }
 
+// A reader that is slow but never fails must not hold up a log reader line
+// after line, and a normal start or many quick answers must not count as slow.
+func TestSlowReaderDoesNotHoldUpEveryLine(t *testing.T) {
+	for name, tc := range map[string]struct {
+		took  func(call int) time.Duration
+		lines int
+		most  time.Duration
+		all   bool // every line gets its answer
+	}{
+		"always slow": {func(int) time.Duration { return lookupWait - time.Millisecond }, 1000, maxSlowWait + lookupWait, false},
+		"slow start": {func(call int) time.Duration {
+			if call == 0 {
+				return lookupWait - time.Millisecond
+			}
+			return time.Millisecond
+		}, 1000, 3 * time.Second, true},
+		"quick": {func(int) time.Duration { return 5 * time.Millisecond }, 2000, 10 * time.Second, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := &lookupReader{}
+				db := Open(r, countryDir(t, "RO"))
+				defer db.Close()
+				call := 0
+				r.answer = func(ctx context.Context, _ *os.File, addrs []netip.Addr) ([]Info, error) {
+					time.Sleep(tc.took(call))
+					call++
+					return []Info{{IP: addrs[0].String(), Country: "RO"}}, ctx.Err()
+				}
+				began, unknown := time.Now(), 0
+				addr := netip.MustParseAddr("2001:db8::1")
+				for range tc.lines {
+					if db.Lookup(addr.String()).Unavailable {
+						unknown++
+					}
+					addr = addr.Next()
+				}
+				if waited := time.Since(began); waited > tc.most {
+					t.Errorf("%d lines waited %v, want at most %v", tc.lines, waited, tc.most)
+				}
+				if tc.all && unknown > 0 {
+					t.Errorf("%d lines got no answer", unknown)
+				}
+				time.Sleep(lookupPause)
+				if got := db.Lookup(addr.String()); got.Country != "RO" {
+					t.Errorf("after the pause: %+v", got)
+				}
+			})
+		})
+	}
+}
+
 func TestReloadKeepsTheDatabaseWithoutAReader(t *testing.T) {
 	dir := countryDir(t, "RO")
 	r := &lookupReader{}

@@ -55,6 +55,9 @@ type DB struct {
 	nextWarmUp  time.Time
 	failingFrom time.Time // zero while the reader works
 	answered    bool
+	// slowWait is the time slow answers took since slowFrom, up to slowTo.
+	slowWait         time.Duration
+	slowFrom, slowTo time.Time
 
 	rdapMu  sync.Mutex
 	rdapTTL map[string]rdapCacheEntry
@@ -80,6 +83,12 @@ const (
 	recoveryWait = 10 * time.Minute
 	// warmUpInterval spaces the starts that may end a pause early.
 	warmUpInterval = 5 * time.Minute
+	// slowAnswer is what a lookup may take without counting as slow: far more
+	// than the reader needs, so that many new addresses alone never add up.
+	slowAnswer = 100 * time.Millisecond
+	// maxSlowWait is how long slow answers may hold callers up within one
+	// lookupPause. A normal start of a worker stays below it.
+	maxSlowWait    = 2 * lookupWait
 	lookupTTL      = time.Hour
 	maxCachedInfos = 20000
 )
@@ -301,6 +310,9 @@ func (db *DB) LookupAll(ips []string) []Info {
 			}
 			delete(unknown, addr)
 		})
+		if err == nil {
+			err = db.checkPace(now)
+		}
 		if err != nil {
 			db.pause(err)
 		}
@@ -353,6 +365,30 @@ func (db *DB) ask(ctx context.Context, addrs []netip.Addr, found func(netip.Addr
 		db.mu.Unlock()
 	}
 	return nil
+}
+
+// checkPace returns an error when the answer to a lookup that began at began is
+// one slow answer too many: a reader can hold callers up without ever failing.
+func (db *DB) checkPace(began time.Time) error {
+	now := time.Now()
+	if now.Sub(began) < slowAnswer {
+		return nil
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if now.Sub(db.slowFrom) > lookupPause {
+		db.slowFrom, db.slowWait = began, 0
+	}
+	// Callers that waited together count once.
+	if began.Before(db.slowTo) {
+		began = db.slowTo
+	}
+	db.slowTo = now
+	if db.slowWait += now.Sub(began); db.slowWait < maxSlowWait {
+		return nil
+	}
+	db.slowWait = 0
+	return errors.New("answers take too long")
 }
 
 // pause stops asking the reader for a while after err.
