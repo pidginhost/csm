@@ -168,6 +168,7 @@ func autoKilled(t *testing.T, findings []alert.Finding) []int {
 	calls := withSimulatedProcessSignal(t)
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.KillProcesses = true, true
+	cfg.AutoResponse.DryRun = new(false)
 	AutoKillProcesses(context.Background(), cfg, findings)
 	return calls.signaled
 }

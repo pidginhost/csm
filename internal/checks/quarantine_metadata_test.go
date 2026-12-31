@@ -74,6 +74,7 @@ func TestQuarantineWritersPreserveOriginalMetadata(t *testing.T) {
 				reason = "detected test evidence"
 				cfg := &config.Config{StatePath: t.TempDir()}
 				cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+				cfg.AutoResponse.DryRun = new(false)
 				got := AutoQuarantineFiles(cfg, []alert.Finding{{Check: "backdoor_binary", Severity: alert.Critical, FilePath: path, Message: reason}})
 				if len(got) != 1 {
 					t.Fatalf("automatic quarantine actions=%v", got)

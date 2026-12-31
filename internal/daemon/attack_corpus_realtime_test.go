@@ -172,6 +172,7 @@ func runRealtimeSample(t *testing.T, s attackcorpus.Sample) attackcorpus.Outcome
 	if err != nil {
 		return fail(err)
 	}
+	cfg.AutoResponse.DryRun = new(false)
 
 	// The cPanel domain map lists the account, so the monitor's document roots
 	// come from this tree and never from the host's map.

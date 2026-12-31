@@ -25,6 +25,7 @@ func TestFileMonitorCurrentCfgPrefersReloadedActiveConfig(t *testing.T) {
 	startup := &config.Config{}
 	startup.AutoResponse.Enabled = true
 	startup.AutoResponse.QuarantineFiles = true
+	startup.AutoResponse.DryRun = new(false)
 
 	reloaded := &config.Config{}
 	config.SetActive(reloaded)

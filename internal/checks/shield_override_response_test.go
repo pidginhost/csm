@@ -21,7 +21,7 @@ func shieldResponseFixture(t *testing.T, settings string) (cfg *config.Config, i
 	site, wordfence := shieldOverrideSite(t)
 	state := filepath.Join(t.TempDir(), "state")
 	var err error
-	cfg, err = config.LoadBytes([]byte("state_path: " + state + "\nphp_shield:\n  enabled: true\nauto_response:\n  enabled: true\n  clean_htaccess: true\n" + settings))
+	cfg, err = config.LoadBytes([]byte("state_path: " + state + "\nphp_shield:\n  enabled: true\nauto_response:\n  enabled: true\n  clean_htaccess: true\n  dry_run: false\n" + settings))
 	if err != nil {
 		t.Fatal(err)
 	}

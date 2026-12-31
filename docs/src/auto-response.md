@@ -1,15 +1,15 @@
 # Auto-Response
 
-CSM can act on what it detects: block an attacking address, quarantine a malicious file, stop a malicious process, or suspend a compromised mailbox. Auto-response is off until you enable it, and automatic IP blocks then start in dry run. Use the [action log](action-log.md) to inspect recorded responses.
+CSM can act on what it detects: block an attacking address, quarantine a malicious file, stop a malicious process, or suspend a compromised mailbox. Auto-response is off until you enable it, and it then starts in dry run. Use the [action log](action-log.md) to inspect recorded responses.
 
 ## Turning it on
 
 1. Set `auto_response.enabled: true` and the switch for each action you want, such as `block_ips`, `quarantine_files` or `kill_processes`. See [Configuration](#configuration).
 2. For IP blocking, also set `firewall.enabled: true`.
-3. Leave `dry_run: true` at first and watch what CSM would block. See [Dry-run safety default](#dry-run-safety-default).
+3. Leave `dry_run: true` at first and watch what CSM would do. See [Dry-run safety default](#dry-run-safety-default).
 4. Set `dry_run: false` and run `systemctl reload csm`.
 
-Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mailbox suspensions, account mail holds, the removal of added setuid and setgid bits, the removal of new preload entries and applying lost hardening fixes again. File quarantine, cleaning and process termination act as soon as their switch is on, so leave those switches off while you evaluate the block policy. [Observe mode](observe-mode.md) disables automatic host remediation and integration updates.
+Dry run holds every action switched on under `auto_response`, except the few with [their own switch](#dry-run-safety-default). Findings and alerts continue. [Observe mode](observe-mode.md) disables automatic host remediation and integration updates.
 
 ## Actions
 
@@ -37,6 +37,7 @@ With `clean_database` on, CSM also removes confirmed malicious scripts from Word
 - When CSM cannot read the session list, an `auto_response` finding says that an attacker may still be logged in.
 - When CSM cannot read the option in the finding, an `auto_response` finding says that the script may still be there.
 - When CSM cannot back up or clean the option, or refuses to edit its content, an `auto_response` finding gives the reason. Remove the script by hand.
+- In [dry run](#dry-run-safety-default) CSM reads the database and changes nothing.
 
 ## Configuration
 
@@ -70,7 +71,8 @@ auto_response:
   virtual_patch_exposed_files: "off"
 
   # SAFETY DEFAULT: dry_run defaults to TRUE when this key is absent.
-  # Automatic IP blocks do not touch nftables. Admission keeps bounded
+  # Automatic response changes no file, process, database or cron job, and
+  # automatic IP blocks do not touch nftables. Admission keeps bounded
   # examples of successful capacity predictions, not every attempted block.
   # Manual operator commands (`csm firewall ...`) bypass dry-run and apply.
   # Flip to false only after verifying the policy in dry-run.
@@ -103,24 +105,43 @@ The full key list is in [Configuration](configuration.md).
 
 ## Dry-run safety default
 
-`auto_response.dry_run` is `true` when the key is absent. An operator who turns on `block_ips` without reviewing the policy gets a record of what would be blocked, and no block.
-
-Dry run is not a simulation mode for everything:
+`auto_response.dry_run` is `true` when the key is absent. An operator who turns on a response without reviewing it gets a record of what CSM would do, and none of the changes in the left column.
 
 | Covered by `dry_run` | Not covered |
 |----------------------|-------------|
-| Automatic IP and subnet blocks and related network enforcement | File quarantine and cleaning |
-| Exposed-file virtual patches in `auto` mode | Permission fixes on PHP files |
-| Mailbox suspensions and account mail holds | Process termination |
-| Removal of added setuid and setgid bits | Database cleanup (`clean_database`) and WP-Cron fixes (`fix_wp_cron`) |
-| Applying lost hardening fixes again | Sending visitors to the challenge page (follows `challenge.enabled`) |
+| Automatic IP and subnet blocks and related network enforcement | Sending visitors to the challenge page (`challenge.enabled`) |
+| File quarantine and cleaning, including loader lines in startup files and crontabs | Quarantine of infected mail (`email_av`) |
+| `.htaccess` cleaning and PHP Shield repairs | PHP relay freezing (`auto_response.php_relay`) and the mail forward guard, which have their own dry run |
+| Process termination, including `copy_fail_kill_process` | Mail login service restarts (`auto_response.mail_auth_recovery`) |
+| Permission fixes, including added setuid and setgid bits | AF_ALG marker repairs (`auto_response.disable_enforce_af_alg`) |
+| Database cleanup and session revocation (`clean_database`) | Web firewall rule updates |
+| WP-Cron fixes and updates to existing WP-Cron jobs (`fix_wp_cron`) | |
+| Exposed-file virtual patches in `auto` mode | |
+| Mailbox suspensions and account mail holds | |
 | Removal of new `/etc/ld.so.preload` entries | |
+| Applying lost hardening fixes again | |
 
-The actions in the right column follow their own `auto_response` switches. Manual firewall block commands bypass dry run. The firewall still checks their targets.
+Manual actions from the command line and the Web UI bypass dry run. The firewall still checks the targets of manual blocks.
 
 IP blocking needs `firewall.enabled: true`. With the firewall off nothing can apply a block, so `csm validate` warns when `auto_response.enabled` and `block_ips` are both on.
 
 ### What you see in dry run
+
+For files, processes, permissions, WP-Cron and databases, the [action log](action-log.md) gets a `dry_run` record of what CSM would have done:
+
+```bash
+csm actions --limit 200
+```
+
+- Each file, process, WordPress configuration or database target is recorded at most once a day while its finding stays open. The records start again after a restart of CSM.
+- CSM remembers up to 4096 targets a day. Past that number it records no new ones and logs a warning. Live responses do not use this memory.
+- The finding stays open. Previews never spend the [file action limits](#automatic-file-response-limits) available to live responses.
+- File previews share separate hourly counts for the host and each account. CSM uses the same limits to bound file reads for quarantine, cleaning, permission checks on PHP files, WP-Cron and automatic virtual patches. Other files can be checked on later scans.
+- CSM reads the file and applies the same checks as a live response. A file the cleaner would leave alone, a read-only file or a muted finding gives no record. A process CSM would refuse to stop gives none either.
+- A record is no promise. A live response can still refuse or fail, for example when the file changes or a limit is reached.
+- With `clean_database` on, the notice listing the session addresses is still sent. The cleanup preview names the option and omits the injected script address.
+
+`csm validate` names the switches that dry run holds.
 
 With the firewall on and outside observe mode, CSM forecasts eligible address, mail spray range and ASN crawl range blocks against the hourly ceiling and temporary block capacity. Status, `csm doctor` and the findings history show the forecast, with at most one summary a minute. `csm status --json` and `/api/v1/status` report how many forecast examples are stored. Whether each forecast block would have fitted is shown separately, in the forecast section of the status output.
 
@@ -140,6 +161,14 @@ Manual blocks appear in "Recently Blocked" and the firewall audit log even durin
 ### Going live
 
 Set `dry_run: false`, then run `systemctl reload csm`. The key can be reloaded without a restart, and a successful reload validates the config and records its new hash. If you plan a restart instead, run `csm rehash` once before restarting.
+
+Review the `dry_run` records first. Once live, CSM acts on findings that are still open:
+
+- The next report of a previewed file, process or database finding can trigger a live response, even if it was already queued. CSM checks the current evidence and suppressions without repeating the original alert.
+- A realtime finding needs another report, such as a file write or a scan. If CSM restarted since a database preview, the response can take up to a day.
+- Existing WP-Cron jobs are updated at the next start of CSM.
+
+Setting `dry_run: true` again stops pending changes even if the response is waiting for a file limit, checking a process or reading a database. If CSM already installed a new system cron job, it finishes the paired WordPress edit.
 
 When CSM goes live it purges the stored dry-run examples in the background. Status reports stale examples until the purge is complete. A daemon that starts live with examples left over purges them the same way. While dry run stays on, examples older than a week are dropped.
 
@@ -511,7 +540,7 @@ The [file scanners](detection-realtime.md) look at files on disk and do not depe
 
 ## Process termination
 
-CSM evaluates each eligible finding for termination once, whether a scan or alert delivery sees it first. A refused or failed attempt is not retried when the same finding reaches alert delivery. Realtime findings are evaluated too. A new detection, or a finding replayed from storage, gets a fresh evaluation.
+With `kill_processes` on and dry run off, CSM evaluates each eligible finding for termination once, whether a scan or alert delivery sees it first. A refused or failed attempt is not retried when the same finding reaches alert delivery. Realtime findings are evaluated too. A new detection, or a finding replayed from storage, gets a fresh evaluation.
 
 ### Signaling the right process
 
@@ -564,7 +593,7 @@ When CSM stops such a shell a second time within 24 hours for the same account, 
 
 This automatic scan checks suppression rules before acting on a critical finding. If a rule matches or CSM cannot read the rules, the scan leaves the file in place and explains why in the report. This uses no quarantine capacity. Unreadable rules share the [hourly pause notice](#suppression-rules-and-blocking) with scheduled scans. A scan you start with `--quarantine` still uses your explicit permission.
 
-The daily alert limit does not limit termination attempts. CSM tracks up to 4096 owners and forgets them when it restarts. Past that number, a new owner's shells are still stopped but not escalated until a tracked owner has gone a day without a stop.
+A stop that dry run only recorded does not count toward this. The daily alert limit does not limit termination attempts. CSM tracks up to 4096 owners and forgets them when it restarts. Past that number, a new owner's shells are still stopped but not escalated until a tracked owner has gone a day without a stop.
 
 ## File quarantine and cleaning
 
@@ -616,7 +645,7 @@ When responses pause:
 - Review the outstanding findings and recovery evidence before remediating by hand.
 - Do not delete the budget state to clear a pause. Repair the storage fault and let the reservations expire.
 
-These limits apply under the existing `enabled`, `quarantine_files` and `clean_htaccess` switches. `dry_run` does not preview file quarantine or cleaning.
+These limits apply under the existing `enabled`, `quarantine_files` and `clean_htaccess` switches. A [dry run](#dry-run-safety-default) uses no capacity.
 
 ### What is quarantined automatically
 
@@ -634,7 +663,7 @@ CSM checks the quarantine copy and updates the permissions, owner, group and mod
 
 ### Shell startup files and crontabs
 
-With `quarantine_files` on, CSM removes backdoor loader lines from a flagged shell startup file or user crontab. Only the lines described under [`shell_startup`](detection-critical.md#data--integrity) are removed. Every other line stays, and so do the owner and permissions.
+With `quarantine_files` on and dry run off, CSM removes backdoor loader lines from a flagged shell startup file or user crontab. Only the lines described under [`shell_startup`](detection-critical.md#data--integrity) are removed. Every other line stays, and so do the owner and permissions.
 
 - CSM saves the original under `/opt/csm/quarantine/pre_clean/` before editing. Review it before restoring. The Web UI can restore an absent startup file. For a user crontab, install the reviewed copy with `crontab -u USER BACKUP`.
 - A crontab flagged for any other reason is not changed automatically. Emptying it stays a manual fix.
@@ -684,12 +713,12 @@ Manual full scans leave cleaner refusals for review and do not report them as fa
 
 ### Permission fixes
 
-`auto_response.enforce_permissions` is off by default. It covers two findings:
+`auto_response.enforce_permissions` is off by default. It needs `dry_run: false` and covers two findings:
 
-- World-writable and group-writable PHP files are set to 644. Dry run does not apply to this fix.
-- Setuid and setgid bits on a packaged file that its [package does not ship](detection-deep.md#system-packages) are removed. This needs `dry_run: false`.
+- World-writable and group-writable PHP files are set to 644.
+- Setuid and setgid bits on a packaged file that its [package does not ship](detection-deep.md#system-packages) are removed.
 
-Automatic permission fixes dismiss the original finding after a successful fix, or after confirming the unsafe permission is already gone. A confirmation alone does not report a permission change.
+In live mode CSM dismisses the original finding after a successful fix or after confirming the unsafe permission is already gone. A confirmation alone does not report a permission change. Dry run always leaves the finding open.
 
 #### Added setuid and setgid bits
 
@@ -806,7 +835,7 @@ Whole-file quarantine rechecks the original content under the same protection as
 
 When CSM quarantines or cleans a file, it clears the alert state it kept for that file. If the file is detected there again, the finding is reported as new, not held back as a repeat. Dismissals remain in effect.
 
-CSM also remembers, for seven days, the content each quarantine or clean took away. A process that writes the same bytes back to the same path raises `removed_file_restored_realtime` (Critical). With `quarantine_files` on, CSM repeats the quarantine or cleaning. Automatic [directive cleaning](detection-deep.md#automatic-htaccess-cleaning) uses `clean_htaccess` independently of `quarantine_files`.
+CSM also remembers, for seven days, the content each quarantine or clean took away. A process that writes the same bytes back to the same path raises `removed_file_restored_realtime` (Critical). With `quarantine_files` on and dry run off, CSM repeats the quarantine or cleaning. Automatic [directive cleaning](detection-deep.md#automatic-htaccess-cleaning) uses `clean_htaccess` independently of `quarantine_files`.
 
 What counts as the file coming back:
 
@@ -830,7 +859,7 @@ The daemon keeps this memory across restarts, in a private file it owns. A damag
 
 #### Stopping the process that wrote the file back
 
-With `kill_processes` on, CSM also stops the process that wrote the file back, together with its parent processes of the same account, parents first, so a loop cannot start another writer.
+With `kill_processes` on and dry run off, CSM also stops the process that wrote the file back, together with its parent processes of the same account, parents first, so a loop cannot start another writer.
 
 It does so only when those processes trace back to the web server or run detached under init, the shape of a loop a webshell leaves behind. These are left running, and the file is still handled:
 

@@ -1965,6 +1965,7 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 	findings = d.store.ReconcileQueuedContent(currentFileReports(findings))
 	suppressions, rulesErr := d.store.SuppressionsForResponse()
 	responseCfg := checks.ResponseConfig(cfg, d.store)
+	checks.TrackResponsePreviews(responseCfg, findings)
 	d.preserveEscalationResponseProvenance(findings, suppressions)
 	// Keep decisions on the current reports through suppression and
 	// deduplication. Audit also contains decisions for superseded files.
@@ -2005,6 +2006,7 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 	// standing depends on the rules in effect just before admission.
 	d.revokeLoginStanding(findings)
 	d.revokeCompromisedStanding(findings)
+	var pending []alert.Finding
 	queueEscalations := func(responses []alert.Finding) {
 		for _, f := range responses {
 			if f.AutoFileResponseEvaluated {
@@ -2012,8 +2014,27 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 			}
 		}
 		candidates := checks.FilterRealtimePHPEscalations(responseCfg, escalationSources, func(reports []alert.Finding) []alert.Finding {
-			return filterUnsuppressedFindings(d.store, d.store.FilterNew(reports), suppressions)
+			fresh := d.store.FilterNew(reports)
+			// A repeated PHP report still needs a fresh verdict before
+			// its pending quarantine can run.
+			if len(pending) > 0 {
+				due := make(map[string]bool, len(pending))
+				for _, f := range pending {
+					due[f.Key()] = true
+				}
+				for _, f := range reports {
+					if due[f.Key()] {
+						fresh = append(fresh, f)
+					}
+				}
+			}
+			return filterUnsuppressedFindings(d.store, fresh, suppressions)
 		})
+		if checks.ResponseDryRun(responseCfg) {
+			for _, f := range candidates {
+				f.AutoResponsePreviewed.Store(true)
+			}
+		}
 		d.queuePHPEscalations(candidates)
 	}
 
@@ -2050,6 +2071,7 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 
 	// Filter through state - only new findings get alerted and logged
 	unfilteredNew := d.store.FilterNew(findings)
+	pending = checks.TakePreviewedResponses(responseCfg, d.store, remediable, unfilteredNew)
 	notifyNew := unfilteredNew
 	if len(suppressions) > 0 {
 		notifyNew = d.store.FilterNew(unsuppressed)
@@ -2091,7 +2113,7 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 	// once, whichever response held a mailbox back.
 	actions = append(actions, drainMailboxCapNotices()...)
 
-	if len(unfilteredNew) == 0 && len(notifyNew) == 0 && len(actions) == 0 {
+	if len(unfilteredNew) == 0 && len(notifyNew) == 0 && len(actions) == 0 && len(pending) == 0 {
 		queueEscalations(nil)
 		// A scan applies its own blocks and hands them over as findings,
 		// which the repeat filter may have judged seen.
@@ -2114,24 +2136,28 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 	// findings; nothing else hands this dispatcher a Critical auto_block.
 	d.observeBlocks(slices.Concat(findings, blockActions))
 
-	// Kill and quarantine only run on new, unsuppressed findings. The
-	// companion sweep is queued first so a file quarantined below is
-	// anchored from its live stat.
+	// A repeated report can still need its first live response. Keep it
+	// out of notification, history and companion sweep delivery.
+	responses := newFindings
+	if len(pending) != 0 {
+		responses = slices.Concat(newFindings, pending)
+	}
 	var killActions, quarantineActions []alert.Finding
 	if rulesErr == nil {
-		killActions = checks.AutoKillProcesses(d.scanContext(), responseCfg, newFindings)
+		killActions = checks.AutoKillProcesses(d.scanContext(), responseCfg, responses)
 	}
 	queueCompanionSweeps(newFindings)
 	if rulesErr == nil {
-		quarantineActions = checks.AutoQuarantineFiles(responseCfg, newFindings)
+		quarantineActions = checks.AutoQuarantineFiles(responseCfg, responses)
+		copy(newFindings, responses)
 	}
 	// A YARA match deferred to the batch may just have cleaned the file.
 	// Only an actual response evaluation covers a PHP candidate.
-	queueEscalations(newFindings)
+	queueEscalations(responses)
 	// Database response also reports WordPress session addresses without
 	// blocking them. Suppressions stop SQL writes and session revocation,
 	// but not that report.
-	dbActions := autoRespondDBMalware(responseCfg, unfilteredNew, mayChange)
+	dbActions := autoRespondDBMalware(responseCfg, slices.Concat(unfilteredNew, pending), mayChange)
 	for _, actions := range [][]alert.Finding{killActions, quarantineActions, dbActions} {
 		responseFindings = append(responseFindings, actions...)
 		newFindings = append(newFindings, filterUnsuppressedFindings(d.store, actions, suppressions)...)
@@ -2219,6 +2245,7 @@ func (d *Daemon) respondToInitialScan(cfg *config.Config, initialFindings []aler
 	d.noteFTPCustomers(initialFindings)
 	d.store.AppendHistory(initialAuditSources)
 	d.forgetRemovedFileAlerts(nil)
+	checks.TrackResponsePreviews(cfg, initialFindings)
 	unfilteredNew := d.store.FilterNew(initialFindings)
 	suppressions, rulesErr := d.store.SuppressionsForResponse()
 	responseCfg := checks.ResponseConfig(cfg, d.store)

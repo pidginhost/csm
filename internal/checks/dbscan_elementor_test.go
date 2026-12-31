@@ -75,6 +75,7 @@ func TestElementorPublishedPageScripts(t *testing.T) {
 	}
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanDatabase = true, true
+	cfg.AutoResponse.DryRun = new(false)
 	if actions := AutoRespondDBMalware(cfg, found); len(actions) != 0 {
 		t.Errorf("page review triggered %d automatic actions", len(actions))
 	}

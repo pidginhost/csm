@@ -176,6 +176,7 @@ func newPHPHost(t *testing.T) phpHost {
 	t.Cleanup(func() { quarantineExtraRoots = old })
 	h.cfg = &config.Config{AccountRoots: []string{h.site}}
 	h.cfg.AutoResponse.Enabled, h.cfg.AutoResponse.KillProcesses = true, true
+	h.cfg.AutoResponse.DryRun = new(false)
 	return h
 }
 

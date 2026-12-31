@@ -571,6 +571,7 @@ func TestCompanionReportsNeverRemediateUnmatchedFiles(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	cfg.AutoResponse.CleanHtaccess = true
 	got := sweepCompanions(context.Background(), cfg, anchorAt(t, path, time.Now()))
 	if len(got) != 1 || got[0].Check != "malware_companion_files" {

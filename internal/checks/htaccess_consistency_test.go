@@ -90,6 +90,7 @@ func TestHtaccessGenericFindingIsNotCleanedAutomatically(t *testing.T) {
 	path := writeHtaccess(t, root, "public_html", body)
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanHtaccess = true, true
+	cfg.AutoResponse.DryRun = new(false)
 	for _, check := range []string{"htaccess_injection", "htaccess_injection_realtime"} {
 		if actions := AutoCleanHtaccess(cfg, []alert.Finding{{Check: check, FilePath: path}}); len(actions) != 0 {
 			t.Errorf("%s automatic actions = %+v, want none", check, actions)
@@ -125,6 +126,7 @@ func TestHtaccessOversizedResponsesPreserveFile(t *testing.T) {
 	}
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanHtaccess = true, true
+	cfg.AutoResponse.DryRun = new(false)
 	findings, _ := AuditHtaccessFile(path)
 	if len(findings) != 1 {
 		t.Fatalf("oversized audit findings = %+v, want one coverage alert", findings)
@@ -168,6 +170,7 @@ func TestHtaccessAutoCleanLeavesGenericFindingsAlone(t *testing.T) {
 	path := writeHtaccess(t, root, "public_html", generic+"SecRuleEngine Off\n")
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanHtaccess = true, true
+	cfg.AutoResponse.DryRun = new(false)
 
 	actions := AutoCleanHtaccess(cfg, []alert.Finding{{Check: "htaccess_security_disabled", FilePath: path}})
 	if len(actions) != 1 || !strings.HasPrefix(actions[0].Message, "AUTO-CLEAN: ") {
@@ -206,6 +209,7 @@ func TestHtaccessHandlerAbuseIsCleanedNotQuarantined(t *testing.T) {
 	path := writeHtaccess(t, root, "public_html", kept+"AddHandler x-custom .suspected\n")
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+	cfg.AutoResponse.DryRun = new(false)
 	findings := []alert.Finding{{Severity: alert.Critical, Check: "htaccess_handler_abuse", FilePath: path}}
 
 	if actions := AutoQuarantineFiles(cfg, findings); len(actions) != 0 || findings[0].AutoFileResponseEvaluated {

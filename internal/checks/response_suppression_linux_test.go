@@ -152,6 +152,7 @@ func TestShellLoaderCleaningHonorsSuppressions(t *testing.T) {
 				home, spool := shellTestDir(t), shellTestDir(t)
 				withShellCleanRoots(t, home, spool)
 				cfg.AutoResponse.QuarantineFiles = true
+				cfg.AutoResponse.DryRun = new(false)
 				path := filepath.Join(home, "alice", ".bashrc")
 				if check == "suspicious_crontab" {
 					path = filepath.Join(spool, "alice")
@@ -344,6 +345,7 @@ func testHtaccessSuppression(t *testing.T, restored, before bool) {
 	t.Helper()
 	suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
 		cfg.AutoResponse.CleanHtaccess = true
+		cfg.AutoResponse.DryRun = new(false)
 		cfg.AutoResponse.QuarantineFiles = true
 		t.Cleanup(SetHtaccessBackupDirForTest(t.TempDir()))
 		homes := t.TempDir()
@@ -431,6 +433,7 @@ func TestWPCronMigrationHonorsSuppressions(t *testing.T) {
 		rec := &migrateCrontabMock{crontabs: map[string]string{"alice": legacy}, installs: map[string]string{}}
 		withMockCmd(t, rec.mock())
 		cfg.AutoResponse.FixWPCron = true
+		cfg.AutoResponse.DryRun = new(false)
 		cfg.Performance.WPCronFix = wpCronMigrateConfig().Performance.WPCronFix
 		rule(alert.Finding{Check: "perf_wp_cron", FilePath: "/home/alice/public_html/wp-config.php"})
 
@@ -453,6 +456,7 @@ func TestWPCronSuppressionWhileReadingCrontab(t *testing.T) {
 		path, root := wpCronTestEnv(t, sampleWPConfig)
 		cfg.AccountRoots = []string{root}
 		cfg.AutoResponse.FixWPCron = true
+		cfg.AutoResponse.DryRun = new(false)
 		cfg.Performance.WPCronFix = wpCronMigrateConfig().Performance.WPCronFix
 		rec := &crontabRecorder{}
 		cmd := rec.mock()
@@ -586,6 +590,7 @@ func TestScanUsesConfiguredBudgetWithOpenStoreRules(t *testing.T) {
 		home := shellTestDir(t)
 		withShellCleanRoots(t, home, shellTestDir(t))
 		cfg.AutoResponse.QuarantineFiles = true
+		cfg.AutoResponse.DryRun = new(false)
 		path := filepath.Join(home, "alice", ".bashrc")
 		writeShellTestFile(t, path, testLoaderMarker+"\n", 0o600)
 		f := alert.Finding{Check: "shell_startup_backdoor", Severity: alert.Critical, FilePath: path}
@@ -612,6 +617,7 @@ func TestScanUsesConfiguredBudgetWithOpenStoreRules(t *testing.T) {
 func permissionFixFinding(t *testing.T, cfg *config.Config) alert.Finding {
 	t.Helper()
 	cfg.AutoResponse.EnforcePermissions = true
+	cfg.AutoResponse.DryRun = new(false)
 	dir := t.TempDir()
 	withFixPermissionsAllowedRoots(t, dir)
 	path := filepath.Join(dir, "index.php")
@@ -723,6 +729,7 @@ func TestPreloadRulesDuringPackageCheck(t *testing.T) {
 		t.Run(when, func(t *testing.T) {
 			suppressionCases(t, func(t *testing.T, cfg *config.Config, st *state.Store, rule func(alert.Finding), kept, unreadable bool) {
 				cfg.AutoResponse.QuarantineFiles = true
+				cfg.AutoResponse.DryRun = new(false)
 				h := newPreloadHost(t)
 				captureActions(t)
 				calls := stubPreloadWorkerOn(t, debianHost)
@@ -920,6 +927,7 @@ func TestPrivilegeBitsWorkerWithPendingStatePath(t *testing.T) {
 func TestPrivilegeBitsRecheckRulesBeforeChmod(t *testing.T) {
 	suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
 		cfg.AutoResponse.EnforcePermissions = true
+		cfg.AutoResponse.DryRun = new(false)
 		const mode = 0o755 | os.ModeSetuid
 		path := packagedProgram(t, mode)
 		packageOwning(t, "100755", path)
@@ -950,6 +958,7 @@ func TestPrivilegeBitsRecheckRulesBeforeChmod(t *testing.T) {
 func TestProcessResponseRechecksSuppression(t *testing.T) {
 	suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
 		cfg.AutoResponse.KillProcesses = true
+		cfg.AutoResponse.DryRun = new(false)
 		withActionSink(t)
 		calls := withSimulatedProcessSignal(t)
 		withMockOS(t, &procMock{uid: "1001", exe: "/tmp/other", uptime: 1000, startTick: 1})
@@ -971,6 +980,7 @@ func TestProcessResponseRechecksSuppression(t *testing.T) {
 func TestProcessResponseRechecksRulesWithProcessHandle(t *testing.T) {
 	suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
 		cfg.AutoResponse.KillProcesses = true
+		cfg.AutoResponse.DryRun = new(false)
 		withActionSink(t)
 		calls := withSimulatedProcessSignal(t)
 		withMockOS(t, &procMock{uid: "1001", exe: "/tmp/other", uptime: 1000, startTick: 1})
@@ -997,6 +1007,7 @@ func TestDBResponseRechecksRulesAfterSessionQuery(t *testing.T) {
 		t.Run(check, func(t *testing.T) {
 			suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
 				cfg.AutoResponse.CleanDatabase = true
+				cfg.AutoResponse.DryRun = new(false)
 				withDatabaseCoverageInstalls(t, map[string]string{
 					"/home/alice/public_html/wp-config.php": databaseCoverageConfig("site"),
 				}, nil)
@@ -1043,6 +1054,7 @@ func TestDBResponseRechecksRulesAfterSessionQuery(t *testing.T) {
 func TestDBResponseRechecksRulesAfterOptionBackup(t *testing.T) {
 	suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
 		cfg.AutoResponse.CleanDatabase = true
+		cfg.AutoResponse.DryRun = new(false)
 		withDatabaseCoverageInstalls(t, map[string]string{
 			"/home/alice/public_html/wp-config.php": databaseCoverageConfig("site"),
 		}, nil)
@@ -1079,6 +1091,7 @@ func TestDBResponseRechecksRulesAfterOptionBackup(t *testing.T) {
 func TestDBResponseRechecksRulesAfterReadingObject(t *testing.T) {
 	suppressionCases(t, func(t *testing.T, cfg *config.Config, _ *state.Store, rule func(alert.Finding), kept, unreadable bool) {
 		cfg.AutoResponse.CleanDatabase = true
+		cfg.AutoResponse.DryRun = new(false)
 		db := withDBObjectsTempStore(t)
 		withMockOS(t, &mockOSWPConfig{schema: "alice_wp"})
 		f := maliciousObjectFinding()
@@ -1125,6 +1138,7 @@ func TestScanWithUnreadableRulesLeavesHostAlone(t *testing.T) {
 				var acted func() bool
 				if response == "kill" {
 					cfg.AutoResponse.KillProcesses = true
+					cfg.AutoResponse.DryRun = new(false)
 					withActionSink(t)
 					calls := withSimulatedProcessSignal(t)
 					withMockOS(t, &procMock{uid: "1001", exe: "/tmp/other", uptime: 1000, startTick: 1})

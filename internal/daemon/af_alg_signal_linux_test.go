@@ -76,6 +76,7 @@ func TestAFAlgReactionVerifiesAfterAcquiringHandle(t *testing.T) {
 			}
 			cfg := &config.Config{}
 			cfg.AutoResponse.CopyFailKillProcess = true
+			cfg.AutoResponse.DryRun = new(false)
 			notices := make(chan alert.Finding, 1)
 			reactToAFAlgEvent(cfg, ev, notices)
 			if len(notices) != 0 {
@@ -118,7 +119,9 @@ func TestAFAlgReactionFollowsReload(t *testing.T) {
 	for _, kill := range []bool{true, false} {
 		startup, live := &config.Config{}, &config.Config{}
 		startup.AutoResponse.CopyFailKillProcess = !kill
+		startup.AutoResponse.DryRun = new(false)
 		live.AutoResponse.CopyFailKillProcess = kill
+		live.AutoResponse.DryRun = new(false)
 		config.SetActive(live)
 		signals = 0
 		l := &AFAlgAuditListener{cfg: startup, alertCh: make(chan alert.Finding, 1)}

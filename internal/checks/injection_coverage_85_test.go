@@ -967,6 +967,7 @@ func TestAutoQuarantineFilesCleanPathNoInjection(t *testing.T) {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	findings := []alert.Finding{{
 		Severity: alert.Critical,
@@ -1009,6 +1010,7 @@ func TestAutoQuarantineFilesSkipsSymlinkTarget(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	findings := []alert.Finding{{
 		Severity: alert.Critical,
@@ -1031,6 +1033,7 @@ func TestAutoQuarantineFilesRealtimeSkipsBackdoor(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	findings := []alert.Finding{{
 		Severity: alert.Critical,
@@ -1058,6 +1061,7 @@ func TestAutoQuarantineFilesRealtimeQuarantinesDropper(t *testing.T) {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	findings := []alert.Finding{{
 		Severity: alert.Critical,
@@ -1090,6 +1094,7 @@ func TestAutoQuarantineFilesDirectoryQuarantine(t *testing.T) {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	findings := []alert.Finding{{
 		Severity: alert.Critical,
@@ -1124,6 +1129,7 @@ func TestAutoQuarantineFilesAllCheckTypesNonexistent(t *testing.T) {
 		cfg := &config.Config{}
 		cfg.AutoResponse.Enabled = true
 		cfg.AutoResponse.QuarantineFiles = true
+		cfg.AutoResponse.DryRun = new(false)
 
 		findings := []alert.Finding{{
 			Severity: alert.Critical,
@@ -1555,6 +1561,7 @@ func TestAutoFixPermissions_SkipsUnknownCheck(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.EnforcePermissions = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	findings := []alert.Finding{{
 		Check:   "some_other_check",
@@ -1570,6 +1577,7 @@ func TestAutoFixPermissions_NoPath(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.EnforcePermissions = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	findings := []alert.Finding{{
 		Check:   "world_writable_php",

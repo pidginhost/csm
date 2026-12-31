@@ -19,6 +19,7 @@ func TestProcessResponseDelivery(t *testing.T) {
 			sink := captureActionRecords(t)
 			cfg := &config.Config{StatePath: t.TempDir()}
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.KillProcesses = true, true
+			cfg.AutoResponse.DryRun = new(false)
 			d := suppressionTestDaemon(t, cfg, nil)
 			// A canceled context prevents any kernel signal. Each attempted
 			// response still records its outcome, exposing duplicate evaluation.

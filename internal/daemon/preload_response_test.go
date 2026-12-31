@@ -20,6 +20,7 @@ func preloadTestDaemon(t *testing.T) (*Daemon, chan alert.Finding) {
 	d := newTestDaemon(t)
 	cfg := *d.currentCfg()
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+	cfg.AutoResponse.DryRun = new(false)
 	d.cfg = &cfg
 	d.preloadChanges = make(chan alert.Finding, 1)
 	seen := make(chan alert.Finding, 8)

@@ -123,6 +123,8 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 		fix := "review active auto_prepend_file overrides in the listed files and preserve plugin and routing settings"
 		if !cfg.AutoResponse.Enabled || !cfg.AutoResponse.CleanHtaccess {
 			fix = "enable auto_response with clean_htaccess, or " + fix
+		} else if cfg.AutoResponseDryRunEnabled() {
+			fix = "set auto_response.dry_run: false, or " + fix
 		}
 		fixes = append(fixes, fix)
 	}

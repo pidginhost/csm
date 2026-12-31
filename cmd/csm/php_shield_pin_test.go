@@ -118,6 +118,7 @@ func TestPHPShieldPinDoctor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, _ := setupShieldCoverageDoctor(t, shieldContent, true)
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanHtaccess = tc.cleanup, tc.cleanup
+			cfg.AutoResponse.DryRun = new(false)
 			withShieldPin(t, []string{"/home", "/home2"}, nil)
 			if _, _, err := writePHPShieldIniFiles(tc.pinned); err != nil {
 				t.Fatal(err)
@@ -180,6 +181,7 @@ func TestShieldUpgradeDoesNotPin(t *testing.T) {
 func TestPHPShieldPinDoctorMissingVersion(t *testing.T) {
 	cfg, dir := setupShieldCoverageDoctor(t, shieldContent, true)
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanHtaccess = true, true
+	cfg.AutoResponse.DryRun = new(false)
 	withShieldPin(t, []string{"/home"}, nil)
 	if _, _, err := writePHPShieldIniFiles([]string{"/home"}); err != nil {
 		t.Fatal(err)

@@ -84,6 +84,7 @@ func TestCustomAccountRootsInSystemdService(t *testing.T) {
 	server := newRestoreServer(t)
 	server.cfg.AccountRoots = []string{root}
 	server.cfg.AutoResponse.Enabled, server.cfg.AutoResponse.QuarantineFiles = true, true
+	server.cfg.AutoResponse.DryRun = new(false)
 	t.Setenv("TMPDIR", root)
 	dir := t.TempDir()
 	quarantineAndRestore(t, server, dir, 1001, 1002)

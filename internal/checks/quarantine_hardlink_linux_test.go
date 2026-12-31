@@ -147,6 +147,7 @@ func TestQuarantineCallersTreatRemainingLinksAsCompleted(t *testing.T) {
 		cfg := &config.Config{StatePath: t.TempDir()}
 		cfg.AutoResponse.Enabled = true
 		cfg.AutoResponse.QuarantineFiles = true
+		cfg.AutoResponse.DryRun = new(false)
 
 		actions := AutoQuarantineFiles(cfg, []alert.Finding{{
 			Check: "webshell", Severity: alert.Critical, FilePath: src, Message: "linked dropper",

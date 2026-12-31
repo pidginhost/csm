@@ -1071,10 +1071,10 @@ var reviewedSafetyContracts = map[string]SafetyContract{
 		Limit:     "max_blocks_per_hour charges single-IP scan blocks and ASN-crawl subnets only; subnet-spray and netblock escalation subnets, and challenge-timeout, incident, spray and central-intel blocks, are not charged; single-IP deny limits do not provide an all-source or subnet ceiling",
 	},
 	"respond.clean_file": {
-		Authority: "automatic cleaning requires auto_response.enabled and non-observe mode; PHP cleaning is the supported batch quarantine alternative and also requires quarantine_files, as does removing loader lines from shell startup files and user crontabs; access-file cleaning instead requires clean_htaccess",
+		Authority: "automatic cleaning requires auto_response.enabled, dry_run off and non-observe mode; PHP cleaning is the supported batch quarantine alternative and also requires quarantine_files, as does removing loader lines from shell startup files and user crontabs; access-file cleaning instead requires clean_htaccess",
 		Identity:  "automatic cleaning checks the captured file identity and version; loader cleanup also compares the exchanged file with the saved original",
 		Recovery:  "a durable backup saves the original and its attributes before replacement; sync can fail after installation, and concurrent loader edits may require recovery from the recorded staging directory; failed cleaning does not escalate to quarantine",
-		Limit:     "shared host and account limits and host-wide failure pause; refused loader cleanups release their reservation; dry_run does not preview cleaning",
+		Limit:     "shared host and account limits and host-wide failure pause; refused loader cleanups release their reservation; dry_run records the cleaning once a day per file without making it or charging an attempt",
 	},
 	"respond.remove_preload_entry": {
 		Authority: "requires auto_response.enabled, quarantine_files, dry_run off and non-observe mode, checked by the daemon and again by the worker; a suppression rule for the finding leaves the file alone",
@@ -1083,10 +1083,10 @@ var reviewedSafetyContracts = map[string]SafetyContract{
 		Limit:     "one file and one worker at a time; an entry that stays or comes back is checked again every ten minutes, but goes off the list for a second answer only once for each library content, or once a day without a trustworthy answer",
 	},
 	"respond.quarantine_file": {
-		Authority: "automatic quarantine requires auto_response.enabled, quarantine_files and non-observe mode; the batch path selects eligible Critical findings and realtime signatures pass the high-confidence validator; directories and special files are refused by the automatic gate",
+		Authority: "automatic quarantine requires auto_response.enabled, quarantine_files, dry_run off and non-observe mode; the batch path selects eligible Critical findings and realtime signatures pass the high-confidence validator; directories and special files are refused by the automatic gate",
 		Identity:  "device/inode plus size and modification time are captured before reservation and rechecked after it and when opening the source; quarantine copies from the verified descriptor and checks again before removal; realtime PHP also pins ctime, holds an exclusive Linux lease on that descriptor through removal, and compares the scanned bytes under it",
 		Recovery:  "successful quarantine retains a recovery copy and owner, permissions and modification time for restore; failures can retain a copy or occur after source removal, so inspect action evidence before retrying",
-		Limit:     "shared persisted rolling-hour host and account attempt limits and a host-wide failure pause; pending actions hold failure capacity, and failed and interrupted attempts remain charged; dry_run does not preview file actions",
+		Limit:     "shared persisted rolling-hour host and account attempt limits and a host-wide failure pause; pending actions hold failure capacity, and failed and interrupted attempts remain charged; dry_run records the move once a day per file without making it or charging an attempt",
 	},
 }
 

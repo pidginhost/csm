@@ -110,6 +110,7 @@ func TestAutoKillProcesses_SkipsProcessStartedAfterTheFinding(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.KillProcesses = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	// The finding was raised at uptime 100; the process started at 500.
 	f := alert.Finding{

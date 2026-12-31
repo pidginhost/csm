@@ -169,6 +169,7 @@ func shellCleanConfig(t *testing.T) *config.Config {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	return cfg
 }
 
@@ -190,6 +191,7 @@ func TestAutoCleanShellLoadersRemovesOnlyLoaderLines(t *testing.T) {
 	}
 
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	findings := []alert.Finding{finding}
 	got := AutoCleanShellLoaders(cfg, findings)
 	if len(got) != 1 || got[0].Check != "auto_response" || !strings.Contains(got[0].Message, path) {

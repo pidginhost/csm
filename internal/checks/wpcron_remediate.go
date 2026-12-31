@@ -34,6 +34,8 @@ type WPCronFixOptions struct {
 	// Only automatic changes need a fresh decision after both locks and
 	// the crontab read. Once the job is installed, finish the paired edit.
 	mayChange func() bool
+	// preview reports the same changes without writing them.
+	preview bool
 }
 
 const (
@@ -46,6 +48,8 @@ const (
 	// wpCronJobMarker prefixes the managed crontab block for a given docroot.
 	wpCronJobMarker  = "# CSM WP-Cron "
 	wpCronStopMarker = "stop editing"
+
+	wpCronNothingToChange = "WP-Cron already disabled and system cron already present; no change needed"
 )
 
 var (
@@ -175,14 +179,21 @@ func FixDisableWPCronInRoots(path string, allowedRoots []string, opts WPCronFixO
 	if err != nil {
 		return RemediationResult{Error: fmt.Sprintf("system cron install failed: %v", err)}
 	}
+	// With no new job to pair the edit with, the config is still the
+	// first change. A reload can cancel it while we examine the crontab.
+	if !cronInstalled && opts.mayChange != nil && !opts.mayChange() {
+		return fixError(errFileResponseSuppressed)
+	}
 
 	if needsDefine {
 		target.original = data
-		if werr := writeCleanedFileAtomic(target, rewritten); werr != nil {
-			if cronInstalled {
-				return RemediationResult{Error: fmt.Sprintf("system cron installed but wp-config.php update failed: %v", werr)}
+		if !opts.preview {
+			if werr := writeCleanedFileAtomic(target, rewritten); werr != nil {
+				if cronInstalled {
+					return RemediationResult{Error: fmt.Sprintf("system cron installed but wp-config.php update failed: %v", werr)}
+				}
+				return RemediationResult{Error: werr.Error()}
 			}
-			return RemediationResult{Error: werr.Error()}
 		}
 		actions = append(actions, "disabled WP-Cron in wp-config.php")
 	}
@@ -195,7 +206,7 @@ func FixDisableWPCronInRoots(path string, allowedRoots []string, opts WPCronFixO
 		return RemediationResult{
 			Success:     true,
 			Action:      fmt.Sprintf("wp-cron already configured for %s", docroot),
-			Description: "WP-Cron already disabled and system cron already present; no change needed",
+			Description: wpCronNothingToChange,
 		}
 	}
 
@@ -510,6 +521,10 @@ func installUserWPCron(owner, docroot string, opts WPCronFixOptions) (bool, erro
 		buf.WriteString(want + "\n")
 	}
 
+	if opts.preview {
+		return true, nil
+	}
+
 	tmp, err := os.CreateTemp("", "csm-wpcron-*")
 	if err != nil {
 		return false, fmt.Errorf("create crontab spool: %v", err)
@@ -525,6 +540,9 @@ func installUserWPCron(owner, docroot string, opts WPCronFixOptions) (bool, erro
 	}
 
 	expected := append([]byte(nil), buf.Bytes()...)
+	if opts.mayChange != nil && !opts.mayChange() {
+		return false, errFileResponseSuppressed
+	}
 	preRecordCrontabSelfWrite(owner, expected)
 	// Run hides a timeout, and WP-Cron must stay on until the job exists.
 	if _, err := cmdExec.RunContext(context.Background(), "crontab", "-u", owner, tmpPath); err != nil {

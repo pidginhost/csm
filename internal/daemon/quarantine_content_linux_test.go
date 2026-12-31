@@ -21,6 +21,7 @@ func quarantineMonitor(t *testing.T) (*FileMonitor, string) {
 	t.Cleanup(checks.SetQuarantineDirForTest(filepath.Join(root, "quarantine")))
 	cfg := &config.Config{StatePath: root}
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+	cfg.AutoResponse.DryRun = new(false)
 	return &FileMonitor{cfg: cfg, alertCh: make(chan alert.Finding, 64)}, root
 }
 

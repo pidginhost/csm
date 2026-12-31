@@ -30,6 +30,7 @@ func TestStagingDirectoryFindingPresenceAndRemediation(t *testing.T) {
 	}
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+	cfg.AutoResponse.DryRun = new(false)
 	if got := AutoQuarantineFiles(cfg, []alert.Finding{finding}); len(got) != 0 {
 		t.Fatalf("staging warning auto-remediated: %+v", got)
 	}

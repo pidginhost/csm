@@ -100,6 +100,7 @@ func TestAFAlgBPFReactsToCoalescedEvents(t *testing.T) {
 	}
 	cfg := &config.Config{}
 	cfg.AutoResponse.CopyFailKillProcess = true
+	cfg.AutoResponse.DryRun = new(false)
 	ch := make(chan alert.Finding, 2)
 	a := newAFAlgBPF(nil, ch, cfg)
 	for _, pid := range []uint32{42, 43} {

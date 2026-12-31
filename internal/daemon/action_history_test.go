@@ -28,6 +28,7 @@ func TestAutomaticQuarantineIsInHistory(t *testing.T) {
 			_, restore := openTestBoltStore(t, cfg.StatePath)
 			defer restore()
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+			cfg.AutoResponse.DryRun = new(false)
 			root, err := filepath.EvalSymlinks(t.TempDir())
 			if err != nil {
 				t.Fatal(err)

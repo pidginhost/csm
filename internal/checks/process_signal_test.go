@@ -90,6 +90,7 @@ func TestAutoKillVerifiesCapturedProcess(t *testing.T) {
 			}
 			cfg := &config.Config{}
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.KillProcesses = true, true
+			cfg.AutoResponse.DryRun = new(false)
 			actions := AutoKillProcesses(ctx, cfg, []alert.Finding{{Check: "suspicious_process", PID: 4242, Severity: alert.Critical, Timestamp: when}})
 			if len(sink.records) != 1 || sink.records[0].Op != "respond.kill_process" {
 				t.Fatalf("kill records=%+v", sink.records)

@@ -21,6 +21,7 @@ func TestDerivedAggregatesNeverDispatchResponses(t *testing.T) {
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.BlockIPs = true
 	cfg.AutoResponse.KillProcesses = true
+	cfg.AutoResponse.DryRun = new(false)
 	cfg.AutoResponse.QuarantineFiles = true
 	cfg.AutoResponse.CleanHtaccess = true
 	blocker := &outcomeIPBlocker{outcome: firewall.BlockOutcomeLive}

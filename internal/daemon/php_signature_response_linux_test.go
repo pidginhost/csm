@@ -34,6 +34,7 @@ func phpSignatureEvent(t *testing.T, opts phpSignatureOptions) (*Daemon, []alert
 	_, restore := openTestBoltStore(t, cfg.StatePath)
 	t.Cleanup(restore)
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+	cfg.AutoResponse.DryRun = new(false)
 	root := t.TempDir()
 	t.Cleanup(checks.SetAccountHomeRootsForTest([]string{root}))
 	quarantine := filepath.Join(root, "quarantine")
@@ -283,6 +284,7 @@ func TestPHPSignatureReplayUsesBatchDecision(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			cfg, _ := emailRepeatSetup(t)
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+			cfg.AutoResponse.DryRun = new(false)
 			d := openRepeatDaemon(t, cfg)
 			root := t.TempDir()
 			t.Cleanup(checks.SetAccountHomeRootsForTest([]string{root}))

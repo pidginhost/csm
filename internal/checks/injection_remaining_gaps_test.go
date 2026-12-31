@@ -681,6 +681,7 @@ func TestAutoQuarantineFiles_SkipsRealtimeNonDropper(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	findings := []alert.Finding{{
 		Check: "signature_match_realtime", Severity: alert.Critical,
 		Message: "Signature match: some_rule", FilePath: "/home/alice/public_html/test.php", Details: "Category: info",
@@ -699,6 +700,7 @@ func TestAutoQuarantineFiles_ExercisesAllCheckTypes(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	for _, ct := range []string{
 		"backdoor_binary", "new_webshell_file", "obfuscated_php",
 		"suspicious_php_content", "phishing_page",
@@ -727,6 +729,7 @@ func TestAutoKillProcesses_StructuredPID(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.KillProcesses = true
+	cfg.AutoResponse.DryRun = new(false)
 	findings := []alert.Finding{{Check: "fake_kernel_thread", Severity: alert.Critical, PID: 99999, Message: "Fake kernel thread detected", Details: "Some details"}}
 	actions := AutoKillProcesses(context.Background(), cfg, findings)
 	if len(actions) != 0 || len(calls.requested) != 1 || calls.requested[0] != 99999 || len(calls.signaled) != 0 {
@@ -748,6 +751,7 @@ func TestAutoKillProcesses_SkipsPIDZeroOrOne(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.KillProcesses = true
+	cfg.AutoResponse.DryRun = new(false)
 	findings := []alert.Finding{{Check: "fake_kernel_thread", Severity: alert.Critical, PID: 1, Message: "PID 1"}}
 	actions := AutoKillProcesses(context.Background(), cfg, findings)
 	if len(actions) != 0 {
@@ -769,6 +773,7 @@ func TestAutoKillProcesses_SkipsEmptyUID(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.KillProcesses = true
+	cfg.AutoResponse.DryRun = new(false)
 	findings := []alert.Finding{{Check: "fake_kernel_thread", Severity: alert.Critical, PID: 12345, Message: "Fake thread"}}
 	actions := AutoKillProcesses(context.Background(), cfg, findings)
 	if len(actions) != 0 {

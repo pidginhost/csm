@@ -464,6 +464,7 @@ func TestAutoRespondDBMalware_IgnoresNonDBChecks(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.CleanDatabase = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	findings := []alert.Finding{
 		{Check: "wp_login_bruteforce", Message: "brute force from 1.2.3.4"},
@@ -481,6 +482,7 @@ func TestAutoRespondDBMalware_SkipsInvalidOptionName(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.CleanDatabase = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	findings := []alert.Finding{
 		{

@@ -277,7 +277,7 @@ Most YARA matches are findings for review. With [automatic quarantine](auto-resp
 - The file is at most 16 MiB. CSM must verify the same file, the whole contents, the bytes matched by the rule and any recorded site owner.
 - No ignored path or suppression rule covers the finding, and CSM can read the suppression rules.
 
-A match in an export, backup, message or documentation stays visible for review. A PHP example in a comment or string cannot by itself authorize a move. The automatic response shares the [file action limits](auto-response.md#automatic-file-response-limits) with other detectors. As with other file actions, `dry_run` does not prevent it.
+A match in an export, backup, message or documentation stays visible for review. A PHP example in a comment or string cannot by itself authorize a move. The automatic response shares the [file action limits](auto-response.md#automatic-file-response-limits) with other detectors. As with other file actions, it needs `dry_run: false`.
 
 WordPress core, plugin and theme files are cleaned in place, with the [same exceptions](auto-response.md#wordpress-files) as for other findings. Other files move to quarantine. If the file has other hard links, CSM replaces or removes only the detected name and reports the remaining links. Check those names separately.
 

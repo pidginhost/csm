@@ -17,6 +17,7 @@ func restoreResponseConfig(t *testing.T) *config.Config {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	return cfg
 }
 
@@ -160,6 +161,7 @@ func TestRestoredHtaccessRepeatsItsCleaner(t *testing.T) {
 		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
 			cfg, homes := restoreFileResponseFixture(t, "")
 			cfg.AutoResponse.CleanHtaccess = enabled
+			cfg.AutoResponse.DryRun = new(false)
 			withActionSink(t)
 			oldRoots, oldBackup := fixHtaccessAllowedRoots, htaccessBackupDirRoot
 			fixHtaccessAllowedRoots = []string{homes}

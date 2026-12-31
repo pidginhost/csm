@@ -38,6 +38,7 @@ func TestRequestAccountScanFollowsQuarantine(t *testing.T) {
 			cfg := &config.Config{}
 			cfg.AutoResponse.Enabled = true
 			cfg.AutoResponse.QuarantineFiles = tc.quarantineFiles
+			cfg.AutoResponse.DryRun = new(false)
 			cfg.Mode = tc.mode
 			prev := config.Active()
 			t.Cleanup(func() { config.SetActive(prev) })
@@ -64,6 +65,7 @@ func TestRespawnScanUsesAutomaticQuarantine(t *testing.T) {
 			cfg := &config.Config{}
 			cfg.AutoResponse.Enabled = true
 			cfg.AutoResponse.QuarantineFiles = mode != "enabled after enqueue"
+			cfg.AutoResponse.DryRun = new(false)
 			// Each case needs a distinct unavailable state root: refusal
 			// notices are deduplicated by state root across the process.
 			cfg.StatePath = filepath.Join(t.TempDir(), "unavailable")
@@ -107,6 +109,7 @@ func TestRespawnScanUsesAutomaticQuarantine(t *testing.T) {
 				next.AutoResponse.QuarantineFiles = false
 			case "enabled after enqueue":
 				next.AutoResponse.QuarantineFiles = true
+				next.AutoResponse.DryRun = new(false)
 			case "canceled":
 				if err := m.Cancel(id); err != nil {
 					t.Fatal(err)
@@ -150,6 +153,7 @@ func TestRespawnScanReportsUnreadableRules(t *testing.T) {
 	st, _ := openTestScanJobStores(t)
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+	cfg.AutoResponse.DryRun = new(false)
 	prev := config.Active()
 	t.Cleanup(func() { config.SetActive(prev) })
 	config.SetActive(cfg)
@@ -211,6 +215,7 @@ func TestRespawnScanHonorsSuppressions(t *testing.T) {
 			st, _ := openTestScanJobStores(t)
 			cfg := &config.Config{StatePath: st.Directory()}
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+			cfg.AutoResponse.DryRun = new(false)
 			if tc.name == "different state after reload" {
 				// Rules from the next start must not override the open store
 				// when the responder checks again before the move.

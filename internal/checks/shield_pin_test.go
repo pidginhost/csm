@@ -30,6 +30,7 @@ func TestShieldPinAllowed(t *testing.T) {
 	} {
 		cfg := &config.Config{}
 		cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanHtaccess = true, true
+		cfg.AutoResponse.DryRun = new(false)
 		tc.change(cfg)
 		if got := ShieldPinAllowed(cfg); got != tc.want {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)

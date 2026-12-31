@@ -141,6 +141,7 @@ func TestAutoKillProcesses_SkipsNonCritical(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.KillProcesses = true
+	cfg.AutoResponse.DryRun = new(false)
 	findings := []alert.Finding{
 		{Severity: alert.Warning, Check: "fake_kernel_thread", PID: 12345},
 		{Severity: alert.Critical, Check: "webshell", PID: 12346},
@@ -158,6 +159,7 @@ func TestAutoKillProcesses_SkipsRootProcess(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.KillProcesses = true
+	cfg.AutoResponse.DryRun = new(false)
 	findings := []alert.Finding{{Severity: alert.Critical, Check: "fake_kernel_thread", PID: 12345}}
 	if actions := AutoKillProcesses(context.Background(), cfg, findings); len(actions) != 0 {
 		t.Errorf("expected 0 for root, got %d", len(actions))
@@ -173,6 +175,7 @@ func TestAutoKillProcesses_SkipsSafeProcess(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.KillProcesses = true
+	cfg.AutoResponse.DryRun = new(false)
 	findings := []alert.Finding{{Severity: alert.Critical, Check: "fake_kernel_thread", PID: 12345}}
 	if actions := AutoKillProcesses(context.Background(), cfg, findings); len(actions) != 0 {
 		t.Errorf("expected 0 for safe, got %d", len(actions))
@@ -204,6 +207,7 @@ func TestAutoFixPermissions_SkipsNonMatching(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.EnforcePermissions = true
+	cfg.AutoResponse.DryRun = new(false)
 	actions, keys := AutoFixPermissions(cfg, []alert.Finding{{Check: "webshell"}})
 	if len(actions) != 0 || len(keys) != 0 {
 		t.Error("expected empty for non-matching check")

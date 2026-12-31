@@ -118,6 +118,7 @@ func TestRealtimeYARAMatchIsQuarantined(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fm, root := quarantineMonitor(t)
 			fm.cfg.AutoResponse.QuarantineFiles = !tt.disable
+			fm.cfg.AutoResponse.DryRun = new(false)
 			useYARARules(t, tt.match)
 			path := filepath.Join(root, "kit.php")
 			content := variedText(tt.size)

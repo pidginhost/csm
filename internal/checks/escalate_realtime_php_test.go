@@ -19,6 +19,7 @@ func escalationConfig() *config.Config {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	return cfg
 }
 

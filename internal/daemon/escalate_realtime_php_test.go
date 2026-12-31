@@ -24,6 +24,7 @@ func TestDispatchBatchRespondsToTheScheduledVerdictOfARealtimePHPFile(t *testing
 	defer restore()
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	root := t.TempDir()
 	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -85,6 +86,7 @@ func TestDispatchBatchDoesNotWaitForPHPAnalysis(t *testing.T) {
 	cfg, _ := emailRepeatSetup(t)
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	d := openRepeatDaemon(t, cfg)
 	release := make(chan struct{})
 	entered := make(chan struct{})
@@ -146,6 +148,7 @@ func TestDispatchBatchPHPEscalationEligibility(t *testing.T) {
 			cfg, _ := emailRepeatSetup(t)
 			cfg.AutoResponse.Enabled = true
 			cfg.AutoResponse.QuarantineFiles = true
+			cfg.AutoResponse.DryRun = new(false)
 			d := openRepeatDaemon(t, cfg)
 			f := alert.Finding{Severity: alert.Critical, Check: "obfuscated_php_realtime", FilePath: "/home/alice/public_html/x.php"}
 			batch := []alert.Finding{f}
@@ -177,6 +180,7 @@ func TestDispatchBatchEscalatesPHPBesideSignatureMatch(t *testing.T) {
 	cfg, _ := emailRepeatSetup(t)
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	d := openRepeatDaemon(t, cfg)
 	const path = "/home/alice/public_html/x.php"
 	d.dispatchBatch([]alert.Finding{
@@ -194,6 +198,7 @@ func TestWeakSignatureLeavesNewPHPFindingEligible(t *testing.T) {
 			cfg, hook := emailRepeatSetup(t)
 			cfg.AutoResponse.Enabled = true
 			cfg.AutoResponse.QuarantineFiles = true
+			cfg.AutoResponse.DryRun = new(false)
 			d := openRepeatDaemon(t, cfg)
 			path := filepath.Join(t.TempDir(), "x.php")
 			if err := os.WriteFile(path, []byte("<?php echo 1;"), 0600); err != nil {
@@ -293,6 +298,7 @@ func TestDispatchEscalatedPHPDoesNotRepeatScheduledResponse(t *testing.T) {
 	cfg, _ := emailRepeatSetup(t)
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	root := t.TempDir()
 	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -326,6 +332,7 @@ func TestPHPEscalationDoesNotInheritOtherCheckSuppression(t *testing.T) {
 	cfg, _ := emailRepeatSetup(t)
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	d := openRepeatDaemon(t, cfg)
 	if err := d.store.SaveSuppressions([]state.SuppressionRule{{Check: "signature_match_realtime"}}); err != nil {
 		t.Fatal(err)

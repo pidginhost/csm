@@ -35,6 +35,12 @@ func setAutoResponseLive(cfg *config.Config) {
 	cfg.AutoResponse.DryRun = &dryRun
 }
 
+func liveConfig() *config.Config {
+	cfg := &config.Config{}
+	setAutoResponseLive(cfg)
+	return cfg
+}
+
 type recordingIPBlocker struct {
 	blocked       []string
 	calls         []blockCall

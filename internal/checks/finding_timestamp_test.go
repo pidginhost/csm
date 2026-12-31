@@ -73,6 +73,7 @@ func TestAutoResponseFindingsStampTimestamp(t *testing.T) {
 		withMockOS(t, &procMock{uid: "1001", exe: "/tmp/evil", uptime: 1000, startTick: 10000})
 		cfg := &config.Config{}
 		cfg.AutoResponse.Enabled, cfg.AutoResponse.KillProcesses = true, true
+		cfg.AutoResponse.DryRun = new(false)
 		before := time.Now()
 		findings := AutoKillProcesses(context.Background(), cfg, []alert.Finding{{
 			Check: "suspicious_process", PID: 4242, Severity: alert.Critical, Timestamp: before.Add(-time.Second),
@@ -92,6 +93,7 @@ func TestAutoResponseFindingsStampTimestamp(t *testing.T) {
 		}
 		cfg := &config.Config{StatePath: t.TempDir()}
 		cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+		cfg.AutoResponse.DryRun = new(false)
 		before := time.Now()
 		findings := AutoQuarantineFiles(cfg, []alert.Finding{{
 			Check: "webshell", Severity: alert.Critical, FilePath: path,

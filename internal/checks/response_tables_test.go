@@ -248,6 +248,7 @@ func TestAutoQuarantineDispatchPerName(t *testing.T) {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	for _, name := range expectedAutoQuarantineChecks {
 		t.Run(name, func(t *testing.T) {
 			root, qdir := withResponseRoots(t)
@@ -294,6 +295,7 @@ func TestAutoQuarantineRealtimeAccepted(t *testing.T) {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	for _, category := range []string{"dropper", "webshell"} {
 		t.Run(category, func(t *testing.T) {
 			root, qdir := withResponseRoots(t)
@@ -343,6 +345,7 @@ func TestResponseCleaningFailurePerName(t *testing.T) {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	oldStore := storeQuarantineBackup
 	storeQuarantineBackup = func(string, []byte, QuarantineMeta, os.FileMode) error { return os.ErrPermission }
 	t.Cleanup(func() { storeQuarantineBackup = oldStore })
@@ -423,6 +426,7 @@ func TestPhantomNameHasNoResponse(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	finding := alert.Finding{Check: phantom, Severity: alert.Critical, FilePath: path, Message: "phantom", Details: "Category: webshell"}
 	if actions := AutoQuarantineFiles(cfg, []alert.Finding{finding}); len(actions) != 0 {
 		t.Errorf("automatic quarantine acted: %+v", actions)

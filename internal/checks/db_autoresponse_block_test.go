@@ -72,6 +72,7 @@ func TestHandleSiteurlHijack_ReportsSessionIPsWithoutBlocking(t *testing.T) {
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.BlockIPs = true
 	cfg.AutoResponse.CleanDatabase = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	blocker := &outcomeIPBlocker{outcome: firewall.BlockOutcomeLive}
 	swapBlocker(t, blocker)

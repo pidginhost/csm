@@ -135,7 +135,7 @@ Put overrides owned by automation in `/etc/csm/conf.d/*.yaml`; see [Configuratio
 ## Safety defaults
 
 - `mode: observe` keeps detection, correlation and alerting active. It skips automatic host remediation and integration updates, and it refuses a config that still enables a state-changing subsystem. See [Observe mode](docs/src/observe-mode.md).
-- Auto-response is off until enabled. Automatic IP and subnet blocking then starts in dry run until you set `auto_response.dry_run: false`. Dry run also covers mailbox suspensions and account mail holds. File cleanup and process termination follow their own switches.
+- Auto-response is off until enabled. It then starts in dry run: CSM records blocks, file cleanup, process termination, mailbox suspensions and other changes without making them until you set `auto_response.dry_run: false`.
 - Virtual patches for exposed files are off by default. Manual mode previews or applies them by hand. Automatic mode also needs auto-response and honors dry run.
 - BPF enforcement and PHP relay freezing have their own dry-run controls.
 
