@@ -188,6 +188,7 @@ func (d *Daemon) stopParseWorkers() {
 	default:
 	}
 	// Log readers look addresses up until they have drained.
+	d.closeGeoIP()
 	if geo, ok := d.geoipReader.(*parseworker.GeoIPReader); ok {
 		_ = geo.Stop()
 	}

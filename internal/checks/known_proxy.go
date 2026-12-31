@@ -1,10 +1,14 @@
 package checks
 
 import (
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
 
+	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/emailspool"
 )
@@ -63,22 +67,158 @@ func MayBeKnownProxy(addr string, cfg *config.Config) bool {
 	return proxy || !known
 }
 
+func (b *WebPeerBatch) mayBeKnownProxy(addr string, cfg *config.Config) bool {
+	var networks proxyNetworks
+	if b != nil {
+		networks = b.networks
+	}
+	proxy, known := networks.peer(addr, proxyASNs(cfg))
+	return proxy || !known && (b == nil || !b.recheck)
+}
+
 func proxyPeer(addr string, cfg *config.Config) (proxy, known bool) {
+	return proxyNetworks(nil).peer(addr, proxyASNs(cfg))
+}
+
+func proxyASNs(cfg *config.Config) []uint {
+	if cfg == nil {
+		return nil
+	}
+	return cfg.Thresholds.HTTPASNCrawlReverseProxyASNs
+}
+
+// A nil map permits a live lookup. A scan supplies its own answers and
+// must never call the worker under the automatic block lock.
+type proxyNetworks map[string]uint
+
+func (networks proxyNetworks) peer(addr string, asns []uint) (proxy, known bool) {
 	// ASN readers use address bytes and can discard a zone.
 	a, err := netip.ParseAddr(strings.TrimSpace(addr))
 	if err != nil || a.Zone() != "" {
 		return false, true
 	}
 	a = a.Unmap()
-	for _, p := range knownProxyPrefixes {
-		if p.Contains(a) {
-			return true, true
-		}
+	if builtinProxy(a) {
+		return true, true
 	}
 	h := asnLookup.Load()
-	if h == nil || cfg == nil || len(cfg.Thresholds.HTTPASNCrawlReverseProxyASNs) == 0 {
+	if h == nil || len(asns) == 0 {
 		return false, true
 	}
-	asn, _, known := h.fn(a.String())
-	return asn != 0 && slices.Contains(cfg.Thresholds.HTTPASNCrawlReverseProxyASNs, asn), known
+	if networks != nil {
+		asn, known := networks[a.String()]
+		return proxyNetwork(asns, asn), known
+	}
+	answer := h.lookup([]string{a.String()})[0]
+	return !answer.Interrupted && proxyNetwork(asns, answer.ASN), !answer.Interrupted
+}
+
+func builtinProxy(a netip.Addr) bool {
+	for _, p := range knownProxyPrefixes {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func proxyNetwork(asns []uint, asn uint) bool {
+	return asn != 0 && slices.Contains(asns, asn)
+}
+
+// scanNetworks resolves addresses once before the block state is locked.
+// The list of proxy ASNs can change during the scan, so retain the numbers
+// and check the live list at each decision. A missing answer is unknown.
+func scanNetworks(cfg *config.Config, findings []alert.Finding) proxyNetworks {
+	networks := make(proxyNetworks)
+	h := asnLookup.Load()
+	if h == nil {
+		return networks
+	}
+	add := func(raw string) {
+		a, err := netip.ParseAddr(strings.TrimSpace(raw))
+		if err == nil && a.Zone() == "" && !builtinProxy(a.Unmap()) {
+			networks[a.Unmap().String()] = 0
+		}
+	}
+	for i := range findings {
+		f := &findings[i]
+		if f.AutoIPResponseEvaluated {
+			continue
+		}
+		via := checkpolicy.ResponsePolicyFor(f.Check).Subnet
+		if via == 0 && !BlockableFinding(cfg, *f) {
+			continue
+		}
+		if mayRelayRequest(f.Check, f.Attribution, f.Observation.Producer) {
+			add(extractIPFromFinding(*f))
+		}
+		for _, c := range f.SprayConstituents {
+			if via == admission.EntryASNCrawl || mayRelayRequest(f.Check, c.Attribution, c.Observation.Producer) {
+				add(c.Address)
+			}
+		}
+	}
+	if len(networks) != 0 {
+		ips := slices.Collect(maps.Keys(networks))
+		for i, answer := range h.lookup(ips) {
+			if answer.Interrupted {
+				delete(networks, ips[i])
+			} else {
+				networks[ips[i]] = answer.ASN
+			}
+		}
+	}
+	return networks
+}
+
+// A replay or a challenge timeout can retain only the check. It can
+// still name a shared edge even when there is no evidence to mint.
+func mayRelayRequest(check string, attribution admission.Attribution, producer string) bool {
+	p := admission.ProducerID(producer)
+	if attribution != admission.AttributionUnknown && (attribution != admission.AttributionPeer || p != "") {
+		return mayBeProxyEdge(attribution, p)
+	}
+	switch checkpolicy.ResponsePolicyFor(check).Evidence {
+	case admission.FamilyHTTP, admission.FamilyPanel, admission.FamilyReputation:
+		return true
+	}
+	return producerMayRelay(p)
+}
+
+// Legacy can still act when admission is previewing or unavailable. Use
+// the address it would actually block and include proxies added by reload.
+func (b *WebPeerBatch) unresolvedFinding(f alert.Finding, cfg *config.Config) bool {
+	if !mayRelayRequest(f.Check, f.Attribution, f.Observation.Producer) {
+		return false
+	}
+	_, known := b.networks.peer(extractIPFromFinding(f), fallbackASNs(cfg))
+	return !known
+}
+
+// Only the presence of a list matters for an interrupted lookup.
+func fallbackASNs(cfg *config.Config) []uint {
+	if asns := proxyASNs(cfg); len(asns) > 0 {
+		return asns
+	}
+	return proxyASNs(config.Active())
+}
+
+func (b *WebPeerBatch) unresolvedRange(f alert.Finding, cidr string, cfg *config.Config) bool {
+	if len(f.SprayConstituents) == 0 {
+		return b.unresolvedFinding(f, cfg)
+	}
+	asns := fallbackASNs(cfg)
+	if len(asns) == 0 {
+		return false
+	}
+	crawl := checkpolicy.ResponsePolicyFor(f.Check).Subnet == admission.EntryASNCrawl
+	for _, c := range constituentsIn(f.SprayConstituents, cidr) {
+		if crawl || mayRelayRequest(f.Check, c.Attribution, c.Observation.Producer) {
+			if _, known := b.networks.peer(c.Address, asns); !known {
+				return true
+			}
+		}
+	}
+	return false
 }

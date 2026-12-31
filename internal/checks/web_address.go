@@ -15,21 +15,25 @@ import (
 // WebAddress keeps only the facts needed to check an address off the
 // alert path. A reload can require a peer read but cannot waive one.
 type WebAddress struct {
-	ip                   string
+	ip, check            string
 	at, seenAt, queuedAt time.Time
 	kind                 admission.Attribution
 	producer             admission.ProducerID
 	rewrite              *HTTPRewrite
 	trusted              []string
+	proxyASNs            []uint
 }
 
 func WebAddressFor(f alert.Finding) WebAddress {
-	w := WebAddress{ip: f.SourceIP, at: f.Observation.ObservedAt, seenAt: f.Timestamp, queuedAt: webPeerClock(),
+	w := WebAddress{ip: f.SourceIP, check: f.Check, at: f.Observation.ObservedAt, seenAt: f.Timestamp, queuedAt: webPeerClock(),
 		kind: f.Attribution, producer: admission.ProducerID(f.Observation.Producer)}
 	// HTTP checks remain web traffic when a scan or replay has lost the
 	// request. Only an observed HTTP peer can be matched to the peer log.
 	if w.kind != admission.AttributionHTTPPeer && checkpolicy.ResponsePolicyFor(f.Check).Evidence == admission.FamilyHTTP {
 		w.kind = admission.AttributionTrustedHTTPChain
+	}
+	if mayRelayRequest(w.check, w.kind, string(w.producer)) {
+		w.proxyASNs = proxyASNs(config.Active())
 	}
 	// Published settings are immutable. Keep the original trust decision's
 	// inputs so only the worker needs to enumerate the host's interfaces.
@@ -46,6 +50,15 @@ func WebAddressFor(f alert.Finding) WebAddress {
 // worker to verify the address before preparing admission evidence.
 func (w WebAddress) MayRewrite() bool {
 	return webServerAddress(w.kind, w.producer) && (w.rewrite == nil || w.rewrite.State != RewriteNone)
+}
+
+// PrepareQueuedRoot runs on the alert hook. Leave both network lookups
+// and peer log reads to Verify, including if policy changes mid-mint.
+func (w WebAddress) PrepareQueuedRoot(f alert.Finding) (admission.Evidence, error) {
+	if w.MayRewrite() {
+		return admission.Evidence{}, nil
+	}
+	return PrepareAdmissionRoot(f, &WebPeerBatch{networks: proxyNetworks{}, recheck: true})
 }
 
 // NeedsPeerLog checks both the queued settings and the live ones. A reload
@@ -89,8 +102,14 @@ func (r *WebPeerReads) batchFor(w WebAddress) *WebPeerBatch {
 // Verify returns the settled batch so central admission can use the same
 // read. A nil batch means this address needed no peer log.
 func (w WebAddress) Verify(reads *WebPeerReads) (*WebPeerBatch, error) {
-	if mayBeProxyEdge(w.kind, w.producer) && MayBeKnownProxy(w.ip, config.Active()) {
-		return nil, proxyPeerRefusal()
+	if mayRelayRequest(w.check, w.kind, string(w.producer)) {
+		asns := proxyASNs(config.Active())
+		if len(w.proxyASNs) != 0 && !slices.Equal(w.proxyASNs, asns) {
+			asns = slices.Concat(w.proxyASNs, asns)
+		}
+		if proxy, known := proxyNetworks(nil).peer(w.ip, asns); proxy || !known {
+			return nil, proxyPeerRefusal()
+		}
 	}
 	if !w.NeedsPeerLog() {
 		return nil, nil

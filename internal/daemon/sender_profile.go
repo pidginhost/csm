@@ -243,7 +243,7 @@ func sendCountry(cfg *config.Config, user, ip string, now time.Time) (country, n
 			return "", "", nil
 		}
 		// The login may predate a network database update or an upgrade.
-		if info, gateway := mailboxLocation(h.Webmail.IP); gateway != "" || info.Unavailable {
+		if info, gateway := mailboxLocation(h.Webmail.IP); gateway != "" || info.Unavailable || unplacedLogins.superseded(user, h.Webmail.At) {
 			return "", "", nil
 		}
 		return h.Webmail.Country, "", h.Webmail

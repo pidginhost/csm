@@ -24,13 +24,9 @@ const (
 // geoLookup resolves an IP through the daemon's GeoIP database, returning an
 // empty Info when no database is loaded. A variable so tests can drive the geo
 // detector without an mmdb file.
-var geoLookup = func(ip string) geoip.Info {
-	db := getGeoIPDB()
-	if db == nil {
-		return geoip.Info{}
-	}
-	return db.Lookup(ip)
-}
+var geoLookup = func(ip string) geoip.Info { return getGeoIPDB().Lookup(ip) }
+
+var geoLookupAll = func(ips []string) []geoip.Info { return getGeoIPDB().LookupAll(ips) }
 
 // parseDovecotLogLine handles Dovecot login lines from /var/log/maillog.
 // It tracks per-mailbox login countries and alerts on new-country logins.
@@ -90,15 +86,27 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 		info, network = mailboxLocation(ip)
 	}
 	country := info.Country
-	if info.Unavailable && record {
-		unplacedLogins.add(user, ip, at)
-	}
-	if country == "" && !webmail && network == "" {
-		return nil
-	}
 	now := logNow()
 	if at.After(now) {
 		at = now
+	}
+	if info.Unavailable {
+		if !record {
+			return nil
+		}
+		if !at.IsZero() {
+			unplacedLogins.add(user, ip, at, webmail)
+		}
+		// Invalidate an existing origin without creating empty history.
+		if !webmail {
+			return nil
+		}
+		if h, _ := db.GetGeoHistory(user); h.Webmail == nil {
+			return nil
+		}
+	}
+	if country == "" && !webmail && network == "" {
+		return nil
 	}
 	if at.IsZero() {
 		at, country, network = now, "", ""
@@ -151,9 +159,10 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 		}
 		// A newer unlocated session invalidates the last webmail origin.
 		if webmail && (h.Webmail == nil || !at.Before(h.Webmail.At)) {
-			h.Webmail = &store.WebmailLogin{IP: ip, Country: country, At: at, New: novel}
 			if info.Unavailable {
-				h.Webmail = nil // An unknown origin, not one without a country.
+				h.Webmail = nil
+			} else if !unplacedLogins.superseded(user, at) {
+				h.Webmail = &store.WebmailLogin{IP: ip, Country: country, At: at, New: novel}
 			}
 		}
 		return novel

@@ -115,8 +115,12 @@ var MailSprayBlockChecks = []string{"smtp_bruteforce", "mail_bruteforce", "mail_
 // respond asks admission for a response of kind to the address or prefix
 // f names, through via when it is set, and returns whether legacy must
 // leave the block to admission and whether admission accepted it to apply.
-func respond(kind admission.Kind, f alert.Finding, target string, via admission.Entry) (bool, bool) {
-	taken, accepted, _ := respondRoot(kind, f, target, via)
+func respond(kind admission.Kind, f alert.Finding, target string, via admission.Entry, batches ...*WebPeerBatch) (bool, bool) {
+	var peers *WebPeerBatch
+	if len(batches) > 0 {
+		peers = batches[0]
+	}
+	taken, accepted, _ := respondRoot(kind, f, target, via, peers)
 	return taken, accepted
 }
 
@@ -125,7 +129,7 @@ var errNoAdmission = errors.New("admission is not running")
 
 // respondRoot also returns why f's evidence did not mint, or nil when it
 // minted and was submitted.
-func respondRoot(kind admission.Kind, f alert.Finding, target string, via admission.Entry) (bool, bool, error) {
+func respondRoot(kind admission.Kind, f alert.Finding, target string, via admission.Entry, peers *WebPeerBatch) (bool, bool, error) {
 	a := getResponseAdmission()
 	if a == nil {
 		return false, false, errNoAdmission
@@ -137,7 +141,7 @@ func respondRoot(kind admission.Kind, f alert.Finding, target string, via admiss
 		executes = false
 		ttl = []time.Duration{f.BlockTTL}
 	}
-	e, err := mintResponse(a, kind, f, via, nil)
+	e, err := mintResponse(a, kind, f, via, peers)
 	if err != nil {
 		return taken(executes, kind, err, nil), false, err
 	}
@@ -267,7 +271,7 @@ func respondConstituents(f alert.Finding, cidr string, via admission.Entry, peer
 		constituents = slices.Clone(constituents)
 	}
 	if len(constituents) == 0 {
-		taken, _, mintErr := respondRoot(admission.KindBlockSubnet, f, cidr, via)
+		taken, _, mintErr := respondRoot(admission.KindBlockSubnet, f, cidr, via, peers)
 		return refusesTarget(mintErr) || taken && mintErr == nil
 	}
 	const kind = admission.KindBlockSubnet
@@ -331,6 +335,12 @@ func newestConstituentFirst(a, b alert.SprayConstituent) int {
 	return strings.Compare(a.Address, b.Address)
 }
 
+// ErrBlockNetworkUnavailable is a temporary refusal. It must not advance
+// an incident's block ladder or stand as evidence that the peer is a proxy.
+var ErrBlockNetworkUnavailable = fmt.Errorf("%w: %w", ErrBlockRefusedOnEvidence, &admission.Error{
+	Reason: admission.ReasonAttribution, Cause: admission.CauseProxyPeer, Detail: "cannot rule out a proxy during a network lookup interruption",
+})
+
 // respondDerived returns nil when legacy should apply the requested lifetime.
 // Admission previews longer temporary blocks and counts permanent requests
 // as rootless refusals. While live it owns final attribution refusals for
@@ -354,7 +364,16 @@ func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 		// guard so the correlator can latch a request to a protected address.
 		if err := req.finalRefusal(cfg); err != nil {
 			a.Refuse(admission.KindBlockIP, req.refusalFinding(), req.Entry, err)
+			if errors.Is(err, ErrBlockNetworkUnavailable) {
+				return err
+			}
 			return ErrBlockRefusedOnEvidence
+		}
+	} else if req.mayRelay() || admission.CauseOf(req.RootErr) == admission.CauseProxyPeer {
+		// During a lookup interruption a preview or a missing owner must
+		// not let the fallback block a possible edge.
+		if _, known := proxyPeer(req.IP, cfg); !known {
+			return ErrBlockNetworkUnavailable
 		}
 	}
 	// A configured proxy is protected even without an admission owner.
@@ -419,10 +438,19 @@ func (req ApplyBlockRequest) finalRefusal(cfg *config.Config) error {
 		return proxiedClientRefusal()
 	}
 	// A closed ingress can send even an eligible block directly to legacy.
-	if MayBeKnownProxy(req.IP, cfg) && (producerMayRelay(req.Root.Producer()) || mayBeProxyEdge(f.Attribution, admission.ProducerID(f.Observation.Producer))) {
-		return proxyPeerRefusal()
+	if req.mayRelay() {
+		if proxy, known := proxyPeer(req.IP, cfg); proxy {
+			return proxyPeerRefusal()
+		} else if !known {
+			return ErrBlockNetworkUnavailable
+		}
 	}
 	return nil
+}
+
+func (req ApplyBlockRequest) mayRelay() bool {
+	f := req.RootFinding
+	return producerMayRelay(req.Root.Producer()) || mayRelayRequest(req.originatingCheck(), f.Attribution, f.Observation.Producer)
 }
 
 // A challenge timeout can retain minted evidence without its source finding.
@@ -458,6 +486,12 @@ func PrepareAdmissionRoot(f alert.Finding, peers ...*WebPeerBatch) (admission.Ev
 	a := getResponseAdmission()
 	if a == nil {
 		return admission.Evidence{}, nil
+	}
+	// Incidents and challenge timeouts retain their root. Only a
+	// confirmed proxy can veto it permanently. The block itself must
+	// still pass the live network check in respondDerived.
+	if len(peers) == 0 {
+		return a.Mint(f, &WebPeerBatch{single: true, recheck: true})
 	}
 	return a.Mint(f, peers...)
 }

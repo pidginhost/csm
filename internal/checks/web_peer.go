@@ -312,22 +312,46 @@ var webPeers = newWebPeerIndex()
 // class: the same address is a direct peer; a trusted proxy or a known CDN
 // edge forwarded a client behind it; any other peer chose the address.
 func ObserveWebPeer(at time.Time, peer, client netip.Addr, cfg *config.Config) PeerVerdict {
+	return ClassifyWebPeer(at, peer, client, cfg).Record()
+}
+
+// WebPeerObservation can be discarded if trust in the log was revoked
+// while the reader waited for a network lookup.
+type WebPeerObservation struct {
+	at     time.Time
+	client netip.Addr
+	class  PeerVerdict
+}
+
+func ClassifyWebPeer(at time.Time, peer, client netip.Addr, cfg *config.Config) WebPeerObservation {
 	peer, client = peer.Unmap(), client.Unmap()
+	o := WebPeerObservation{at: at, client: client}
 	if peer == client {
-		webPeers.observe(at, client, PeerDirect)
-		return PeerDirect
+		o.class = PeerDirect
+		return o
 	}
 	proxies := config.TrustedProxies(cfg)
 	switch {
 	case proxies.Has(peer):
-		webPeers.observe(at, client, PeerProxied)
-	case proxies.Covers(peer) || KnownProxyPeer(peer.String(), cfg):
-		webPeers.observe(at, client, peerEdge)
+		o.class = PeerProxied
+	case proxies.Covers(peer):
+		o.class = peerEdge
 	default:
-		webPeers.observe(at, client, PeerForged)
-		return PeerForged
+		if edge, known := proxyPeer(peer.String(), cfg); edge {
+			o.class = peerEdge
+		} else if known {
+			o.class = PeerForged
+		}
 	}
-	return PeerProxied
+	return o
+}
+
+func (o WebPeerObservation) Record() PeerVerdict {
+	webPeers.observe(o.at, o.client, o.class)
+	if o.class == peerEdge {
+		return PeerProxied
+	}
+	return o.class
 }
 
 func (x *webPeerIndex) observe(at time.Time, client netip.Addr, class PeerVerdict) {
@@ -340,6 +364,12 @@ func (x *webPeerIndex) observe(at time.Time, client netip.Addr, class PeerVerdic
 	if x.observed%webPeerPruneEvery == 0 && x.newest.Sub(x.prunedAt) >= webPeerPruneInterval {
 		x.pruneLocked()
 		x.prunedAt = x.newest
+	}
+	if class == PeerUnknown {
+		// An unresolved relay is missing evidence for just this client.
+		// A direct visit must not outvote it or release a proxy-only range.
+		x.dropped.add(client, at)
+		return
 	}
 	if class == PeerDirect {
 		seen := x.direct[client]

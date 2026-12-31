@@ -44,12 +44,15 @@ type DB struct {
 	reader   Reader
 	dbDir    string
 	editions []string
+	lifetime context.Context
+	cancel   context.CancelFunc
 
-	mu      sync.Mutex
-	cityDB  *os.File
-	asnDB   *os.File
-	version int // counts reloads, so that no old answer enters the cache
-	cache   map[netip.Addr]cachedInfo
+	mu          sync.Mutex
+	cityDB      *os.File
+	asnDB       *os.File
+	nextVersion int // reloads can finish in a different order than they began
+	version     int
+	cache       map[netip.Addr]cachedInfo
 	// pausedUntil is when lookups ask the reader again after a failure.
 	pausedUntil time.Time
 	nextWarmUp  time.Time
@@ -122,7 +125,7 @@ var (
 // openFirst opens the first usable database of candidates. A configured
 // edition comes first: one that is no longer configured is no longer updated.
 // One the reader cannot be asked about yet is used too: an update has checked it.
-func (db *DB) openFirst(ctx context.Context, candidates []string) (*os.File, error) {
+func (db *DB) openFirst(ctx context.Context, candidates []string) (*os.File, bool, error) {
 	var errs []error
 	for _, want := range []bool{true, false} {
 		for _, edition := range candidates {
@@ -135,13 +138,8 @@ func (db *DB) openFirst(ctx context.Context, candidates []string) (*os.File, err
 			}
 			if err == nil {
 				_, err = db.reader.Lookup(ctx, f, nil, nil)
-				if err == nil {
-					db.mu.Lock()
-					db.answered = true
-					db.mu.Unlock()
-				}
 				if !errors.Is(err, ErrRefused) {
-					return f, nil
+					return f, err == nil, nil
 				}
 				err = fmt.Errorf("%s: %w", f.Name(), err)
 				_ = f.Close()
@@ -150,9 +148,9 @@ func (db *DB) openFirst(ctx context.Context, candidates []string) (*os.File, err
 		}
 	}
 	if len(errs) == 0 {
-		return nil, fmt.Errorf("none of %s found in %s", strings.Join(candidates, ", "), db.dbDir)
+		return nil, false, fmt.Errorf("none of %s found in %s", strings.Join(candidates, ", "), db.dbDir)
 	}
-	return nil, errors.Join(errs...)
+	return nil, false, errors.Join(errs...)
 }
 
 // Open opens the MaxMind databases in the given directory for reader: one for
@@ -172,8 +170,10 @@ func Open(reader Reader, dbDir string, editions ...string) *DB {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), openTimeout)
 	defer cancel()
-	db.cityDB, _ = db.openFirst(ctx, placeEditions)
-	db.asnDB, _ = db.openFirst(ctx, asnEditions)
+	var cityOK, asnOK bool
+	db.cityDB, cityOK, _ = db.openFirst(ctx, placeEditions)
+	db.asnDB, asnOK, _ = db.openFirst(ctx, asnEditions)
+	db.answered = cityOK || asnOK
 	for _, f := range []*os.File{db.cityDB, db.asnDB} {
 		if f != nil {
 			fmt.Fprintf(os.Stderr, "geoip: loaded %s\n", f.Name())
@@ -185,19 +185,26 @@ func Open(reader Reader, dbDir string, editions ...string) *DB {
 		return nil
 	}
 
+	db.lifetime, db.cancel = context.WithCancel(context.Background())
 	return db
 }
 
-// Close releases database resources.
+// Close stops background work and releases the databases. Lookups already
+// using their own descriptors may finish.
 func (db *DB) Close() {
 	if db == nil {
 		return
 	}
 	db.mu.Lock()
 	defer db.mu.Unlock()
+	if db.cancel != nil {
+		db.cancel()
+	}
 	_ = db.cityDB.Close() // Closing a nil file is an error, not a panic.
 	_ = db.asnDB.Close()
 	db.cityDB, db.asnDB = nil, nil
+	db.version++
+	clear(db.cache)
 }
 
 // Reload opens new databases and swaps them in atomically.
@@ -208,17 +215,34 @@ func (db *DB) Reload() error {
 		return fmt.Errorf("geoip: cannot reload nil DB")
 	}
 
-	// Open replacements before taking lock
-	ctx, cancel := context.WithTimeout(context.Background(), openTimeout)
+	db.mu.Lock()
+	if db.cityDB == nil && db.asnDB == nil {
+		db.mu.Unlock()
+		return os.ErrClosed
+	}
+	db.nextVersion++
+	version := db.nextVersion
+	db.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(db.lifetime, openTimeout)
 	defer cancel()
-	newCity, cityErr := db.openFirst(ctx, placeEditions)
-	newASN, asnErr := db.openFirst(ctx, asnEditions)
+	newCity, cityOK, cityErr := db.openFirst(ctx, placeEditions)
+	newASN, asnOK, asnErr := db.openFirst(ctx, asnEditions)
 
 	if cityErr != nil && asnErr != nil {
 		return fmt.Errorf("geoip: reload failed - city: %v, asn: %v", cityErr, asnErr)
 	}
 
 	db.mu.Lock()
+	closed := db.cityDB == nil && db.asnDB == nil
+	if closed || version < db.version {
+		db.mu.Unlock()
+		_, _ = newCity.Close(), newASN.Close()
+		if closed {
+			return os.ErrClosed
+		}
+		return nil
+	}
 	if newCity != nil {
 		_ = db.cityDB.Close()
 		db.cityDB = newCity
@@ -227,7 +251,8 @@ func (db *DB) Reload() error {
 		_ = db.asnDB.Close()
 		db.asnDB = newASN
 	}
-	db.version++
+	db.version = version
+	db.answered = db.answered || cityOK || asnOK
 	clear(db.cache)
 	db.mu.Unlock()
 
@@ -252,6 +277,16 @@ func OpenFresh(reader Reader, dbDir string, editions ...string) *DB {
 // No network calls. It takes at most lookupWait, and then Unavailable is set.
 func (db *DB) Lookup(ip string) Info {
 	return db.LookupAll([]string{ip})[0]
+}
+
+// HasASN distinguishes a reader outage from a host with only a place database.
+func (db *DB) HasASN() bool {
+	if db == nil {
+		return false
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	return db.asnDB != nil
 }
 
 // Interrupted reports whether an Unavailable answer is worth waiting for: the
@@ -295,27 +330,32 @@ func (db *DB) LookupAll(ips []string) []Info {
 		}
 		unknown[addr] = append(unknown[addr], i)
 	}
-	paused := now.Before(db.pausedUntil)
-	db.mu.Unlock()
 	if len(unknown) == 0 {
+		db.mu.Unlock()
 		return infos
 	}
-	if !paused {
-		ctx, cancel := context.WithTimeout(context.Background(), lookupWait)
-		defer cancel()
-		err := db.ask(ctx, slices.Collect(maps.Keys(unknown)), func(addr netip.Addr, info Info) {
-			for _, i := range unknown[addr] {
-				infos[i] = info
-				infos[i].IP = ips[i]
-			}
-			delete(unknown, addr)
-		})
+	if now.Before(db.pausedUntil) {
+		db.mu.Unlock()
+	} else {
+		// Pin the files in the same generation as the cache hits.
+		version := db.version
+		files, err := db.dupLocked()
+		db.mu.Unlock()
 		if err == nil {
-			err = db.checkPace(now)
+			addrs := slices.Collect(maps.Keys(unknown))
+			var answers []Info
+			answers, err = db.ask(files, addrs, now)
+			for j, info := range answers {
+				addr := addrs[j]
+				for _, i := range unknown[addr] {
+					infos[i] = info
+					infos[i].IP = ips[i]
+				}
+				delete(unknown, addr)
+			}
+			db.cacheAnswers(version, addrs, answers)
 		}
-		if err != nil {
-			db.pause(err)
-		}
+		db.finishLookup(version, now, err)
 	}
 	for _, at := range unknown {
 		for _, i := range at {
@@ -325,65 +365,83 @@ func (db *DB) LookupAll(ips []string) []Info {
 	return infos
 }
 
-// ask has the reader look up addrs, caches the answers and passes them to
-// found. Without addrs it only makes sure that the reader answers.
-func (db *DB) ask(ctx context.Context, addrs []netip.Addr, found func(netip.Addr, Info)) error {
-	db.mu.Lock()
-	city, cityErr := dupFile(db.cityDB)
-	asn, asnErr := dupFile(db.asnDB)
-	version := db.version
-	db.mu.Unlock()
-	// A reload closes the files. The copies stay usable.
-	defer func() { _, _ = city.Close(), asn.Close() }()
-	if err := errors.Join(cityErr, asnErr); err != nil {
-		return err
-	}
-	for first := true; first || len(addrs) > 0; first = false {
-		batch := addrs[:min(len(addrs), MaxLookupBatch)]
-		addrs = addrs[len(batch):]
-		began := time.Now()
-		got, err := db.reader.Lookup(ctx, city, asn, batch)
-		if err != nil {
-			return err
-		}
-		db.mu.Lock()
-		db.answered = true
-		// An answer asked for before the pause does not show that the reader
-		// works again.
-		if pausedAt := db.pausedUntil.Add(-lookupPause); !began.Before(pausedAt) {
-			db.pausedUntil = time.Time{}
-		}
-		// Nor does a slow one: a reader that only gives those would never
-		// count as failing for long.
-		if !db.failingFrom.IsZero() && time.Since(began) < slowAnswer {
-			db.failingFrom = time.Time{}
-			fmt.Fprintf(os.Stderr, "geoip: lookups work again\n")
-		}
-		if len(db.cache)+len(got) > maxCachedInfos {
-			// shortcut: drops every answer at once, keep the newest when hosts look up more addresses an hour
-			clear(db.cache)
-		}
-		until := time.Now().Add(lookupTTL)
-		for i, info := range got {
-			if version == db.version {
-				db.cache[batch[i]] = cachedInfo{info: info, until: until}
-			}
-			found(batch[i], info)
-		}
-		db.mu.Unlock()
-	}
-	return nil
+type lookupFiles struct{ city, asn *os.File }
+
+func (f lookupFiles) close() {
+	_, _ = f.city.Close(), f.asn.Close()
 }
 
-// checkPace returns an error when the answer to a lookup that began at began is
-// one slow answer too many: a reader can hold callers up without ever failing.
-func (db *DB) checkPace(began time.Time) error {
-	now := time.Now()
+func (db *DB) dupLocked() (lookupFiles, error) {
+	city, cityErr := dupFile(db.cityDB)
+	asn, asnErr := dupFile(db.asnDB)
+	files := lookupFiles{city, asn}
+	if err := errors.Join(cityErr, asnErr); err != nil {
+		files.close()
+		return lookupFiles{}, err
+	}
+	return files, nil
+}
+
+// ask returns the completed batches even if a later one fails. A canceled
+// worker call can still be reaping the process at the deadline. It owns
+// the duplicate descriptors until it returns, never the caller's results.
+func (db *DB) ask(files lookupFiles, addrs []netip.Addr, began time.Time) ([]Info, error) {
+	ctx, cancel := context.WithDeadline(context.Background(), began.Add(lookupWait))
+	defer cancel()
+	batches := make(chan []Info)
+	var readErr error // read only after the channel closes
+	go func() {
+		defer close(batches)
+		defer files.close()
+		for batch := range slices.Chunk(addrs, MaxLookupBatch) {
+			got, err := db.reader.Lookup(ctx, files.city, files.asn, batch)
+			if err != nil {
+				readErr = err
+				return
+			}
+			select {
+			case batches <- got:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	answers := make([]Info, 0, len(addrs))
+	for {
+		select {
+		case <-ctx.Done():
+			return answers, ctx.Err()
+		case batch, ok := <-batches:
+			if !ok {
+				return answers, errors.Join(readErr, ctx.Err())
+			}
+			answers = append(answers, batch...)
+		}
+	}
+}
+
+func (db *DB) cacheAnswers(version int, addrs []netip.Addr, answers []Info) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.version != version || len(answers) == 0 {
+		return
+	}
+	db.answered = true
+	until := time.Now().Add(lookupTTL)
+	for i, info := range answers {
+		if len(db.cache) >= maxCachedInfos {
+			clear(db.cache)
+		}
+		db.cache[addrs[i]] = cachedInfo{info: info, until: until}
+	}
+}
+
+// checkPaceLocked counts slow answers. A reader can hold callers up
+// without ever failing.
+func (db *DB) checkPaceLocked(began, now time.Time) error {
 	if now.Sub(began) < slowAnswer {
 		return nil
 	}
-	db.mu.Lock()
-	defer db.mu.Unlock()
 	if now.Sub(db.slowFrom) > lookupPause {
 		db.slowFrom, db.slowWait = began, 0
 	}
@@ -399,13 +457,25 @@ func (db *DB) checkPace(began time.Time) error {
 	return errors.New("answers take too long")
 }
 
-// pause stops asking the reader for a while after err.
-func (db *DB) pause(err error) {
+func (db *DB) finishLookup(version int, began time.Time, err error) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
+	if version != db.version {
+		return
+	}
 	now := time.Now()
-	// A lookup that began before the pause does not extend it. The worker start
-	// below may already be on its way to end it.
+	if err == nil {
+		err = db.checkPaceLocked(began, now)
+	}
+	if err == nil {
+		// Neither a slow answer nor a request made before the pause
+		// proves that the reader has recovered.
+		if !db.failingFrom.IsZero() && now.Sub(began) < slowAnswer && !began.Before(db.pausedUntil.Add(-lookupPause)) {
+			db.failingFrom = time.Time{}
+			fmt.Fprintf(os.Stderr, "geoip: lookups work again\n")
+		}
+		return
+	}
 	if !now.Before(db.pausedUntil) {
 		db.pausedUntil = now.Add(lookupPause)
 	}
@@ -418,11 +488,27 @@ func (db *DB) pause(err error) {
 	if !errors.Is(err, context.DeadlineExceeded) || now.Before(db.nextWarmUp) {
 		return
 	}
+	files, dupErr := db.dupLocked()
+	if dupErr != nil {
+		return
+	}
 	db.nextWarmUp = now.Add(warmUpInterval)
+	pause := db.pausedUntil
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), openTimeout)
+		defer files.close()
+		ctx, cancel := context.WithTimeout(db.lifetime, openTimeout)
 		defer cancel()
-		_ = db.ask(ctx, nil, nil) // A failure leaves the pause as it is.
+		if _, openErr := db.reader.Lookup(ctx, files.city, files.asn, nil); openErr != nil {
+			return
+		}
+		// Opening the files lets callers try again. Only a real answer
+		// can restart the recovery window.
+		db.mu.Lock()
+		if version == db.version && pause.Equal(db.pausedUntil) {
+			db.answered = true
+			db.pausedUntil = time.Time{}
+		}
+		db.mu.Unlock()
 	}()
 }
 

@@ -283,6 +283,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	if !cfg.AutoResponse.Enabled || !cfg.AutoResponse.BlockIPs {
 		return nil
 	}
+	peers := &WebPeerBatch{networks: scanNetworks(cfg, findings), single: true}
 	work := autoBlockQueues.acquire()
 	defer work.finish()
 	var pending firewall.PendingAudit
@@ -469,7 +470,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		}
 		// Admission checks standing before collateral. Legacy still applies
 		// its own guards when the handoff leaves the range here.
-		if respondConstituents(f, cidr, admission.EntryMailSubnet, nil) {
+		if respondConstituents(f, cidr, admission.EntryMailSubnet, peers) || peers.unresolvedRange(f, cidr, cfg) {
 			continue
 		}
 		if cidrIntersectsInfra(cidr, cfg.InfraIPs) {
@@ -548,7 +549,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		if challenge {
 			delete(pendingClaims, evaluatedBlock{alert.FindingID(f), ip})
 		} else {
-			if taken, accepted := respond(admission.KindBlockIP, f, ip, 0); taken {
+			if taken, accepted := respond(admission.KindBlockIP, f, ip, 0, peers); taken {
 				if accepted {
 					takenIPs[ip] = true
 					claim(ip, alert.FindingID(f), f.Check)
@@ -566,7 +567,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 				continue
 			}
 		}
-		if takenIPs[ip] {
+		if takenIPs[ip] || peers.unresolvedFinding(f, cfg) {
 			continue
 		}
 
@@ -627,7 +628,8 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	// already-blocked subnets; dry-run emits notices instead of blocking and
 	// consumes no budget.
 	if sb, ok := blocker.(subnetBlocker); ok {
-		peers := crawlPeerBatch(findings)
+		crawlPeers := crawlPeerBatch(findings)
+		crawlPeers.networks = peers.networks
 		tempban := parseExpiryWithDefault(cfg.AutoResponse.HTTPASNCrawlTempban, config.DefaultHTTPASNCrawlTempban)
 		for _, f := range findings {
 			work.progress()
@@ -638,7 +640,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 				work.progress()
 				// As for a mail spray, admission sees the range before
 				// legacy's own guards, so its collateral answer is recorded.
-				if respondConstituents(f, cidr, admission.EntryASNCrawl, peers) {
+				if respondConstituents(f, cidr, admission.EntryASNCrawl, crawlPeers) || peers.unresolvedRange(f, cidr, cfg) {
 					continue
 				}
 				if cidrIntersectsInfra(cidr, cfg.InfraIPs) {

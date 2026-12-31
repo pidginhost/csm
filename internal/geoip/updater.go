@@ -67,9 +67,13 @@ func Update(ctx context.Context, reader Reader, dbDir, accountID, licenseKey str
 }
 
 func updateEdition(ctx context.Context, reader Reader, client *http.Client, dbDir, accountID, licenseKey, edition, baseURL string) EditionResult {
+	if err := ctx.Err(); err != nil {
+		return EditionResult{Edition: edition, Status: "error", Err: err}
+	}
 	if reader == nil {
 		return EditionResult{Edition: edition, Status: "error", Err: errNoReader}
 	}
+	removeStaleStaging(dbDir)
 	url := fmt.Sprintf("%s/%s/download?suffix=tar.gz", baseURL, edition)
 	markerPath := filepath.Join(dbDir, ".last-modified-"+edition)
 	destPath := filepath.Join(dbDir, edition+".mmdb")
@@ -107,13 +111,13 @@ func updateEdition(ctx context.Context, reader Reader, client *http.Client, dbDi
 	remoteLM := headResp.Header.Get("Last-Modified")
 	// The marker says what was downloaded, not that the file is still usable.
 	if storedLM != "" && storedLM == remoteLM {
-		err = verifyFile(ctx, reader, destPath)
-		if err == nil {
+		missing, verifyErr := verifyFile(ctx, reader, destPath)
+		if verifyErr == nil {
 			return EditionResult{Edition: edition, Status: "up_to_date"}
 		}
 		// Only a missing or damaged file is worth another download.
-		if !errors.Is(err, ErrRefused) && !errors.Is(err, fs.ErrNotExist) {
-			return EditionResult{Edition: edition, Status: "error", Err: fmt.Errorf("check installed database: %w", err)}
+		if !missing && !errors.Is(verifyErr, ErrRefused) {
+			return EditionResult{Edition: edition, Status: "error", Err: fmt.Errorf("check installed database: %w", verifyErr)}
 		}
 	}
 
@@ -140,7 +144,6 @@ func updateEdition(ctx context.Context, reader Reader, client *http.Client, dbDi
 		return EditionResult{Edition: edition, Status: "error", Err: fmt.Errorf("download too large: %d bytes (max %d)", getResp.ContentLength, maxDownloadSize)}
 	}
 
-	removeStaleStaging(dbDir)
 	// A CLI update and the daemon can run together. Neither may touch the
 	// other's files.
 	staging, err := os.MkdirTemp(dbDir, stagingPrefix+"*")
@@ -152,7 +155,7 @@ func updateEdition(ctx context.Context, reader Reader, client *http.Client, dbDi
 	if err := unpackDownload(ctx, reader, getResp.Body, staging, mmdbTmpPath, edition); err != nil {
 		return EditionResult{Edition: edition, Status: "error", Err: fmt.Errorf("extract: %w", err)}
 	}
-	if err := verifyFile(ctx, reader, mmdbTmpPath); err != nil {
+	if _, err := verifyFile(ctx, reader, mmdbTmpPath); err != nil {
 		return EditionResult{Edition: edition, Status: "error", Err: fmt.Errorf("validate: %w", err)}
 	}
 
@@ -173,21 +176,67 @@ func updateEdition(ctx context.Context, reader Reader, client *http.Client, dbDi
 func removeStaleStaging(dbDir string) {
 	entries, _ := os.ReadDir(dbDir) // A folder that cannot be read fails the update next.
 	for _, e := range entries {
-		info, err := e.Info()
-		if err == nil && strings.HasPrefix(e.Name(), stagingPrefix) && time.Since(info.ModTime()) > staleStagingAge {
-			_ = os.RemoveAll(filepath.Join(dbDir, e.Name()))
+		suffix, ok := strings.CutPrefix(e.Name(), stagingPrefix)
+		if !ok || !e.IsDir() || suffix == "" || strings.Trim(suffix, "0123456789") != "" {
+			continue
 		}
+		info, err := e.Info()
+		if err != nil || time.Since(info.ModTime()) <= staleStagingAge {
+			continue
+		}
+		removeStagingFiles(filepath.Join(dbDir, e.Name()), info)
 	}
 }
 
-// verifyFile has reader check the database at path.
-func verifyFile(ctx context.Context, reader Reader, path string) error {
+// A similar name alone does not make an operator's folder disposable.
+// Remove only the regular files an update creates, never a subtree.
+func removeStagingFiles(path string, info fs.FileInfo) {
+	dir, err := os.OpenRoot(path)
+	if err != nil {
+		return
+	}
+	defer func() { _ = dir.Close() }()
+	current, err := dir.Stat(".")
+	if err != nil || !os.SameFile(info, current) {
+		return
+	}
+	entries, err := fs.ReadDir(dir.FS(), ".")
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		switch entry.Name() {
+		case "archive", "unpacked", "download.mmdb":
+			if !entry.Type().IsRegular() {
+				return
+			}
+		default:
+			return
+		}
+	}
+	for _, entry := range entries {
+		_ = dir.Remove(entry.Name())
+	}
+	_ = os.Remove(path)
+}
+
+// Only an open failure establishes that the database is missing. Starting
+// the reader can also fail with ErrNotExist.
+func verifyFile(ctx context.Context, reader Reader, path string) (missing bool, err error) {
+	if err = ctx.Err(); err != nil {
+		return false, err
+	}
 	db, err := openDatabase(path)
 	if err != nil {
-		return err
+		return errors.Is(err, fs.ErrNotExist), err
 	}
 	defer func() { _ = db.Close() }()
-	return reader.Verify(ctx, db)
+	err = reader.Verify(ctx, db)
+	// Shutdown can start after the reply while the worker is being reaped.
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	return false, err
 }
 
 // unpackDownload saves the archive in body and leaves its database at dest,
@@ -211,10 +260,16 @@ func unpackDownload(ctx context.Context, reader Reader, body io.Reader, staging,
 	if err != nil {
 		return err
 	}
-	err = reader.Unpack(ctx, archive, out, edition)
-	_ = out.Close()
+	err = errors.Join(reader.Unpack(ctx, archive, out, edition), out.Close(), ctx.Err())
 	if err != nil {
 		return err
+	}
+	st, err := unpacked.Stat()
+	if err != nil {
+		return err
+	}
+	if st.Size() == 0 || st.Size() > MaxDatabaseBytes {
+		return fmt.Errorf("invalid unpacked database size: %d bytes", st.Size())
 	}
 	_, _ = archive.Close(), os.Remove(archivePath) // Free the space before the copy.
 	// The worker may still hold the descriptor it wrote to. Check and install
