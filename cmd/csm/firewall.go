@@ -183,7 +183,11 @@ func decodeFirewallAck(raw json.RawMessage) (string, error) {
 // Multi-step commands must report the replies they received even if a
 // later step fails or sends an unreadable reply.
 func sendFirewallAck(cmd string, args any) (string, error) {
-	raw, err := sendControl(cmd, args)
+	return sendFirewallAckWithTimeout(cmd, args, controlReadTimeout)
+}
+
+func sendFirewallAckWithTimeout(cmd string, args any, readTimeout time.Duration) (string, error) {
+	raw, err := sendControlWithTimeout(cmd, args, readTimeout)
 	if err != nil {
 		return "", err
 	}
@@ -1109,10 +1113,10 @@ func fwSendIPFile(verb, cmd, reason, done string) {
 	var batchErr error
 	for i := 0; i < len(ips); i += batchSize {
 		end := min(i+batchSize, len(ips))
-		msg, sendErr := sendFirewallAck(cmd, control.FirewallFileArgs{
+		msg, sendErr := sendFirewallAckWithTimeout(cmd, control.FirewallFileArgs{
 			IPs:    ips[i:end],
 			Reason: reason,
-		})
+		}, controlReadTimeoutIPFile)
 		if sendErr != nil {
 			batchErr = sendErr
 			break
