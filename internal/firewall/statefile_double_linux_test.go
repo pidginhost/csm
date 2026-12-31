@@ -150,7 +150,10 @@ func (s stateFileStore) ReplaceFirewallState(expected uint64, state FirewallStat
 // sameTexts compares what JSON can change without an error: text and times.
 func sameTexts(a, b reflect.Value) bool {
 	if a.Type() == reflect.TypeFor[time.Time]() {
-		return a.Interface().(time.Time).Equal(b.Interface().(time.Time))
+		left, right := a.Interface().(time.Time), b.Interface().(time.Time)
+		_, leftOffset := left.Zone()
+		_, rightOffset := right.Zone()
+		return leftOffset == rightOffset && left.Equal(right)
 	}
 	switch a.Kind() {
 	case reflect.String:

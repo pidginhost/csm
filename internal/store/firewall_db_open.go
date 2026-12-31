@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/safepath"
 	bolt "go.etcd.io/bbolt"
 	bolterrors "go.etcd.io/bbolt/errors"
@@ -90,16 +91,24 @@ func openFirewallDB(dir *safepath.Dir, f *os.File, mode journalOpenMode) (j *Fir
 		// Pass the locked descriptor through to bbolt. Reopening by name
 		// would race another writer and lose the lock during replacement.
 		db, err = bolt.Open(f.Name(), 0o600, &bolt.Options{
-			ReadOnly: mode == journalReadOnly,
-			OpenFile: func(string, int, os.FileMode) (*os.File, error) { return f, nil },
+			ReadOnly:       mode == journalReadOnly,
+			NoFreelistSync: true,
+			OpenFile:       func(string, int, os.FileMode) (*os.File, error) { return f, nil },
 		})
 		if err == nil {
-			// Ask this first: a newer version may keep its journal in ways
-			// that look damaged here.
+			// Defer a missing freelist write to the first approved commit.
+			// Opening a newer format must leave every page untouched.
+			db.NoFreelistSync = false
 			err = db.View(checkFirewallFormat)
 		}
 		if err == nil && existing {
-			err = db.View(checkJournalRecords)
+			err = db.View(func(tx *bolt.Tx) error {
+				recordErr := checkJournalRecords(tx)
+				if damagedJournal(recordErr) && (tx.Bucket(firewallMetaBucket) != nil || hasFirewallRowBuckets(tx)) {
+					return fmt.Errorf("%w: cannot omit saved firewall state: %w", firewall.ErrStateCorrupt, recordErr)
+				}
+				return recordErr
+			})
 		} else if err == nil {
 			err = initJournal(db)
 		}

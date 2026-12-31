@@ -31,7 +31,7 @@ func (e *Engine) resumeLeaseLocked() error {
 	if ck == nil {
 		return nil
 	}
-	if ck.Lease.IsZero() || ck.BootID == "" || ck.SinceBoot < 0 {
+	if !ck.Valid() {
 		return errors.New("lease checkpoint is damaged: invalid checkpoint")
 	}
 	// Anchor before the boot read: its latency must not be given back

@@ -269,6 +269,9 @@ func lossyRows(t *testing.T, s *store) {
 		"port protocol":  func(st *firewall.FirewallState) { st.PortAllowed[0].Proto = bad },
 		"blocked offset": func(st *firewall.FirewallState) { st.Blocked[0].BlockedAt = odd },
 		"held offset":    func(st *firewall.FirewallState) { st.Blocked[4].Held.Until = odd },
+		"omitted offset": func(st *firewall.FirewallState) {
+			st.Blocked[4].Held.Until = time.Time{}.In(time.FixedZone("east", 3600))
+		},
 		"year past 9999": func(st *firewall.FirewallState) {
 			st.BlockedNet[0].ExpiresAt = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
 		},

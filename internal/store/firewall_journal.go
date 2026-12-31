@@ -41,11 +41,12 @@ var (
 // FirewallDB holds the action journal, the saved rows and the firewall clock
 // in one root-only file, so a fault in it cannot reach csm.db.
 type FirewallDB struct {
-	db     *bolt.DB
-	dir    string     // where the copies go; empty for an archive's database
-	rowsMu sync.Mutex // one change of the rows or the copies at a time
-	rows   atomic.Pointer[firewallRows]
-	copies firewallCopies
+	db      *bolt.DB
+	dir     string     // where the copies go; empty for an archive's database
+	rowsMu  sync.Mutex // one change of the rows or the copies at a time
+	rows    atomic.Pointer[firewallRows]
+	rowsErr error // a revision lookup must not advertise known corrupt rows
+	copies  firewallCopies
 }
 
 var _ firewall.Journal = (*FirewallDB)(nil)
@@ -54,7 +55,17 @@ func (j *FirewallDB) Close() error {
 	j.rowsMu.Lock()
 	defer j.rowsMu.Unlock()
 	j.rows.Store(nil)
+	j.rowsErr = nil
 	return j.db.Close()
+}
+
+func (j *FirewallDB) updateJournal(fn func(*bolt.Tx) error) error {
+	return j.db.Update(func(tx *bolt.Tx) error {
+		if err := checkFirewallFormat(tx); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
 }
 
 // A missing index entry can hide work from recovery or let a sweep drop it.
@@ -176,7 +187,7 @@ func (j *FirewallDB) BeginFirewallAction(rec firewall.JournalRecord) error {
 	if rec.Phase != firewall.JournalPlanned || !validJournalRecord(rec) {
 		return errors.New("invalid initial firewall action")
 	}
-	return j.db.Update(func(tx *bolt.Tx) error {
+	return j.updateJournal(func(tx *bolt.Tx) error {
 		if tx.Bucket(journalActions).Get([]byte(rec.Request.ID)) != nil {
 			return fmt.Errorf("firewall action %s already exists", rec.Request.ID)
 		}
@@ -221,7 +232,7 @@ func (j *FirewallDB) FinishFirewallAction(id, phase, detail string, at time.Time
 	default:
 		return rec, fmt.Errorf("%q is not a firewall action outcome", phase)
 	}
-	err = j.db.Update(func(tx *bolt.Tx) error {
+	err = j.updateJournal(func(tx *bolt.Tx) error {
 		if rec, err = readJournalRecord(tx, id); err != nil {
 			return err
 		}
@@ -266,7 +277,7 @@ func finishJournalRecord(tx *bolt.Tx, rec *firewall.JournalRecord, phase, detail
 }
 
 func (j *FirewallDB) AckFirewallAudit(id string, version uint64) error {
-	return j.db.Update(func(tx *bolt.Tx) error {
+	return j.updateJournal(func(tx *bolt.Tx) error {
 		rec, err := readJournalRecord(tx, id)
 		if err != nil || rec.Version != version || !rec.AuditPending {
 			return err
@@ -403,7 +414,7 @@ func listedJournalRecords(tx *bolt.Tx, list []byte) ([]firewall.JournalRecord, e
 // Sweep keeps the newest maxClosedFirewallActions settled, delivered actions.
 // A nonzero cutoff also drops older actions. Open undos pin their originals.
 func (j *FirewallDB) Sweep(before time.Time) (removed int, err error) {
-	err = j.db.Update(func(tx *bolt.Tx) error {
+	err = j.updateJournal(func(tx *bolt.Tx) error {
 		var drop [][]byte
 		kept := 0
 		c := tx.Bucket(journalOrder).Cursor()
@@ -487,7 +498,7 @@ func ArchiveJournalSource(statePath, output string) (os.FileInfo, error) {
 }
 
 func warnDamagedJournal(err error) bool {
-	if !damagedJournal(err) {
+	if !damagedJournal(err) || errors.Is(err, firewall.ErrStateCorrupt) {
 		return false
 	}
 	// A failed cleanup can accompany the structural error. Never turn
@@ -617,7 +628,7 @@ func DisarmFirewallJournalSnapshot(path string) error {
 	if err != nil {
 		return err
 	}
-	if err = disarmJournalFile(dir, f); damagedJournal(err) {
+	if err = disarmJournalFile(dir, f); damagedJournal(err) || errors.Is(err, firewall.ErrStateCorrupt) {
 		return fmt.Errorf("%w: %w", ErrCorruptArchive, err)
 	}
 	return err
@@ -627,6 +638,14 @@ func disarmJournalFile(dir *safepath.Dir, f *os.File) error {
 	copied, _, err := openFirewallDB(dir, f, journalSnapshot)
 	if err != nil {
 		return err
+	}
+	// Validate the actual snapshot, including a clock saved before the
+	// first rows. Older journal-only databases have neither.
+	if _, err = loadFirewallRows(copied.db); err == nil || errors.Is(err, firewall.ErrStateUninitialized) {
+		_, err = copied.ReadLeaseCheckpoint()
+	}
+	if err != nil {
+		return errors.Join(err, copied.Close())
 	}
 	// A write transaction rewrites the metadata even if it changes no rows.
 	var pending bool
@@ -643,7 +662,7 @@ func disarmJournalFile(dir *safepath.Dir, f *os.File) error {
 }
 
 func (j *FirewallDB) disarm(at time.Time) error {
-	return j.db.Update(func(tx *bolt.Tx) error {
+	return j.updateJournal(func(tx *bolt.Tx) error {
 		open, err := listedJournalRecords(tx, journalOpen)
 		if err != nil {
 			return err

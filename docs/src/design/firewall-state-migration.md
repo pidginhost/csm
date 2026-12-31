@@ -6,7 +6,9 @@ CSM plans to move firewall state from `state.json` to a separate bbolt database.
 
 The engine and `csm firewall lookup` still read `firewall/state.json`. The engine replaces it atomically and persists block intent before changing the kernel.
 
-The [firewall action journal](durable-action-lifecycle.md#the-firewall-journal) already uses its own database, `firewall/firewall.db`. The daemon's `csm.db` holds the admission ledger and any pending firewall settings rollback. A bbolt snapshot of the saved rows is implemented and tested, but the engine does not use it yet.
+The [firewall action journal](durable-action-lifecycle.md#the-firewall-journal) already uses its own database, `firewall/firewall.db`. It can also store the saved lists and lease clock. The engine still writes those to files. The daemon's `csm.db` holds the admission ledger and any pending firewall settings rollback.
+
+Backups and restores check the lists and clock in the database copy before closing pending actions. A database with just the journal or with a clock saved before the first list is valid. CSM refuses to change a newer database format.
 
 ## Target database
 
@@ -14,7 +16,9 @@ The saved rows will move into the journal's root-only database first, while the 
 
 ## Engine interface
 
-The engine will use a firewall state interface that hides bbolt transactions. The snapshot already preserves the order of blocked, allowed, subnet and per-port entries and checks revisions on replacement.
+The engine will use a firewall state interface that hides bbolt transactions. The store preserves order and duplicates in the blocked, allowed, subnet and per-port lists. It checks the saved revision in the write transaction. Saving the clock leaves that revision unchanged.
+
+If storage cannot confirm a commit, read the lists or clock again before deciding whether to retry. The new value may already be visible.
 
 The original subnet rows lacked expiry and used a different creation time. Loaders hid read and decode errors. The cutover must avoid both problems.
 

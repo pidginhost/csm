@@ -28,6 +28,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- Backups and restores stop if the firewall database contains damaged address lists, an invalid clock or an unsupported format.
 - One domain name that CSM cannot decode no longer keeps fixed findings listed on every account, and the scan warning now names the domain.
 - In dry run, the action log lists each package permission fix once a day instead of at every scan.
 - Travelling, satellite or in-flight internet and Outlook's cloud sync no longer suspend a mailbox only because it was used from two new countries.

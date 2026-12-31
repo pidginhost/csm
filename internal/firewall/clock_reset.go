@@ -30,6 +30,11 @@ type LeaseCheckpoint struct {
 	SinceBoot time.Duration `json:"since_boot"`
 }
 
+// Valid reports whether the engine can resume the clock from this checkpoint.
+func (ck LeaseCheckpoint) Valid() bool {
+	return !ck.Lease.IsZero() && ck.BootID != "" && ck.SinceBoot >= 0
+}
+
 // clockResetFile, beside the state file, marks an operator's clock reset
 // that is not finished: the ledger commits its part first, so a crash after
 // it leaves the rows here still to move.

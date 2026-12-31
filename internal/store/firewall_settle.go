@@ -81,7 +81,7 @@ func readFirewallFiles(dir string) (firewallFiles, error) {
 	if err == nil {
 		var ck firewall.LeaseCheckpoint
 		ck, f.leaseStamp, err = firewall.DecodeLeaseFile(data)
-		if err == nil && (ck.Lease.IsZero() || ck.BootID == "" || ck.SinceBoot < 0) {
+		if err == nil && !ck.Valid() {
 			err = errors.New("incomplete clock")
 		}
 		if err == nil {

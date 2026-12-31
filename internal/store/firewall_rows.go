@@ -9,11 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"runtime/debug"
 	"slices"
 	"time"
-	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/firewall"
 	bolt "go.etcd.io/bbolt"
@@ -49,8 +49,7 @@ type firewallListMeta struct {
 	Nil  bool   `json:"nil,omitempty"`
 }
 
-// firewallRows is one committed revision. It is never changed: a commit
-// publishes another one. The file lock keeps every other writer out.
+// firewallRows is one immutable, committed revision.
 type firewallRows struct {
 	meta  firewallMeta
 	state firewall.FirewallState
@@ -78,13 +77,29 @@ func (j *FirewallDB) ReadFirewallState() (state firewall.FirewallState, revision
 	}, rows.meta.Revision, nil
 }
 
-// FirewallRevision is the revision ReadFirewallState would return.
+// FirewallRevision reads only metadata even on the first lookup after open.
 func (j *FirewallDB) FirewallRevision() (uint64, error) {
-	rows, err := j.committed()
+	if rows := j.rows.Load(); rows != nil {
+		return rows.meta.Revision, nil
+	}
+	j.rowsMu.Lock()
+	defer j.rowsMu.Unlock()
+	if rows := j.rows.Load(); rows != nil {
+		return rows.meta.Revision, nil
+	}
+	if j.rowsErr != nil {
+		return 0, j.rowsErr
+	}
+	var meta firewallMeta
+	err := viewFirewallState(j.db, func(tx *bolt.Tx) error {
+		var err error
+		meta, err = readFirewallMeta(tx)
+		return err
+	})
 	if err != nil {
 		return 0, err
 	}
-	return rows.meta.Revision, nil
+	return meta.Revision, nil
 }
 
 // StoreID names this set of rows for good. It is empty until rows are saved.
@@ -109,8 +124,14 @@ func (j *FirewallDB) committedLocked() (*firewallRows, error) {
 	if rows := j.rows.Load(); rows != nil {
 		return rows, nil
 	}
+	if j.rowsErr != nil {
+		return nil, j.rowsErr
+	}
 	rows, err := loadFirewallRows(j.db)
 	if err != nil {
+		if errors.Is(err, firewall.ErrStateCorrupt) {
+			j.rowsErr = err
+		}
 		return nil, err
 	}
 	j.rows.Store(rows)
@@ -150,6 +171,9 @@ func (j *FirewallDB) replaceLocked(expectedRevision uint64, state firewall.Firew
 	if old.meta.Revision != expectedRevision {
 		return nil, firewall.ErrStateConflict
 	}
+	if expectedRevision == math.MaxUint64 {
+		return nil, fmt.Errorf("%w: revision exhausted", firewall.ErrStateConflict)
+	}
 	next := &firewallRows{meta: firewallMeta{
 		Version: firewallRowsVersion, Store: old.meta.Store, Revision: expectedRevision + 1,
 		Lists: make([]firewallListMeta, len(firewallRowBuckets)),
@@ -159,15 +183,12 @@ func (j *FirewallDB) replaceLocked(expectedRevision uint64, state firewall.Firew
 		diffList(old, next, &writes, 0, old.state.Blocked, state.Blocked, &next.state.Blocked, func(e *firewall.BlockedEntry) string { return e.IP }),
 		diffList(old, next, &writes, 1, old.state.BlockedNet, state.BlockedNet, &next.state.BlockedNet, func(e *firewall.SubnetEntry) string { return e.CIDR }),
 		diffList(old, next, &writes, 2, old.state.Allowed, state.Allowed, &next.state.Allowed, func(e *firewall.AllowedEntry) string { return e.IP }),
-		diffList(old, next, &writes, 3, old.state.PortAllowed, state.PortAllowed, &next.state.PortAllowed, func(e *firewall.PortAllowEntry) string { return portAllowKey(e.IP, e.Port, e.Proto) }),
+		diffList(old, next, &writes, 3, old.state.PortAllowed, state.PortAllowed, &next.state.PortAllowed, portRowIdentity),
 	)
 	if err != nil {
 		return nil, err
 	}
-	if next.meta.SHA256, err = next.meta.sum(); err != nil {
-		return nil, err
-	}
-	meta, err := json.Marshal(next.meta)
+	meta, err := next.meta.encode()
 	if err != nil {
 		return nil, err
 	}
@@ -177,14 +198,17 @@ func (j *FirewallDB) replaceLocked(expectedRevision uint64, state firewall.Firew
 			return nil, err
 		}
 	}
-	// Unless the commit is acknowledged, the file decides what is saved.
-	committed := false
-	defer func() {
-		if !committed {
-			j.rows.Store(nil)
-		}
-	}()
+	// bbolt can publish the new pages before the commit returns. Readers
+	// wait for the outcome and reload from disk on any error or panic.
+	j.rows.Store(nil)
 	err = updateFirewallRows(j.db, next.count(), func(tx *bolt.Tx) error {
+		base, readErr := readFirewallMeta(tx)
+		if readErr != nil && !errors.Is(readErr, firewall.ErrStateUninitialized) {
+			return readErr
+		}
+		if base.Revision != expectedRevision || base.SHA256 != old.meta.SHA256 {
+			return firewall.ErrStateConflict
+		}
 		for i := range writes {
 			if applyErr := writes[i].apply(tx, firewallRowBuckets[i]); applyErr != nil {
 				return applyErr
@@ -204,7 +228,6 @@ func (j *FirewallDB) replaceLocked(expectedRevision uint64, state firewall.Firew
 	if err != nil {
 		return nil, err
 	}
-	committed = true
 	j.rows.Store(next)
 	return next, nil
 }
@@ -239,92 +262,154 @@ func (w *rowWrites) apply(tx *bolt.Tx, bucket []byte) error {
 	return nil
 }
 
-// diffList finds what turns the saved list i into want. Keys ascend in list
-// order, so a row can be kept, overwritten, deleted or added at the end; one
-// added elsewhere moves the rows after it to the end as well.
-func diffList[T comparable](old, next *firewallRows, writes *[len(firewallRowBuckets)]rowWrites, i int, saved, want []T, out *[]T, identity func(*T) string) error {
+type portIdentity struct {
+	ip    string
+	port  int
+	proto string
+}
+
+func portRowIdentity(e *firewall.PortAllowEntry) portIdentity {
+	return portIdentity{e.IP, e.Port, e.Proto}
+}
+
+// matchRows finds the longest prefix we can store under increasing existing
+// keys. A middle insertion or a move can force the remaining rows to the end.
+func matchRows[T, K comparable](saved, want []T, identity func(*T) K) []int {
+	places := make([]int, 0, min(len(saved), len(want)))
+	at := 0
+	for n := range want {
+		id := identity(&want[n])
+		for at < len(saved) && identity(&saved[at]) != id {
+			at++
+		}
+		if at == len(saved) {
+			break
+		}
+		places = append(places, at)
+		at++
+	}
+	if len(places) == len(saved) {
+		return places // No gaps, so there is only one possible alignment.
+	}
+
+	// Match unchanged duplicates from the end. Even when the first match
+	// is equal, an earlier duplicate may need it too.
+	end := len(saved)
+	for n := len(places) - 1; n >= 0; n-- {
+		for k := end - 1; k > places[n]; k-- {
+			if sameStoredRow(&saved[k], &want[n]) {
+				places[n] = k
+				break
+			}
+		}
+		end = places[n]
+	}
+
+	// A changed duplicate can still occupy a key an earlier unchanged
+	// row needs. Move unmatched rows as far right as their identities
+	// permit, then take exact matches from the left. Each pass is linear.
+	end = len(saved)
+	for n := len(places) - 1; n >= 0; n-- {
+		if end > places[n]+1 && !sameStoredRow(&saved[places[n]], &want[n]) {
+			id := identity(&want[n])
+			for k := end - 1; k > places[n]; k-- {
+				if identity(&saved[k]) == id {
+					places[n] = k
+					break
+				}
+			}
+		}
+		end = places[n]
+	}
+	at = 0
+	for n, place := range places {
+		for at < place && !sameStoredRow(&saved[at], &want[n]) {
+			at++
+		}
+		places[n] = at
+		at++
+	}
+	return places
+}
+
+// diffList preserves nil slices and keeps the cache in the form a reopen returns.
+func diffList[T, K comparable](old, next *firewallRows, writes *[len(firewallRowBuckets)]rowWrites, i int, saved, want []T, out *[]T, identity func(*T) K) error {
 	meta := firewallListMeta{Rows: len(want), Next: max(old.meta.Lists[i].Next, 1), Nil: want == nil}
 	savedKeys, w := old.keys[i], &writes[i]
+	if len(want) != 0 && slices.Equal(saved, want) {
+		*out, next.keys[i], next.meta.Lists[i] = saved, savedKeys, meta
+		return nil
+	}
 	var rows []T
 	if want != nil {
-		rows = make([]T, 0, len(want))
+		rows = make([]T, len(want))
 	}
-	keys := make([]uint64, 0, len(want))
-	var places map[string][]int
-	at := 0 // saved rows before it are settled
+	keys := make([]uint64, len(want))
+	places := matchRows(saved, want, identity)
+	at := 0
 	for n := range want {
-		if at < len(saved) && want[n] == saved[at] {
-			rows, keys = append(rows, saved[at]), append(keys, savedKeys[at])
-			at++
-			continue
+		if n < len(places) {
+			place := places[n]
+			w.deletes = append(w.deletes, savedKeys[at:place]...)
+			at = place + 1
+			keys[n] = savedKeys[place]
+			if sameStoredRow(&saved[place], &want[n]) {
+				rows[n] = saved[place]
+				continue
+			}
+		} else {
+			if meta.Next == math.MaxUint64 {
+				return errors.New("firewall row sequence exhausted")
+			}
+			keys[n] = meta.Next
+			meta.Next++
 		}
 		row, value, err := encodeRow(want[n])
 		if err != nil {
 			return err
 		}
-		id, place := identity(&want[n]), len(saved)
-		if at < len(saved) && identity(&saved[at]) == id {
-			place = at
-		} else if at < len(saved) {
-			if places == nil {
-				places = make(map[string][]int, len(saved)-at)
-				for k := at; k < len(saved); k++ {
-					places[identity(&saved[k])] = append(places[identity(&saved[k])], k)
-				}
-			}
-			found := places[id]
-			if k, _ := slices.BinarySearch(found, at); k < len(found) {
-				place = found[k]
-			}
-		}
-		w.deletes = append(w.deletes, savedKeys[at:place]...)
-		if at = place; at == len(saved) {
-			rows, keys = append(rows, row), append(keys, meta.Next)
-			w.keys, w.values = append(w.keys, meta.Next), append(w.values, rowValue(rowKey(meta.Next), value))
-			meta.Next++
-			continue
-		}
-		// Times can differ in memory and still be stored alike.
-		if _, before, err := encodeRow(saved[at]); err == nil && bytes.Equal(before, value) {
-			row = saved[at]
-		} else {
-			w.keys, w.values = append(w.keys, savedKeys[at]), append(w.values, rowValue(rowKey(savedKeys[at]), value))
-		}
-		rows, keys = append(rows, row), append(keys, savedKeys[at])
-		at++
+		rows[n] = row
+		w.keys = append(w.keys, keys[n])
+		w.values = append(w.values, rowValue(rowKey(keys[n]), value))
 	}
 	w.deletes = append(w.deletes, savedKeys[at:]...)
 	*out, next.keys[i], next.meta.Lists[i] = rows, keys, meta
 	return nil
 }
 
-// encodeRow returns the stored form of a row and the row as it will be read.
-func encodeRow[T any](row T) (read T, value []byte, err error) {
-	if !lossless(reflect.ValueOf(row)) {
-		return read, nil, errors.New("firewall row cannot be encoded losslessly")
-	}
+// encodeRow checks the round trip. JSON can silently replace invalid text,
+// round time offsets or omit a zero instant with a nonzero offset.
+func encodeRow[T comparable](row T) (read T, value []byte, err error) {
 	if value, err = json.Marshal(row); err != nil {
 		return read, nil, fmt.Errorf("encoding firewall row: %w", err)
 	}
 	read, err = decodeFirewallRow[T](value)
+	if err == nil && !sameStoredRow(&row, &read) {
+		return read, nil, errors.New("firewall row cannot be encoded losslessly")
+	}
 	return read, value, err
 }
 
-// encoding/json replaces invalid UTF-8 and rounds time offsets to minutes.
-// Refuse either loss before a save can report altered rows as stored.
-func lossless(v reflect.Value) bool {
-	if at, ok := v.Interface().(time.Time); ok {
-		_, offset := at.Zone()
-		return offset%60 == 0
+func sameStoredRow[T comparable](a, b *T) bool {
+	return *a == *b || sameStoredFields(reflect.ValueOf(a).Elem(), reflect.ValueOf(b).Elem())
+}
+
+// Only the instant and UTC offset of a time survive in storage. Location
+// names, pointers and monotonic readings may differ after decoding.
+func sameStoredFields(a, b reflect.Value) bool {
+	if a.Type() == reflect.TypeFor[time.Time]() {
+		// Taking the address avoids boxing a copy of every timestamp.
+		left, right := a.Addr().Interface().(*time.Time), b.Addr().Interface().(*time.Time)
+		_, leftOffset := left.Zone()
+		_, rightOffset := right.Zone()
+		return leftOffset == rightOffset && left.Equal(*right)
 	}
-	switch v.Kind() {
-	case reflect.String:
-		return utf8.ValidString(v.String())
-	case reflect.Struct:
-		for i := range v.NumField() {
-			if !lossless(v.Field(i)) {
-				return false
-			}
+	if a.Kind() != reflect.Struct {
+		return a.Equal(b)
+	}
+	for i := range a.NumField() {
+		if !sameStoredFields(a.Field(i), b.Field(i)) {
+			return false
 		}
 	}
 	return true
@@ -349,6 +434,24 @@ func rowContent(key, value []byte) ([]byte, error) {
 	return content, nil
 }
 
+// Different collections can have the same key. A misplaced value can pass
+// the checksum while JSON silently drops fields of the other row type.
+func readStoredRow[T any](key, value []byte) (T, error) {
+	var zero T
+	content, err := rowContent(key, value)
+	if err != nil {
+		return zero, err
+	}
+	row, err := decodeFirewallRow[T](content)
+	if err != nil {
+		return zero, err
+	}
+	if encoded, err := json.Marshal(row); err != nil || !bytes.Equal(encoded, content) {
+		return zero, fmt.Errorf("%w: unexpected row format", firewall.ErrStateCorrupt)
+	}
+	return row, nil
+}
+
 func (m firewallMeta) sum() (string, error) {
 	m.SHA256 = ""
 	raw, err := json.Marshal(m)
@@ -359,46 +462,71 @@ func (m firewallMeta) sum() (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// readFirewallMeta checks the format before anything else: a newer one may
-// change every other field.
+func (m *firewallMeta) encode() ([]byte, error) {
+	sum, err := m.sum()
+	if err != nil {
+		return nil, err
+	}
+	m.SHA256 = sum
+	return json.Marshal(m)
+}
+
+func hasFirewallRowBuckets(tx *bolt.Tx) bool {
+	for _, name := range firewallRowBuckets {
+		if tx.Bucket(name) != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func readFirewallMeta(tx *bolt.Tx) (firewallMeta, error) {
 	var meta firewallMeta
-	var raw []byte
-	if b := tx.Bucket(firewallMetaBucket); b != nil {
-		raw = b.Get(firewallMetaKey)
+	raw, err := firewallMetaRecord(tx)
+	if err != nil {
+		return meta, err
 	}
 	if raw == nil {
-		for _, name := range firewallRowBuckets {
-			if tx.Bucket(name) != nil {
-				return meta, fmt.Errorf("%w: rows without a record", firewall.ErrStateCorrupt)
-			}
+		if hasFirewallRowBuckets(tx) {
+			return meta, fmt.Errorf("%w: rows without a record", firewall.ErrStateCorrupt)
 		}
 		return meta, firewall.ErrStateUninitialized
-	}
-	if err := checkFirewallVersion(raw, firewallRowsVersion); err != nil {
-		return meta, err
 	}
 	if err := json.Unmarshal(raw, &meta); err != nil {
 		return meta, fmt.Errorf("%w: record: %v", firewall.ErrStateCorrupt, err)
 	}
-	if sum, err := meta.sum(); err != nil || sum != meta.SHA256 {
+	// Compare the entire record. JSON decoding alone ignores unknown
+	// fields and case changes in names, even with a matching checksum.
+	if encoded, err := meta.encode(); err != nil || !bytes.Equal(encoded, raw) {
 		return meta, fmt.Errorf("%w: changed record", firewall.ErrStateCorrupt)
 	}
 	if meta.Store == "" || meta.Revision == 0 || len(meta.Lists) != len(firewallRowBuckets) {
 		return meta, fmt.Errorf("%w: incomplete record", firewall.ErrStateCorrupt)
 	}
+	for i, list := range meta.Lists {
+		if list.Next == 0 || list.Rows < 0 || list.Nil && list.Rows != 0 {
+			return meta, fmt.Errorf("%w: invalid collection metadata", firewall.ErrStateCorrupt)
+		}
+		if tx.Bucket(firewallRowBuckets[i]) == nil {
+			return meta, fmt.Errorf("%w: missing %s", firewall.ErrStateCorrupt, firewallRowBuckets[i])
+		}
+	}
 	return meta, nil
 }
 
-func loadFirewallRows(db *bolt.DB) (rows *firewallRows, err error) {
+func viewFirewallState(db *bolt.DB, fn func(*bolt.Tx) error) (err error) {
 	// A page the disk cannot return faults in the mapped file.
 	defer func() {
 		if p := recover(); p != nil {
-			rows, err = nil, fmt.Errorf("reading firewall rows: %v", p)
+			err = fmt.Errorf("reading firewall state: %v", p)
 		}
 	}()
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
-	err = db.View(func(tx *bolt.Tx) error {
+	return db.View(fn)
+}
+
+func loadFirewallRows(db *bolt.DB) (rows *firewallRows, err error) {
+	err = viewFirewallState(db, func(tx *bolt.Tx) error {
 		meta, metaErr := readFirewallMeta(tx)
 		if metaErr != nil {
 			return metaErr
@@ -420,27 +548,24 @@ func loadFirewallRows(db *bolt.DB) (rows *firewallRows, err error) {
 func loadList[T any](tx *bolt.Tx, rows *firewallRows, i int, out *[]T) error {
 	name, meta := firewallRowBuckets[i], rows.meta.Lists[i]
 	b := tx.Bucket(name)
-	if b == nil {
-		return fmt.Errorf("%w: missing %s", firewall.ErrStateCorrupt, name)
-	}
 	if !meta.Nil {
 		*out = []T{}
 	}
 	rows.keys[i] = []uint64{}
 	err := b.ForEach(func(k, v []byte) error {
-		if v == nil || len(k) != 8 || binary.BigEndian.Uint64(k) >= meta.Next {
+		if v == nil || len(k) != 8 {
 			return fmt.Errorf("%w: unexpected row in %s", firewall.ErrStateCorrupt, name)
 		}
-		content, err := rowContent(k, v)
-		if err != nil {
-			return err
+		seq := binary.BigEndian.Uint64(k)
+		if seq == 0 || seq >= meta.Next {
+			return fmt.Errorf("%w: invalid sequence in %s", firewall.ErrStateCorrupt, name)
 		}
-		row, err := decodeFirewallRow[T](content)
+		row, err := readStoredRow[T](k, v)
 		if err != nil {
 			return err
 		}
 		*out = append(*out, row)
-		rows.keys[i] = append(rows.keys[i], binary.BigEndian.Uint64(k))
+		rows.keys[i] = append(rows.keys[i], seq)
 		return nil
 	})
 	if err != nil {
@@ -455,34 +580,42 @@ func loadList[T any](tx *bolt.Tx, rows *firewallRows, i int, out *[]T) error {
 // ReadLeaseCheckpoint returns the saved firewall clock, nil if there is none.
 func (j *FirewallDB) ReadLeaseCheckpoint() (*firewall.LeaseCheckpoint, error) {
 	var ck *firewall.LeaseCheckpoint
-	err := j.db.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket(firewallMetaBucket)
-		if b == nil || b.Get(firewallLeaseKey) == nil {
-			return nil
+	err := viewFirewallState(j.db, func(tx *bolt.Tx) error {
+		value, err := firewallClockRecord(tx)
+		if err != nil || value == nil {
+			return err
 		}
-		content, err := rowContent(firewallLeaseKey, b.Get(firewallLeaseKey))
+		saved, err := readStoredRow[firewall.LeaseCheckpoint](firewallLeaseKey, value)
 		if err != nil {
 			return err
 		}
-		saved, err := decodeFirewallRow[firewall.LeaseCheckpoint](content)
-		if err != nil {
-			return err
+		if !saved.Valid() {
+			return fmt.Errorf("%w: invalid lease checkpoint", firewall.ErrStateCorrupt)
 		}
 		ck = &saved
 		return nil
 	})
-	return ck, err
+	if err != nil {
+		return nil, err
+	}
+	return ck, nil
 }
 
 // SaveLeaseCheckpoint replaces the saved clock. The rows keep their revision.
 func (j *FirewallDB) SaveLeaseCheckpoint(ck firewall.LeaseCheckpoint) error {
+	if !ck.Valid() {
+		return errors.New("invalid lease checkpoint")
+	}
 	_, content, err := encodeRow(ck)
 	if err != nil {
 		return err
 	}
 	j.rowsMu.Lock()
 	defer j.rowsMu.Unlock()
-	err = boltUpdate(j.db, func(tx *bolt.Tx) error {
+	err = updateFirewallRows(j.db, 0, func(tx *bolt.Tx) error {
+		if _, recordErr := firewallClockRecord(tx); recordErr != nil {
+			return recordErr
+		}
 		b, bucketErr := tx.CreateBucketIfNotExists(firewallMetaBucket)
 		if bucketErr != nil {
 			return bucketErr
@@ -500,10 +633,49 @@ func (j *FirewallDB) SaveLeaseCheckpoint(ck firewall.LeaseCheckpoint) error {
 	return nil
 }
 
-// checkFirewallFormat refuses a newer database, and only that.
+// A newer format can change the journal layout. Refuse it before checking
+// the journal for damage. Row and clock errors belong to their readers.
 func checkFirewallFormat(tx *bolt.Tx) error {
-	if _, err := readFirewallMeta(tx); errors.Is(err, firewall.ErrStateUnsupported) {
+	if _, err := firewallMetaRecord(tx); errors.Is(err, firewall.ErrStateUnsupported) {
 		return err
 	}
 	return nil
+}
+
+func firewallMetaRecord(tx *bolt.Tx) ([]byte, error) {
+	b := tx.Bucket(firewallMetaBucket)
+	if b == nil {
+		return nil, nil
+	}
+	// A newer format may change everything except the version.
+	raw := b.Get(firewallMetaKey)
+	if raw != nil {
+		return raw, checkFirewallVersion(raw, firewallRowsVersion)
+	}
+	if b.Bucket(firewallMetaKey) != nil {
+		return nil, fmt.Errorf("%w: nested metadata record", firewall.ErrStateCorrupt)
+	}
+	return nil, nil
+}
+
+func firewallClockRecord(tx *bolt.Tx) ([]byte, error) {
+	// The clock and rows can be recovered independently. Only a newer
+	// format makes the row header decisive for the clock too.
+	if err := checkFirewallFormat(tx); err != nil {
+		return nil, err
+	}
+	b := tx.Bucket(firewallMetaBucket)
+	if b == nil {
+		return nil, nil
+	}
+	if value := b.Get(firewallLeaseKey); value != nil {
+		return value, nil
+	}
+	// A damaged key or a nested bucket must not look like a missing clock.
+	return nil, b.ForEach(func(key, _ []byte) error {
+		if !bytes.Equal(key, firewallMetaKey) {
+			return fmt.Errorf("%w: unexpected clock entry", firewall.ErrStateCorrupt)
+		}
+		return nil
+	})
 }
