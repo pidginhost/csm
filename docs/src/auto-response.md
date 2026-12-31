@@ -985,7 +985,8 @@ After you resolve the credential abuse, release the mailbox or account on the Em
 - A suspension lifted directly in cPanel shows as released outside CSM.
 - An incomplete or unreadable status stays unknown. A delayed status reply cannot release a newer suspension.
 - Release undoes the recorded restrictions. It never changes a password.
-- Evidence captured before the release cannot suspend the mailbox again.
+- Evidence captured before the release cannot suspend the mailbox again, also after a restart. New abuse after the release can.
+- If the suspension was lifted outside CSM, the scan at the next start still counts sends made after the suspension, because CSM does not know when it was lifted.
 - Cleanup failures are reported so you can retry the release.
 
 Releasing an account hold delivers the mail cPanel held. Delete spam from the Queue tab first; the confirmation says so.

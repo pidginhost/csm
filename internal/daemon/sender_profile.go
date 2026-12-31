@@ -321,6 +321,9 @@ func senderProfileAtCountry(cfg *config.Config, user, ip, country string, recipi
 	defer func() { stampMailAccountOwner(detection.findings, user) }()
 	unlock := lockMailResponse(evidenceAddressLock(activeMailBackend.name(), user))
 	defer unlock()
+	if replayedBeforeRelease(user, now) {
+		return detection
+	}
 	w := lockSenderWindow(user, now)
 	defer w.mu.Unlock()
 
