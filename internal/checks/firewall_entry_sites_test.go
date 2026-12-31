@@ -112,6 +112,7 @@ func via(class string, callees ...string) firewallRoute {
 // operate.restore_backup.
 var firewallSites = map[string]firewallRoute{
 	"cmd/csm/main.go:ensureGlobalStore":                                                      via(siteCleanup, "FinishClockReset"),
+	"internal/store/firewall_settle.go:finishFirewallClockReset":                             via(siteCleanup, "FinishClockReset"),
 	"cmd/csm/store_reset_clock.go:runStoreResetClock":                                        via(siteManual, "FinishClockReset"),
 	"internal/admissionowner/execute.go:Owner.execute":                                       via(siteExecutor, "ApplyBlockBatch"),
 	"internal/admissionowner/execute.go:Owner.ready":                                         via(siteExecutor, "MarkBlockActionsUnverified"),
@@ -420,6 +421,7 @@ func firewallRecorderSite(site, class, callee string) bool {
 		return class == siteCleanup && site == "internal/daemon/daemon.go:Daemon.heartbeat"
 	case recordStartup:
 		return (class == siteCleanup && (strings.HasPrefix(site, "internal/daemon/") || site == "cmd/csm/main.go:ensureGlobalStore")) ||
+			(class == siteCleanup && callee == "FinishClockReset" && site == "internal/store/firewall_settle.go:finishFirewallClockReset") ||
 			(class == siteFunnel && strings.HasPrefix(site, "internal/daemon/firewall_startup.go:")) ||
 			(class == siteManual && callee == "FinishClockReset" && site == "cmd/csm/store_reset_clock.go:runStoreResetClock")
 	case recordRefresh:

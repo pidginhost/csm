@@ -22,6 +22,9 @@ const (
 // readFirewallCopy lets tests damage what a refresh reads back.
 var readFirewallCopy = os.ReadFile
 
+// firewallCopyWrite, if set, replaces writing a copy in tests.
+var firewallCopyWrite func(path string, perm os.FileMode, data []byte) error
+
 // firewallCopies tells which copy may be behind, and why. There is one file
 // of each kind, replaced in place.
 type firewallCopies struct{ state, lease error }
@@ -88,7 +91,11 @@ func (j *FirewallDB) writeCopy(name string, verify bool, encode func() ([]byte, 
 	path := filepath.Join(j.dir, name)
 	data, err := encode()
 	if err == nil && data != nil {
-		err = atomicio.AtomicWrite(path, 0o600, data)
+		write := firewallCopyWrite
+		if write == nil {
+			write = atomicio.AtomicWrite
+		}
+		err = write(path, 0o600, data)
 	}
 	if err == nil && data != nil && verify {
 		var written []byte

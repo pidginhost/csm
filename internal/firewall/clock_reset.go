@@ -72,6 +72,15 @@ func PrepareClockReset(statePath string, back time.Duration, mark time.Time) err
 	return atomicio.AtomicWriteJSON(filepath.Join(dir, clockResetFile), 0o600, clockReset{Back: back, Mark: mark, State: sum, Rollback: rollback, Lease: lease})
 }
 
+// ClockResetPending reports a prepared reset that was not finished.
+func ClockResetPending(statePath string) (bool, error) {
+	_, err := os.Lstat(filepath.Join(statePath, "firewall", clockResetFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // FinishClockReset completes or drops a prepared reset once the ledger's
 // saved time is mark. A ledger that moved takes the rows with it: those of an
 // admission action, which must keep the ledger's expiry, and those written on

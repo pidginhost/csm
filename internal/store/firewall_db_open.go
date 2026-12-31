@@ -93,6 +93,11 @@ func openFirewallDB(dir *safepath.Dir, f *os.File, mode journalOpenMode) (j *Fir
 			ReadOnly: mode == journalReadOnly,
 			OpenFile: func(string, int, os.FileMode) (*os.File, error) { return f, nil },
 		})
+		if err == nil {
+			// Ask this first: a newer version may keep its journal in ways
+			// that look damaged here.
+			err = db.View(checkFirewallFormat)
+		}
 		if err == nil && existing {
 			err = db.View(checkJournalRecords)
 		} else if err == nil {
@@ -105,7 +110,7 @@ func openFirewallDB(dir *safepath.Dir, f *os.File, mode journalOpenMode) (j *Fir
 	if mode != journalRepair || !damagedJournal(err) {
 		return nil, "", err
 	}
-	return replaceFirewallDB(dir)
+	return replaceFirewallDB(dir, nil)
 }
 
 func initJournal(db *bolt.DB) error {
@@ -216,8 +221,9 @@ func checkJournalPages(src io.ReaderAt, size int64) error {
 
 // Prepare and sync a replacement before changing the old name. Keep both
 // files locked until the new one is in place, and never overwrite a prior
-// damaged copy, even if the clock repeats.
-func replaceFirewallDB(dir *safepath.Dir) (*FirewallDB, string, error) {
+// damaged copy, even if the clock repeats. fill, if given, writes the first
+// rows of the replacement.
+func replaceFirewallDB(dir *safepath.Dir, fill func(*FirewallDB) error) (*FirewallDB, string, error) {
 	base := FirewallJournalName + ".unreadable-" + time.Now().UTC().Format("20060102T150405Z")
 	for i := 0; ; i++ {
 		name := base
@@ -234,6 +240,11 @@ func replaceFirewallDB(dir *safepath.Dir) (*FirewallDB, string, error) {
 		fresh, _, err := openFirewallDB(dir, f, journalCreate)
 		if err != nil {
 			return nil, "", errors.Join(err, dir.Remove(name))
+		}
+		if fill != nil {
+			if err = fill(fresh); err != nil {
+				return nil, "", errors.Join(err, fresh.Close(), dir.Remove(name))
+			}
 		}
 		if err = dir.ExchangeTo(name, dir, FirewallJournalName); err != nil {
 			return nil, "", errors.Join(err, fresh.Close(), dir.Remove(name))

@@ -19,6 +19,8 @@ var (
 	// ErrStateUnsupported means a newer build wrote the stored value. It is
 	// refused like corruption: this build can neither read nor overwrite it.
 	ErrStateUnsupported = fmt.Errorf("%w: written by a newer build", ErrStateCorrupt)
+	// ErrStateHeld means another process, usually the daemon, has it open.
+	ErrStateHeld = errors.New("firewall state is held by another process")
 )
 
 // StateStore is the firewall-owned, lossless persistence contract for the saved

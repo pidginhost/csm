@@ -124,15 +124,31 @@ func (j *FirewallDB) ReplaceFirewallState(expectedRevision uint64, state firewal
 	defer func() { recordFirewallWriteError(err) }()
 	j.rowsMu.Lock()
 	defer j.rowsMu.Unlock()
+	next, err := j.replaceLocked(expectedRevision, state, nil)
+	if errors.Is(err, firewall.ErrStateCommitUncertain) {
+		copies := j.copies
+		copies.state = err
+		_ = j.setCopiesLocked(copies)
+	}
+	if err != nil {
+		return 0, err
+	}
+	// The first rows also name the store for a clock saved before them.
+	_ = j.copyLocked(expectedRevision == 0, true, false)
+	return next.meta.Revision, nil
+}
+
+// replaceLocked commits the rows, and the clock if one is given.
+func (j *FirewallDB) replaceLocked(expectedRevision uint64, state firewall.FirewallState, lease *firewall.LeaseCheckpoint) (*firewallRows, error) {
 	old, err := j.committedLocked()
 	if errors.Is(err, firewall.ErrStateUninitialized) {
 		old, err = &firewallRows{meta: firewallMeta{Store: rand.Text(), Lists: make([]firewallListMeta, len(firewallRowBuckets))}}, nil
 	}
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if old.meta.Revision != expectedRevision {
-		return 0, firewall.ErrStateConflict
+		return nil, firewall.ErrStateConflict
 	}
 	next := &firewallRows{meta: firewallMeta{
 		Version: firewallRowsVersion, Store: old.meta.Store, Revision: expectedRevision + 1,
@@ -146,14 +162,20 @@ func (j *FirewallDB) ReplaceFirewallState(expectedRevision uint64, state firewal
 		diffList(old, next, &writes, 3, old.state.PortAllowed, state.PortAllowed, &next.state.PortAllowed, func(e *firewall.PortAllowEntry) string { return portAllowKey(e.IP, e.Port, e.Proto) }),
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if next.meta.SHA256, err = next.meta.sum(); err != nil {
-		return 0, err
+		return nil, err
 	}
 	meta, err := json.Marshal(next.meta)
 	if err != nil {
-		return 0, err
+		return nil, err
+	}
+	var clock []byte
+	if lease != nil {
+		if _, clock, err = encodeRow(*lease); err != nil {
+			return nil, err
+		}
 	}
 	// Unless the commit is acknowledged, the file decides what is saved.
 	committed := false
@@ -162,11 +184,7 @@ func (j *FirewallDB) ReplaceFirewallState(expectedRevision uint64, state firewal
 			j.rows.Store(nil)
 		}
 	}()
-	total := 0
-	for _, l := range next.meta.Lists {
-		total += l.Rows
-	}
-	err = updateFirewallRows(j.db, total, func(tx *bolt.Tx) error {
+	err = updateFirewallRows(j.db, next.count(), func(tx *bolt.Tx) error {
 		for i := range writes {
 			if applyErr := writes[i].apply(tx, firewallRowBuckets[i]); applyErr != nil {
 				return applyErr
@@ -176,21 +194,19 @@ func (j *FirewallDB) ReplaceFirewallState(expectedRevision uint64, state firewal
 		if bucketErr != nil {
 			return bucketErr
 		}
+		if clock != nil {
+			if putErr := b.Put(firewallLeaseKey, rowValue(firewallLeaseKey, clock)); putErr != nil {
+				return putErr
+			}
+		}
 		return b.Put(firewallMetaKey, meta)
 	})
-	if errors.Is(err, firewall.ErrStateCommitUncertain) {
-		copies := j.copies
-		copies.state = err
-		_ = j.setCopiesLocked(copies)
-	}
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	committed = true
 	j.rows.Store(next)
-	// The first rows also name the store for a clock saved before them.
-	_ = j.copyLocked(expectedRevision == 0, true, false)
-	return next.meta.Revision, nil
+	return next, nil
 }
 
 type rowWrites struct {
@@ -410,6 +426,7 @@ func loadList[T any](tx *bolt.Tx, rows *firewallRows, i int, out *[]T) error {
 	if !meta.Nil {
 		*out = []T{}
 	}
+	rows.keys[i] = []uint64{}
 	err := b.ForEach(func(k, v []byte) error {
 		if v == nil || len(k) != 8 || binary.BigEndian.Uint64(k) >= meta.Next {
 			return fmt.Errorf("%w: unexpected row in %s", firewall.ErrStateCorrupt, name)
@@ -439,9 +456,6 @@ func loadList[T any](tx *bolt.Tx, rows *firewallRows, i int, out *[]T) error {
 func (j *FirewallDB) ReadLeaseCheckpoint() (*firewall.LeaseCheckpoint, error) {
 	var ck *firewall.LeaseCheckpoint
 	err := j.db.View(func(tx *bolt.Tx) error {
-		if err := checkFirewallFormat(tx); err != nil {
-			return err
-		}
 		b := tx.Bucket(firewallMetaBucket)
 		if b == nil || b.Get(firewallLeaseKey) == nil {
 			return nil
@@ -469,9 +483,6 @@ func (j *FirewallDB) SaveLeaseCheckpoint(ck firewall.LeaseCheckpoint) error {
 	j.rowsMu.Lock()
 	defer j.rowsMu.Unlock()
 	err = boltUpdate(j.db, func(tx *bolt.Tx) error {
-		if formatErr := checkFirewallFormat(tx); formatErr != nil {
-			return formatErr
-		}
 		b, bucketErr := tx.CreateBucketIfNotExists(firewallMetaBucket)
 		if bucketErr != nil {
 			return bucketErr
@@ -489,8 +500,7 @@ func (j *FirewallDB) SaveLeaseCheckpoint(ck firewall.LeaseCheckpoint) error {
 	return nil
 }
 
-// checkFirewallFormat refuses a newer database. The clock does not depend on
-// the rows, so damage to those does not matter here.
+// checkFirewallFormat refuses a newer database, and only that.
 func checkFirewallFormat(tx *bolt.Tx) error {
 	if _, err := readFirewallMeta(tx); errors.Is(err, firewall.ErrStateUnsupported) {
 		return err

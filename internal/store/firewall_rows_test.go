@@ -253,12 +253,9 @@ func TestNewerFormatIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d = openTestJournal(t, dir)
-	wantUnusableRows(t, d, firewall.ErrStateUnsupported)
-	if err = d.SaveLeaseCheckpoint(firewall.LeaseCheckpoint{Lease: time.Now(), BootID: "boot"}); !errors.Is(err, firewall.ErrStateUnsupported) {
-		t.Fatalf("clock saved over a newer format: %v", err)
+	if d, aside, openErr := OpenFirewallDB(dir); !errors.Is(openErr, firewall.ErrStateUnsupported) || d != nil || aside != "" {
+		t.Fatalf("open = %v, %q, %v", d, aside, openErr)
 	}
-	_ = d.Close()
 	after, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("a newer database was changed, %v", err)
