@@ -152,19 +152,6 @@ func wpConfigPathsWithDomains(ctx context.Context) ([]string, map[string]servedS
 	return paths, served, panelDomains
 }
 
-// wpConfigOwners maps each discovered wp-config.php to the hosting account
-// discovery attributed it to; unattributable installs are absent so their
-// findings stay unstamped.
-func wpConfigOwners(installs []wpInstall) map[string]string {
-	owners := make(map[string]string, len(installs))
-	for _, in := range installs {
-		if in.Account != "" {
-			owners[in.ConfigPath] = in.Account
-		}
-	}
-	return owners
-}
-
 // The shared vhost parser omits wildcard names because they cannot be used as
 // an HTTP Host for exposure probes. They still declare a served document root
 // and tenant ownership, so the database scan parses those rows separately.
@@ -221,6 +208,8 @@ func spamCountLabel(n int, partial bool) string {
 	}
 	return strconv.Itoa(n)
 }
+
+const dbCoverageExampleLimit = 200
 
 // dbScanCoverage counts why discovered installs could not be inspected and
 // keeps one example path per reason. Multisite limits have their own detailed
@@ -279,7 +268,7 @@ func (c *dbScanCoverage) summary() string {
 		// Account-controlled names must not forge reason lines or terminal
 		// commands. Bound the escaped display so expansion cannot grow it.
 		example := strconv.QuoteToASCII(c.examples[reason])
-		example = truncateDB(example[1:len(example)-1], 200)
+		example = truncateDB(example[1:len(example)-1], dbCoverageExampleLimit)
 		fmt.Fprintf(&b, "%s=%d (example: %s)\n", reason, c.counts[reason], example)
 	}
 	if c.undecodable != "" {
@@ -309,38 +298,45 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 	// install is dropped before coverage is counted: leaving it in made the
 	// scan permanently short of full coverage, with a warning no operator
 	// action could clear while the account stayed suspended.
-	wpConfigs := make([]string, 0, len(installs))
-	servedRoots := make(map[string]servedState, len(installs))
-	scannable := make([]wpInstall, 0, len(installs))
+	// Query a shared database through a served site first. A dormant copy
+	// found before a nested site would otherwise skip the ownership check.
+	var served, other []wpInstall
 	for _, in := range installs {
-		if accountSuspended(wpConfigUser(filepath.Dir(in.ConfigPath))) {
+		if accountSuspended(wpConfigUser(in.DocRoot)) {
 			continue
 		}
-		scannable = append(scannable, in)
-		wpConfigs = append(wpConfigs, in.ConfigPath)
-		servedRoots[in.ConfigPath] = in.Served
+		if in.Served == servedByPanel {
+			served = append(served, in)
+		} else {
+			other = append(other, in)
+		}
 	}
-	installs = scannable
+	installs = append(served, other...)
 	if len(installs) == 0 {
 		return appendDatabaseScanIncompleteFinding(ctx, nil, coverage)
 	}
 	coverage.discovered = len(installs)
-	owners := wpConfigOwners(installs)
 	domainOwnership := newPanelDomainOwnership(panelDomains)
 
-	// Cache the coverage outcome as well as the scan: aliases of an unreadable
-	// database are affected installs too, but must not repeat its queries.
-	seenDatabases := make(map[string]string, len(wpConfigs))
+	// Only read failures apply to every alias. The panel serves individual
+	// sites, so each one has its own ownership coverage.
+	seenDatabases := make(map[string]string, len(installs))
+	unjudged := make(map[string]string)
+	var domainAccount string
 	completedScopes := make(map[string]bool)
 	spamGroups := make(map[string]*spamScanGroup)
 	// scopeRoots are the sites that lead to each database.
 	scopeRoots := make(map[string][]string)
-	for _, wpConfig := range wpConfigs {
+	for _, in := range installs {
 		if ctx.Err() != nil {
 			break
 		}
-		root := filepath.Dir(wpConfig)
+		wpConfig, root := in.ConfigPath, in.DocRoot
 		user := wpConfigUser(root)
+		incompleteDomains := len(panelDomains[user]) > 0 && !domainOwnership.hasAccount(user)
+		if in.Served == servedByPanel && incompleteDomains && domainAccount == "" {
+			domainAccount = user
+		}
 		creds, err := readWPConfigCreds(wpConfig)
 		if err != nil {
 			coverage.record(configReadReason(err), wpConfig)
@@ -367,7 +363,7 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 			continue
 		}
 		creds.tablePrefix = prefix
-		creds.docrootServed = servedRoots[wpConfig]
+		creds.docrootServed = in.Served
 		creds.panelDomains = domainOwnership
 		scope := dbContentDedupKey(user, creds, prefix)
 		scopeRoots[scope] = append(scopeRoots[scope], root)
@@ -375,11 +371,16 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 			user, creds.dbHost, creds.dbName, creds.dbUser, creds.dbPass, prefix,
 			strconv.FormatBool(creds.multisite),
 		}, "\x00")
-		if reason, duplicate := seenDatabases[databaseKey]; duplicate {
+		recordRead := func(reason string) {
 			if reason != "" {
 				coverage.record(reason, wpConfig)
 				markSiteUnread(ctx, "db_content", root)
+			} else if incompleteDomains {
+				unjudged[root] = scope
 			}
+		}
+		if reason, duplicate := seenDatabases[databaseKey]; duplicate {
+			recordRead(reason)
 			continue
 		}
 		// Isolate content-read gaps so an earlier install's failure cannot
@@ -406,7 +407,7 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 				multisiteLimited = true
 			}
 		}
-		findings = append(findings, stampTenantIDIfEmpty(installFindings, owners[wpConfig])...)
+		findings = append(findings, stampTenantIDIfEmpty(installFindings, in.Account)...)
 		var reason string
 		switch {
 		case creds.queryState.failed:
@@ -415,14 +416,6 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 			reason = "posts_remaining"
 		case contentIncomplete.contains("db_content"):
 			reason = "incomplete_content"
-		case creds.docrootServed == servedByPanel && len(panelDomains[user]) > 0 && !domainOwnership.hasAccount(user):
-			// A successful database read cannot retire earlier findings
-			// when this account's site address was left unjudged.
-			reason = "incomplete_domains"
-			if coverage.undecodable == "" {
-				// The path of the site does not show which name to look for.
-				coverage.undecodable = fmt.Sprintf("%+q (account: %s)", truncateDB(undecodableDomain(panelDomains[user]), 200), user)
-			}
 		}
 		scopeComplete := reason == "" && !multisiteLimited
 		if prior, seen := completedScopes[scope]; seen {
@@ -431,16 +424,14 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 		completedScopes[scope] = scopeComplete
 		coverage.recordQueryFailures(creds.queryState)
 		seenDatabases[databaseKey] = reason
-		if reason != "" {
-			coverage.record(reason, wpConfig)
-			markSiteUnread(ctx, "db_content", root)
-		}
+		recordRead(reason)
 	}
 
 	for scope, group := range spamGroups {
 		if !group.settle() && completedScopes[scope] {
 			completedScopes[scope] = false
 			for _, root := range scopeRoots[scope] {
+				delete(unjudged, root)
 				markSiteUnread(ctx, "db_content", root)
 				coverage.record("incomplete_content", filepath.Join(root, "wp-config.php"))
 			}
@@ -453,6 +444,38 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 	for i := range findings {
 		scope := findings[i].CoverageScope
 		findings[i].CoverageScope = state.UnitScope(scope, scopeRoots[scope]...)
+	}
+	// Only foreign addresses need the panel map. Freeze coverage for all
+	// other findings before adding the sites whose domains are uncertain.
+	if len(unjudged) > 0 || panelDomains == nil && coverage.discoveryIncomplete {
+		snapshotDatabaseCoverage(ctx, "db_content", dbReadCoverage, completedScopes, scopeRoots)
+		if panelDomains == nil {
+			// An unreadable owner or document root invalidates the entire
+			// ownership map, even for databases we could read.
+			clear(completedScopes)
+		}
+		for _, in := range installs {
+			scope, ok := unjudged[in.DocRoot]
+			if !ok {
+				continue
+			}
+			// A dormant alias cannot clear a served site's address if
+			// we could not read that site's config to recover its scope.
+			delete(completedScopes, scope)
+			if in.Served == servedByPanel {
+				markSiteUnread(ctx, "db_content", in.DocRoot)
+				coverage.record("incomplete_domains", in.ConfigPath)
+			}
+		}
+	}
+	// Match the example path when possible. A read failure can take
+	// precedence on every affected site, leaving no domain example path.
+	if path := coverage.examples["incomplete_domains"]; path != "" {
+		domainAccount = wpConfigUser(filepath.Dir(path))
+	}
+	if domainAccount != "" {
+		name := undecodableDomain(panelDomains[domainAccount])
+		coverage.undecodable = fmt.Sprintf("%s (account: %s)", quotedDomainExample(name), domainAccount)
 	}
 	recordUnreadUnits(ctx, "db_content", scopeRoots)
 	recordCompletedCoverageScopes(ctx, "db_content", completedScopes)
@@ -526,7 +549,9 @@ func wpConfigUser(path string) string {
 const dbContentHostCoverageDedupKey = "install_coverage"
 
 func appendDatabaseScanIncompleteFinding(ctx context.Context, findings []alert.Finding, coverage *dbScanCoverage) []alert.Finding {
-	if !checkHasGap(ctx, "db_content") {
+	// Account scans run without the scheduled runner's coverage collectors.
+	// The panel still tells us when we could not judge a served address.
+	if coverage.undecodable == "" && !checkHasGap(ctx, "db_content") {
 		return findings
 	}
 	// A multisite-limit warning covers only its own network. Suppress the

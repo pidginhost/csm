@@ -12,43 +12,27 @@ import (
 )
 
 func TestCheckDatabaseContentAccountScopeIgnoresOtherAccounts(t *testing.T) {
-	ctx := ContextWithAccountScope(context.Background(), "alice")
-	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			switch pattern {
-			case "/home/alice/public_html/wp-config.php":
-				return []string{"/home/alice/public_html/wp-config.php"}, nil
-			case "/home/*/public_html/wp-config.php":
-				return []string{"/home/bob/public_html/wp-config.php"}, nil
-			default:
-				return nil, nil
-			}
-		},
-		open: func(name string) (*os.File, error) {
-			switch name {
-			case "/home/alice/public_html/wp-config.php":
-				return tempWPConfig(t, "wp_alice", "alice_wp")
-			case "/home/bob/public_html/wp-config.php":
-				return tempWPConfig(t, "wp_bob", "bob_wp")
-			default:
-				return nil, os.ErrNotExist
-			}
-		},
-	})
-	withMockCmd(t, &mockCmd{
-		runWithEnv: func(_ string, args []string, _ ...string) ([]byte, error) {
-			user := mysqlArg(args, "-u")
-			query := mysqlArg(args, "-e")
-			if user == "bob_wp" && strings.Contains(query, "siteurl") && strings.Contains(query, "admin_email") {
-				return []byte("siteurl\t<script src='https://evil.example/p.js'></script>\n"), nil
-			}
-			return nil, nil
-		},
+	withDatabaseCoverageInstalls(t, map[string]string{
+		"/home/alice/public_html/wp-config.php": databaseCoverageConfig("wp_alice"),
+		"/home/bob/public_html/wp-config.php":   databaseCoverageConfig("wp_bob"),
+		userdataDomainsPath:                     alicePanelRow + undecodableHost + ": bob==root==main==bob.example==/home/bob/public_html\n",
+	}, nil)
+	reads := 0
+	withSiteQuery(t, func(db, query string, _ ...any) ([]string, error) {
+		if db != "wp_alice" {
+			t.Errorf("queried another account's database %q", db)
+		}
+		if strings.Contains(query, "SELECT option_name, option_value FROM wp_options WHERE option_name IN") {
+			reads++
+			return []string{"siteurl\thttps://alice.example/"}, nil
+		}
+		return databaseCoverageHealthyRows(query), nil
 	})
 
+	ctx := ContextWithAccountScope(t.Context(), "alice")
 	findings := CheckDatabaseContent(ctx, &config.Config{}, nil)
-	if len(findings) != 0 {
-		t.Fatalf("scoped alice DB scan returned other-account findings: %+v", findings)
+	if reads != 1 || len(findings) != 0 {
+		t.Fatalf("Alice's scan read site addresses %d times and reported %+v, want one clean read", reads, findings)
 	}
 }
 
@@ -252,35 +236,4 @@ func TestCheckNulledPluginsAccountScopeUsesScopedHome(t *testing.T) {
 	if !strings.Contains(findings[0].Message, "alice/paid-plugin") {
 		t.Fatalf("unexpected nulled plugin finding: %+v", findings[0])
 	}
-}
-
-func tempWPConfig(t *testing.T, dbName, dbUser string) (*os.File, error) {
-	t.Helper()
-	tmp, err := os.CreateTemp(t.TempDir(), "wpconfig*.php")
-	if err != nil {
-		return nil, err
-	}
-	body := "<?php\n" +
-		"define( 'DB_NAME', '" + dbName + "' );\n" +
-		"define( 'DB_USER', '" + dbUser + "' );\n" +
-		"define( 'DB_PASSWORD', 'secret' );\n" +
-		"$table_prefix = 'wp_';\n"
-	if _, err := tmp.WriteString(body); err != nil {
-		_ = tmp.Close()
-		return nil, err
-	}
-	if _, err := tmp.Seek(0, 0); err != nil {
-		_ = tmp.Close()
-		return nil, err
-	}
-	return tmp, nil
-}
-
-func mysqlArg(args []string, flag string) string {
-	for i, arg := range args {
-		if arg == flag && i+1 < len(args) {
-			return args[i+1]
-		}
-	}
-	return ""
 }

@@ -28,7 +28,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
-- One domain name that CSM cannot decode no longer keeps fixed findings listed on every account, and the scan warning now names the domain.
+- When CSM cannot decode a panel domain, scans name it and keep only the affected account's unverified WordPress address findings open.
 - In dry run, the action log lists each package permission fix once a day instead of at every scan.
 - Travelling, satellite or in-flight internet and Outlook's cloud sync no longer suspend a mailbox only because it was used from two new countries.
 - Mailbox alerts now follow the times in the mail logs and keep new incidents separate from released ones.

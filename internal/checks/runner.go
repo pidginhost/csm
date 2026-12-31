@@ -1140,18 +1140,28 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 			unreadSites[owner] = coveragePaths.reportedSites(owner)
 		}
 		units := coveragePaths.unreadUnits(owner)
-		var catalogScopes, catalogSites, catalogSkipped map[string]bool
-		var catalogUnits map[string]string
-		if owner == "db_objects" {
-			catalogScopes = coveragePaths.completedScopes(dbCatalogCoverage)
-			catalogSites, catalogSkipped = withSkipped(dbCatalogCoverage)
-			catalogUnits = coveragePaths.unreadUnits(dbCatalogCoverage)
+		// Only one finding in each group depends on the extra site check.
+		var subset, siteCheck string
+		switch owner {
+		case "db_objects":
+			subset, siteCheck = dbCatalogCoverage, "db_magic_token_user"
+		case "db_content":
+			subset, siteCheck = dbReadCoverage, "db_siteurl_foreign_host"
+		}
+		var readScopes, readSites, readSkipped map[string]bool
+		var readUnits map[string]string
+		if subset != "" {
+			readScopes = coveragePaths.completedScopes(subset)
+			if readScopes != nil {
+				readSites, readSkipped = withSkipped(subset)
+				readUnits = coveragePaths.unreadUnits(subset)
+			}
 		}
 		for _, name := range append([]string{owner}, runnerFindingNames[owner]...) {
 			gaps, limited, unread := sites, skipped, units
-			if catalogScopes != nil && name != "db_magic_token_user" {
-				completedScopeNames[name] = catalogScopes
-				gaps, limited, unread = catalogSites, catalogSkipped, catalogUnits
+			if readScopes != nil && name != siteCheck {
+				completedScopeNames[name] = readScopes
+				gaps, limited, unread = readSites, readSkipped, readUnits
 			}
 			if len(limited) != 0 {
 				skippedSiteNames[name] = limited
