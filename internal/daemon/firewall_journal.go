@@ -14,7 +14,7 @@ import (
 // changes the admission ledger does not record.
 type firewallJournal struct {
 	mu       sync.Mutex
-	db       *store.FirewallJournal
+	db       *store.FirewallDB
 	err      error  // why it could not be opened
 	setAside string // where a damaged one was kept
 	closed   bool
@@ -31,7 +31,7 @@ func (j *firewallJournal) attach(engine *firewall.Engine, statePath string) {
 	if j.db == nil {
 		first := j.err == nil
 		var aside string
-		j.db, aside, j.err = store.OpenFirewallJournal(filepath.Join(statePath, "firewall"))
+		j.db, aside, j.err = store.OpenFirewallDB(filepath.Join(statePath, "firewall"))
 		if aside != "" {
 			j.setAside = aside
 			csmlog.Warn("firewall action journal was damaged and a new one was started", "kept", aside)

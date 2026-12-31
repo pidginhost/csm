@@ -16,8 +16,6 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-var _ firewall.StateStore = (*DB)(nil)
-
 const firewallSnapshotBucket = "fw:state"
 const firewallSnapshotKey = "snapshot"
 const firewallSnapshotVersion = 1
@@ -89,7 +87,7 @@ func (db *DB) ReplaceFirewallState(expectedRevision uint64, state firewall.Firew
 	if err != nil {
 		return 0, err
 	}
-	err = db.updateFirewallSnapshot(len(state.Blocked)+len(state.BlockedNet)+len(state.Allowed)+len(state.PortAllowed), func(tx *bolt.Tx) error {
+	err = updateFirewallRows(db.bolt, len(state.Blocked)+len(state.BlockedNet)+len(state.Allowed)+len(state.PortAllowed), func(tx *bolt.Tx) error {
 		return replaceFirewallSnapshot(tx, expectedRevision, meta, rows, encoded)
 	})
 	if err != nil {
@@ -147,17 +145,17 @@ func replaceFirewallSnapshot(tx *bolt.Tx, expected uint64, next firewallSnapshot
 
 // Only the version belongs to every schema. Newer records may change any
 // other field, including its type or text encoding.
-func decodeFirewallVersion(raw []byte, newest uint64) (uint64, error) {
+func checkFirewallVersion(raw []byte, newest uint64) error {
 	var header struct {
 		Version uint64 `json:"version"`
 	}
 	if json.Unmarshal(raw, &header) != nil || header.Version == 0 {
-		return 0, firewall.ErrStateCorrupt
+		return firewall.ErrStateCorrupt
 	}
 	if header.Version > newest {
-		return 0, firewall.ErrStateUnsupported
+		return firewall.ErrStateUnsupported
 	}
-	return header.Version, nil
+	return nil
 }
 
 func readFirewallSnapshotMeta(tx *bolt.Tx) (firewallSnapshotMeta, error) {
@@ -170,7 +168,7 @@ func readFirewallSnapshotMeta(tx *bolt.Tx) (firewallSnapshotMeta, error) {
 	if raw == nil {
 		return meta, fmt.Errorf("%w: missing metadata", firewall.ErrStateCorrupt)
 	}
-	if _, err := decodeFirewallVersion(raw, firewallSnapshotVersion); err != nil {
+	if err := checkFirewallVersion(raw, firewallSnapshotVersion); err != nil {
 		return meta, err
 	}
 	if err := json.Unmarshal(raw, &meta); err != nil {
@@ -309,22 +307,30 @@ func decodeFirewallCollection[T any](rows [][]byte, nonNil bool) ([]T, error) {
 		entries = make([]T, 0, len(rows))
 	}
 	for _, row := range rows {
-		var entry T
-		// A matching checksum does not make malformed text decodable. JSON
-		// silently replaces invalid Unicode, which would alter stored evidence.
-		if !validFirewallJSONText(row) {
-			return nil, fmt.Errorf("%w: row is not valid Unicode", firewall.ErrStateCorrupt)
-		}
-		trimmed := bytes.TrimSpace(row)
-		if len(trimmed) == 0 || trimmed[0] != '{' {
-			return nil, fmt.Errorf("%w: row is not an object", firewall.ErrStateCorrupt)
-		}
-		if err := json.Unmarshal(row, &entry); err != nil {
-			return nil, fmt.Errorf("%w: row decode: %v", firewall.ErrStateCorrupt, err)
+		entry, err := decodeFirewallRow[T](row)
+		if err != nil {
+			return nil, err
 		}
 		entries = append(entries, entry)
 	}
 	return entries, nil
+}
+
+func decodeFirewallRow[T any](row []byte) (T, error) {
+	var entry T
+	// A matching checksum does not make malformed text decodable. JSON
+	// silently replaces invalid Unicode, which would alter stored evidence.
+	if !validFirewallJSONText(row) {
+		return entry, fmt.Errorf("%w: row is not valid Unicode", firewall.ErrStateCorrupt)
+	}
+	trimmed := bytes.TrimSpace(row)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return entry, fmt.Errorf("%w: row is not an object", firewall.ErrStateCorrupt)
+	}
+	if err := json.Unmarshal(row, &entry); err != nil {
+		return entry, fmt.Errorf("%w: row decode: %v", firewall.ErrStateCorrupt, err)
+	}
+	return entry, nil
 }
 
 // The JSON decoder checks syntax but accepts invalid UTF-8 and unpaired UTF-16

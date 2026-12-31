@@ -244,7 +244,7 @@ func TestStoreExportCopiesTheOpenJournal(t *testing.T) {
 	if _, importErr := store.Import(store.ImportOptions{SrcPath: archive, StatePath: target}); importErr != nil {
 		t.Fatal(importErr)
 	}
-	j, aside, err := store.OpenFirewallJournal(filepath.Join(target, "firewall"))
+	j, aside, err := store.OpenFirewallDB(filepath.Join(target, "firewall"))
 	if err != nil || aside != "" {
 		t.Fatalf("aside %q, %v", aside, err)
 	}

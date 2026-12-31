@@ -298,6 +298,7 @@ var nonFirewallReferences = firewallExclusions{
 		nftCommandRef + ` runFirewallCheckCommand(parent, "nft", "get", "element", "inet", "filter", "cphulk-TempBan", "{", lookupIP, "}")`: {1, "get element"},
 	},
 
+	"internal/firewall/statetest/contract.go:store.put": {"s.ReplaceFirewallState": {1, "test suite, imported by tests only"}},
 	// The separate challenge table is integrate.challenge_port_gate in privops.
 	"internal/challenge/portgate_linux.go:linuxPortGate.install": {
 		"g.conn.DelTable": {1, "previous port"}, "g.conn.AddTable": {1, "gate table"},

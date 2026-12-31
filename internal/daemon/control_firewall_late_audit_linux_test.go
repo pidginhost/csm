@@ -25,7 +25,7 @@ func TestFirewallHandlersReportALateAudit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, _, err := store.OpenFirewallJournal(dir)
+	j, _, err := store.OpenFirewallDB(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

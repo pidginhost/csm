@@ -21,9 +21,9 @@ var errDamagedJournal = errors.New("damaged firewall journal")
 // underlying system error, including failures reading the metadata pages.
 func damagedJournal(err error) bool { return errors.Is(err, errDamagedJournal) }
 
-// OpenFirewallJournal opens or creates the journal in dir. A damaged file
+// OpenFirewallDB opens or creates the journal in dir. A damaged file
 // is kept under the returned name and replaced by an empty journal.
-func OpenFirewallJournal(dir string) (j *FirewallJournal, setAside string, err error) {
+func OpenFirewallDB(dir string) (j *FirewallDB, setAside string, err error) {
 	root, err := safepath.OpenDir(dir)
 	if err != nil {
 		return nil, "", err
@@ -33,7 +33,7 @@ func OpenFirewallJournal(dir string) (j *FirewallJournal, setAside string, err e
 	if err != nil {
 		return nil, "", err
 	}
-	j, setAside, err = openFirewallJournal(root, f, journalRepair)
+	j, setAside, err = openFirewallDB(root, f, journalRepair)
 	if setAside != "" {
 		setAside = filepath.Join(dir, setAside)
 	}
@@ -56,8 +56,8 @@ const (
 	journalRepair
 )
 
-// openFirewallJournal takes ownership of f, including on failure.
-func openFirewallJournal(dir *safepath.Dir, f *os.File, mode journalOpenMode) (j *FirewallJournal, aside string, err error) {
+// openFirewallDB takes ownership of f, including on failure.
+func openFirewallDB(dir *safepath.Dir, f *os.File, mode journalOpenMode) (j *FirewallDB, aside string, err error) {
 	var db *bolt.DB
 	defer func() {
 		if p := recover(); p != nil {
@@ -99,12 +99,12 @@ func openFirewallJournal(dir *safepath.Dir, f *os.File, mode journalOpenMode) (j
 		}
 	}
 	if err == nil {
-		return &FirewallJournal{db: db}, "", nil
+		return &FirewallDB{db: db}, "", nil
 	}
 	if mode != journalRepair || !damagedJournal(err) {
 		return nil, "", err
 	}
-	return replaceFirewallJournal(dir)
+	return replaceFirewallDB(dir)
 }
 
 func initJournal(db *bolt.DB) error {
@@ -216,7 +216,7 @@ func checkJournalPages(src io.ReaderAt, size int64) error {
 // Prepare and sync a replacement before changing the old name. Keep both
 // files locked until the new one is in place, and never overwrite a prior
 // damaged copy, even if the clock repeats.
-func replaceFirewallJournal(dir *safepath.Dir) (*FirewallJournal, string, error) {
+func replaceFirewallDB(dir *safepath.Dir) (*FirewallDB, string, error) {
 	base := FirewallJournalName + ".unreadable-" + time.Now().UTC().Format("20060102T150405Z")
 	for i := 0; ; i++ {
 		name := base
@@ -230,7 +230,7 @@ func replaceFirewallJournal(dir *safepath.Dir) (*FirewallJournal, string, error)
 		if err != nil {
 			return nil, "", err
 		}
-		fresh, _, err := openFirewallJournal(dir, f, journalCreate)
+		fresh, _, err := openFirewallDB(dir, f, journalCreate)
 		if err != nil {
 			return nil, "", errors.Join(err, dir.Remove(name))
 		}

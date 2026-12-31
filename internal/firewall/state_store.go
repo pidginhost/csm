@@ -21,8 +21,8 @@ var (
 	ErrStateUnsupported = fmt.Errorf("%w: written by a newer build", ErrStateCorrupt)
 )
 
-// StateStore is the firewall-owned, lossless persistence contract. It does not
-// activate the engine's storage cutover. No method filters, normalizes, merges,
+// StateStore is the firewall-owned, lossless persistence contract for the saved
+// rows and the firewall clock. No method filters, normalizes, merges,
 // infers provenance, renews expiry, or touches the kernel.
 //
 // Read returns detached state and its revision, or only an error. Replace
@@ -37,4 +37,10 @@ var (
 type StateStore interface {
 	ReadFirewallState() (FirewallState, uint64, error)
 	ReplaceFirewallState(expectedRevision uint64, state FirewallState) (uint64, error)
+	// FirewallRevision is the revision ReadFirewallState would return.
+	FirewallRevision() (uint64, error)
+	// ReadLeaseCheckpoint returns the saved firewall clock, nil if there is none.
+	ReadLeaseCheckpoint() (*LeaseCheckpoint, error)
+	// SaveLeaseCheckpoint replaces the saved clock. The rows keep their revision.
+	SaveLeaseCheckpoint(LeaseCheckpoint) error
 }

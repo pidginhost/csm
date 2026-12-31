@@ -14,12 +14,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func openBackupJournal(t *testing.T, stateDir string) *csmstore.FirewallJournal {
+func openBackupJournal(t *testing.T, stateDir string) *csmstore.FirewallDB {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(stateDir, "firewall"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	j, aside, err := csmstore.OpenFirewallJournal(filepath.Join(stateDir, "firewall"))
+	j, aside, err := csmstore.OpenFirewallDB(filepath.Join(stateDir, "firewall"))
 	if err != nil || aside != "" {
 		t.Fatalf("aside %q, %v", aside, err)
 	}
@@ -58,7 +58,7 @@ func TestBackupHasJournalSnapshot(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(copyDir, csmstore.FirewallJournalName), copyData, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	copied, aside, err := csmstore.OpenFirewallJournal(copyDir)
+	copied, aside, err := csmstore.OpenFirewallDB(copyDir)
 	if err != nil || aside != "" {
 		t.Fatalf("opening backup: %q, %v", aside, err)
 	}

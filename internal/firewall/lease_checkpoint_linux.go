@@ -38,7 +38,7 @@ func (e *Engine) resumeLeaseLocked() error {
 	if err != nil {
 		return err
 	}
-	var ck leaseCheckpoint
+	var ck LeaseCheckpoint
 	if err = json.Unmarshal(data, &ck); err != nil || ck.Lease.IsZero() || ck.BootID == "" || ck.SinceBoot < 0 {
 		return fmt.Errorf("lease checkpoint is damaged: %w", errors.Join(err, errors.New("invalid checkpoint")))
 	}
@@ -73,5 +73,5 @@ func (e *Engine) saveLeaseLocked() error {
 		return err
 	}
 	lease := e.leaseNowLocked()
-	return atomicio.AtomicWriteJSON(filepath.Join(e.statePath, leaseCheckpointFile), 0o600, leaseCheckpoint{Lease: lease.UTC(), BootID: boot, SinceBoot: since})
+	return atomicio.AtomicWriteJSON(filepath.Join(e.statePath, leaseCheckpointFile), 0o600, LeaseCheckpoint{Lease: lease.UTC(), BootID: boot, SinceBoot: since})
 }

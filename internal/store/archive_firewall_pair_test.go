@@ -10,7 +10,7 @@ import (
 	"github.com/pidginhost/csm/internal/firewall"
 )
 
-func commitDuringExport(t *testing.T, j *FirewallJournal, state, id string) {
+func commitDuringExport(t *testing.T, j *FirewallDB, state, id string) {
 	t.Helper()
 	if err := j.BeginFirewallAction(journalRecord(id, time.Now())); err != nil {
 		t.Fatal(err)

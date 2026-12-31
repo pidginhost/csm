@@ -45,14 +45,14 @@ func recordFirewallWriteError(err error) {
 	}
 }
 
-func (db *DB) updateFirewallSnapshot(rowCount int, fn func(*bolt.Tx) error) error {
+func updateFirewallRows(db *bolt.DB, rowCount int, fn func(*bolt.Tx) error) error {
 	firewallBatchRows.Observe(float64(rowCount))
 	firewallPendingWrites.Inc()
 	defer firewallPendingWrites.Dec()
 	waiting := time.Now()
 	var acquired time.Time
 	accepted := false
-	err := boltUpdate(db.bolt, func(tx *bolt.Tx) error {
+	err := boltUpdate(db, func(tx *bolt.Tx) error {
 		acquired = time.Now()
 		firewallWriteWait.Observe(acquired.Sub(waiting).Seconds())
 		callbackErr := fn(tx)

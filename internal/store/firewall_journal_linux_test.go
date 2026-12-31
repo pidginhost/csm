@@ -32,7 +32,7 @@ func TestFirewallJournalReplacementWriteError(t *testing.T) {
 		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Max: limit.Max}); err != nil {
 			t.Fatal(err)
 		}
-		j, aside, err := OpenFirewallJournal(dir)
+		j, aside, err := OpenFirewallDB(dir)
 		if restoreErr := unix.Setrlimit(unix.RLIMIT_FSIZE, &limit); restoreErr != nil {
 			t.Fatal(restoreErr)
 		}

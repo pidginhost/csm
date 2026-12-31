@@ -18,13 +18,13 @@ import (
 // restarts. Older builds ignore it.
 const leaseCheckpointFile = "lease.json"
 
-// leaseCheckpoint is the lease clock as last saved, with the boot it was
+// LeaseCheckpoint is the lease clock as last saved, with the boot it was
 // read in and the time since that boot. Within one boot a restart resumes
 // at the checkpoint plus the time elapsed since it, whatever the wall clock
 // did meanwhile; a new boot proves no downtime and resumes at the
 // checkpoint itself. Clock sampling latency can only shorten
 // restoration.
-type leaseCheckpoint struct {
+type LeaseCheckpoint struct {
 	Lease     time.Time     `json:"lease"`
 	BootID    string        `json:"boot_id"`
 	SinceBoot time.Duration `json:"since_boot"`
@@ -45,7 +45,7 @@ type clockReset struct {
 	Mark     time.Time        `json:"mark"`
 	State    string           `json:"state_sha256,omitempty"`
 	Rollback string           `json:"rollback_sha256,omitempty"`
-	Lease    *leaseCheckpoint `json:"lease,omitempty"`
+	Lease    *LeaseCheckpoint `json:"lease,omitempty"`
 }
 
 // PrepareClockReset records that the ledger's clock is about to move back
@@ -177,7 +177,7 @@ func readClockResetState(dir, name string) (FirewallState, string, error) {
 
 // readClockResetLease reads the lease checkpoint; nil when there is none or
 // it is damaged, which the engine reports and ignores.
-func readClockResetLease(dir string) (*leaseCheckpoint, error) {
+func readClockResetLease(dir string) (*LeaseCheckpoint, error) {
 	data, err := os.ReadFile(filepath.Join(dir, leaseCheckpointFile)) // #nosec G304 -- fixed name under the operator-configured state path.
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -185,7 +185,7 @@ func readClockResetLease(dir string) (*leaseCheckpoint, error) {
 	if err != nil {
 		return nil, err
 	}
-	var ck leaseCheckpoint
+	var ck LeaseCheckpoint
 	if json.Unmarshal(data, &ck) != nil || ck.Lease.IsZero() {
 		return nil, nil //nolint:nilerr // a damaged checkpoint counts as none
 	}

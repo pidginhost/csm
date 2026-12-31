@@ -180,7 +180,7 @@ func TestKernelApplySavesTheLeaseCheckpoint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var ck leaseCheckpoint
+		var ck LeaseCheckpoint
 		want := at.Add(time.Duration(i) * time.Minute)
 		if err := json.Unmarshal(data, &ck); err != nil || !ck.Lease.Equal(want) || ck.BootID != leaseBootA || ck.SinceBoot != boot.since {
 			t.Fatalf("apply %d checkpoint %s, %v", i, data, err)

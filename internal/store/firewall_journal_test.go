@@ -19,9 +19,9 @@ import (
 	bolterrors "go.etcd.io/bbolt/errors"
 )
 
-func openTestJournal(t *testing.T, dir string) *FirewallJournal {
+func openTestJournal(t *testing.T, dir string) *FirewallDB {
 	t.Helper()
-	j, aside, err := OpenFirewallJournal(dir)
+	j, aside, err := OpenFirewallDB(dir)
 	if err != nil || aside != "" {
 		t.Fatalf("open: aside %q, err %v", aside, err)
 	}
@@ -38,7 +38,7 @@ func journalRecord(id string, at time.Time) firewall.JournalRecord {
 	}
 }
 
-func finishJournal(t *testing.T, j *FirewallJournal, id, phase string, at time.Time) firewall.JournalRecord {
+func finishJournal(t *testing.T, j *FirewallDB, id, phase string, at time.Time) firewall.JournalRecord {
 	t.Helper()
 	rec, err := j.FinishFirewallAction(id, phase, "done", at, nil)
 	if err != nil {
@@ -250,7 +250,7 @@ func TestFirewallJournalUndoSurvivesRestart(t *testing.T) {
 	undo.Request.UndoOf = "a"
 	retry := undo
 	retry.Request.ID = "retry"
-	check := func(db *FirewallJournal, want string) {
+	check := func(db *FirewallDB, want string) {
 		t.Helper()
 		if got, err := db.FirewallActionRecord("a"); err != nil || got.UndoneBy != want {
 			t.Fatalf("undone by %q, want %q, err %v", got.UndoneBy, want, err)
@@ -463,7 +463,7 @@ func TestFirewallJournalSetsUnreadableFileAside(t *testing.T) {
 func TestFirewallJournalLockedFileStays(t *testing.T) {
 	dir := t.TempDir()
 	openTestJournal(t, dir)
-	j, aside, err := OpenFirewallJournal(dir)
+	j, aside, err := OpenFirewallDB(dir)
 	if !errors.Is(err, bolterrors.ErrTimeout) || j != nil || aside != "" {
 		t.Fatalf("second open: %v, %q, %v", j, aside, err)
 	}
@@ -581,7 +581,7 @@ func checkJournalSetAside(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, aside, err := OpenFirewallJournal(dir)
+	j, aside, err := OpenFirewallDB(dir)
 	if j != nil {
 		defer func() { _ = j.Close() }()
 	}
@@ -616,7 +616,7 @@ func TestFirewallJournalPrivateFile(t *testing.T) {
 			if err := link.make(other, filepath.Join(dir, FirewallJournalName)); err != nil {
 				t.Fatal(err)
 			}
-			j, aside, err := OpenFirewallJournal(dir)
+			j, aside, err := OpenFirewallDB(dir)
 			if j != nil {
 				_ = j.Close()
 			}

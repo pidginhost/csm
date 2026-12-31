@@ -40,7 +40,7 @@ func clockResetDir(t *testing.T, at time.Time, back time.Duration) (string, Fire
 		t.Fatal(err)
 	}
 	writeClockResetFile(t, dir, "state.json", before)
-	writeClockResetFile(t, dir, leaseCheckpointFile, leaseCheckpoint{Lease: wrong, BootID: "boot", SinceBoot: time.Minute})
+	writeClockResetFile(t, dir, leaseCheckpointFile, LeaseCheckpoint{Lease: wrong, BootID: "boot", SinceBoot: time.Minute})
 	return dir, before, after
 }
 
@@ -58,7 +58,7 @@ func writeClockResetFile(t *testing.T, dir, name string, v any) {
 func wantClockReset(t *testing.T, what, dir string, state FirewallState, lease time.Time) {
 	t.Helper()
 	var got FirewallState
-	var ck leaseCheckpoint
+	var ck LeaseCheckpoint
 	for name, v := range map[string]any{"state.json": &got, leaseCheckpointFile: &ck} {
 		data, err := os.ReadFile(filepath.Join(dir, "firewall", name))
 		if err != nil {
@@ -71,7 +71,7 @@ func wantClockReset(t *testing.T, what, dir string, state FirewallState, lease t
 	if !reflect.DeepEqual(got, state) {
 		t.Errorf("%s: state = %+v\nwant %+v", what, got, state)
 	}
-	if want := (leaseCheckpoint{Lease: lease, BootID: "boot", SinceBoot: time.Minute}); ck != want {
+	if want := (LeaseCheckpoint{Lease: lease, BootID: "boot", SinceBoot: time.Minute}); ck != want {
 		t.Errorf("%s: lease = %+v, want %+v", what, ck, want)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "firewall", clockResetFile)); !os.IsNotExist(err) {
@@ -95,7 +95,7 @@ func TestClockResetSurvivesACrashAtEachStep(t *testing.T) {
 			writeClockResetFile(t, dir, "state.json", after)
 		case "after the lease":
 			writeClockResetFile(t, dir, "state.json", after)
-			writeClockResetFile(t, dir, leaseCheckpointFile, leaseCheckpoint{Lease: at, BootID: "boot", SinceBoot: time.Minute})
+			writeClockResetFile(t, dir, leaseCheckpointFile, LeaseCheckpoint{Lease: at, BootID: "boot", SinceBoot: time.Minute})
 		}
 		for range 2 {
 			if err := FinishClockReset(dir, at); err != nil {
