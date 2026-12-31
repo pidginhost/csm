@@ -263,6 +263,26 @@ func TestReplayKeepsReleaseWindow(t *testing.T) {
 	}
 }
 
+// A release dated ahead of a clock that moved back must not hide a burst.
+func TestReplayCountsSendsBeforeReleaseAhead(t *testing.T) {
+	const mailbox = "real@victim.example"
+	db, _ := cpanelMailboxHost(t)
+	now := time.Now()
+	if _, err := db.UpdateMailboxEvidence(mailbox, func(e *store.MailboxEvidence) { e.ClearedAt = now.Add(time.Hour) }); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { replayClock.Store(nil) })
+	var found []alert.Finding
+	for i := range 3 {
+		at := now.Add(time.Duration(i-10) * time.Minute)
+		replayClock.Store(&at)
+		found = append(found, parseEximLogLine(eximLine(at, mailbox, retroTestPTR, fmt.Sprintf("192.0.2.%d", 10+i), "x"), eximAutoHoldConfig())...)
+	}
+	if !slices.ContainsFunc(found, func(f alert.Finding) bool { return f.Check == cloudRelayCheck }) {
+		t.Fatalf("findings = %+v, want the burst", found)
+	}
+}
+
 func TestStalwartReplayKeepsReleaseWindow(t *testing.T) {
 	for _, outside := range []bool{false, true} {
 		t.Run(fmt.Sprintf("outside %v", outside), func(t *testing.T) {
