@@ -566,19 +566,32 @@ rollback_upgrade() {
     die "${reason} - rolled back to previous version"
 }
 
+# Any account can start a process with the daemon's command line. Only a
+# program of root's that runs from our binary, replaced since or not, counts.
+daemon_pids() {
+    local pids pid status=0
+    pids=$(pgrep -U 0 -f "${BINARY_PATH} daemon" 2>/dev/null) || status=$?
+    if [[ "$status" -gt 1 ]]; then return 1; fi
+    for pid in $pids; do
+        if [[ "/proc/${pid}/exe" -ef "$BINARY_PATH" ||
+            "$(readlink "/proc/${pid}/exe" 2>/dev/null)" = "${BINARY_PATH} (deleted)" ]]; then
+            echo "$pid"
+        fi
+    done
+}
+
 # Stop daemon, wait for clean shutdown
 stop_services() {
     echo "Stopping ${SERVICE_NAME}..."
     systemctl stop "${SERVICE_NAME}" || return 1
-    local i=0
+    local i=0 pids
     while true; do
-        local status=0
-        pgrep -f "${BINARY_PATH} daemon" > /dev/null 2>&1 || status=$?
-        if [[ "$status" = 1 ]]; then break; fi
-        if [[ "$status" != 0 ]]; then return 1; fi
+        pids=$(daemon_pids) || return 1
+        if [[ -z "$pids" ]]; then break; fi
         if [[ $i = 10 ]]; then
             echo "WARNING: daemon still running after 10s, sending SIGKILL"
-            pkill -9 -f "${BINARY_PATH} daemon" 2>/dev/null || true
+            # shellcheck disable=SC2086 # one word per process
+            kill -9 $pids 2>/dev/null || true
         elif [[ $i -gt 10 ]]; then
             return 1
         fi
@@ -763,7 +776,10 @@ do_upgrade() {
     if ! cp -p "$BINARY_PATH" "$binary_backup"; then
         die "Could not back up current binary"
     fi
-    stop_services || die "could not stop ${SERVICE_NAME}. Nothing was replaced"
+    if ! stop_services; then
+        start_services || true
+        die "could not stop ${SERVICE_NAME}. Nothing was replaced"
+    fi
     if [[ "$target_is_older" = "1" ]] && ! prepare_older_version "${tmpdir}/${ARTIFACT_NAME}" "$BINARY_PATH"; then
         start_services || true
         die "${new_version} could lose saved firewall blocks and allows; nothing was changed"

@@ -4,8 +4,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // deployVersion is a stand-in for one release. It logs every start of the
@@ -110,7 +112,7 @@ func TestDeployChecksFirewallRowsBeforeAnOlderVersion(t *testing.T) {
 		{name: "rollback, stop failed", installed: "1.0.0", packaged: "2.0.0", packagedToken: db1, check: "0", stopFail: "2",
 			wantEvents: "stop\nrehash 2.0.0\nstart csm 2.0.0\nstop\n", wantVersion: "2.0.0", wantOut: "could not stop"},
 		{name: "downgrade, stop failed", installed: "2.0.0", installedToken: db1, packaged: "1.0.0", check: "0", stopFail: "1",
-			wantEvents: "stop\n", wantVersion: "2.0.0", wantOut: "could not stop"},
+			wantEvents: "stop\nstart csm 2.0.0\n", wantVersion: "2.0.0", wantOut: "could not stop"},
 	} {
 		for _, rel := range deployScriptPaths {
 			t.Run(rel+"/"+tc.name, func(t *testing.T) {
@@ -167,29 +169,88 @@ func TestDeployChecksFirewallRowsBeforeAnOlderVersion(t *testing.T) {
 	}
 }
 
+// Any account can give a process the daemon's command line. It must neither
+// hold up an upgrade nor be killed by it. Only a program of root's that runs
+// from the installed binary, replaced since or not, is the daemon.
 func TestDeployRequiresStoppedService(t *testing.T) {
 	for _, rel := range deployScriptPaths {
 		for _, tc := range []struct {
-			name             string
-			systemctl, pgrep string
-			wantStopped      bool
+			name, systemctl, pgrep string
+			process                string // ours, replaced or other
+			unkillable             bool
+			wantStopped, wantAlive bool
 		}{
-			{"stopped", "0", "1", true},
-			{"stop failed", "1", "1", false},
-			{"query failed", "0", "2", false},
-			{"still running", "0", "0", false},
+			{name: "stopped", systemctl: "0", pgrep: "1", wantStopped: true},
+			{name: "stop failed", systemctl: "1", pgrep: "1"},
+			{name: "query failed", systemctl: "0", pgrep: "2"},
+			{name: "still running", systemctl: "0", pgrep: "0", process: "ours", unkillable: true, wantAlive: true},
+			{name: "killed", systemctl: "0", pgrep: "0", process: "ours", wantStopped: true},
+			{name: "replaced binary killed", systemctl: "0", pgrep: "0", process: "replaced", wantStopped: true},
+			{name: "same command line, another program", systemctl: "0", pgrep: "0", process: "other", wantStopped: true, wantAlive: true},
+			{name: "exited since the query", systemctl: "0", pgrep: "0", process: "gone", wantStopped: true},
 		} {
 			t.Run(rel+"/"+tc.name, func(t *testing.T) {
-				script := strings.Join([]string{
-					"set -euo pipefail", "SERVICE_NAME=csm", "BINARY_PATH=/test/csm",
-					"systemctl() { return " + tc.systemctl + "; }", "pgrep() { return " + tc.pgrep + "; }",
-					"sleep() { :; }", "pkill() { :; }", "remove_legacy_timers() { :; }",
-					extractShellFunction(t, filepath.Join(repoRootFromDaemonTest(), rel), "stop_services"),
-					"if stop_services; then exit 0; else exit 1; fi",
-				}, "\n")
-				out, err := exec.Command("/bin/bash", "-c", script).CombinedOutput()
+				dir := t.TempDir()
+				binary, other := filepath.Join(dir, "csm"), filepath.Join(dir, "other")
+				shell, err := os.ReadFile("/bin/bash")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, path := range []string{binary, other} {
+					if err = os.WriteFile(path, shell, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				pid := "999999999"
+				var exited chan struct{}
+				if tc.process != "" && tc.process != "gone" {
+					run := binary
+					if tc.process == "other" {
+						run = other
+					}
+					daemon := &exec.Cmd{Path: run, Args: []string{binary + " daemon", "-c", "read -r _"}}
+					if _, err = daemon.StdinPipe(); err != nil {
+						t.Fatal(err)
+					}
+					if err = daemon.Start(); err != nil {
+						t.Fatal(err)
+					}
+					exited = make(chan struct{})
+					go func() { _ = daemon.Wait(); close(exited) }()
+					t.Cleanup(func() { _ = daemon.Process.Kill(); <-exited })
+					pid = strconv.Itoa(daemon.Process.Pid)
+				}
+				if tc.process == "replaced" {
+					if err = os.Rename(other, binary); err != nil {
+						t.Fatal(err)
+					}
+				}
+				body := []string{
+					"set -euo pipefail", "SERVICE_NAME=csm", "BINARY_PATH=" + binary,
+					"systemctl() { return " + tc.systemctl + "; }",
+					`pgrep() { [[ "$*" == *"-U 0"* ]] || return 3; [ ` + tc.pgrep + ` != 0 ] || echo ` + pid + `; return ` + tc.pgrep + `; }`,
+					"sleep() { command sleep 0.02; }", "remove_legacy_timers() { :; }",
+				}
+				if tc.unkillable {
+					body = append(body, "kill() { :; }")
+				}
+				script := filepath.Join(repoRootFromDaemonTest(), rel)
+				body = append(body, extractShellFunction(t, script, "daemon_pids"), extractShellFunction(t, script, "stop_services"),
+					"if stop_services; then exit 0; else exit 1; fi")
+				out, err := exec.Command("/bin/bash", "-c", strings.Join(body, "\n")).CombinedOutput()
 				if (err == nil) != tc.wantStopped {
 					t.Fatalf("stop_services returned %v, want stopped %v: %s", err, tc.wantStopped, out)
+				}
+				if exited != nil {
+					alive := true
+					select {
+					case <-exited:
+						alive = false
+					case <-time.After(200 * time.Millisecond):
+					}
+					if alive != tc.wantAlive {
+						t.Fatalf("process alive %v, want %v: %s", alive, tc.wantAlive, out)
+					}
 				}
 			})
 		}
