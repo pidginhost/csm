@@ -4,7 +4,7 @@ This note explains why the host agent stays autonomous, gives each database one 
 
 ## Each database has one owner
 
-Today the daemon owns the main bbolt database, `csm.db`, while it runs. The admission ledger lives there. The firewall engine still reads and writes `firewall/state.json`.
+Today the daemon owns the main bbolt database, `csm.db`, while it runs. The admission ledger lives there. The firewall rows, clock and action journal are in `firewall/firewall.db`, which the daemon owns too.
 
 After the [firewall state migration](firewall-state-migration.md) and handoff, the daemon will keep `csm.db`. The [privileged helper](privilege-separation.md) will own a separate root-only database for firewall state, the firewall action journal and the entire admission ledger.
 
@@ -28,7 +28,7 @@ The architectural priorities are privilege isolation, durable host actions and b
 
 Browser sessions and their HTTP/domain boundary are implemented. The remaining work is planned in this order.
 
-1. Firewall changes already follow the [durable action lifecycle](durable-action-lifecycle.md). Move the saved firewall rows and then the ledger into the journal's database before handing it to the helper.
+1. Firewall changes already follow the [durable action lifecycle](durable-action-lifecycle.md). The saved firewall rows share the journal's database. Move the ledger there before handing it to the helper.
 2. Expand [helper coverage](privilege-separation.md) and action recovery by response family. Extend the existing job model as each long operation moves behind a service. Drop main-process privileges only when the required reads, descriptors and mutations have verified replacements.
 3. Improve correlation through the shared replay harness, then add cross-host correlation outside the agent. Signed outbound delivery of host health and finding summaries can start earlier. Console or panel availability must never gate local protection.
 

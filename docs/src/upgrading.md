@@ -233,7 +233,7 @@ For a rollback:
 1. Set `auto_response.dry_run: true` in the effective configuration, reload, and confirm `csm status --json` reports `automation.auto_response_dry_run` as true. A drop-in may override the main config.
 2. Confirm admission has stopped executing (`admission.owner.executing` is false) before proceeding. A failed reload is not a successful stop.
 3. Note the installed version, the `csm doctor` result and the current timed blocks. Then stop `csm.service` and confirm it is inactive. Keep a consistent backup of the stopped database and firewall state.
-4. Install the retained 4.14.0 package with the package manager, allowing the downgrade. The standalone helper installs only the latest release: on a standalone host, put the retained 4.14.0 binary and its assets in place and run `csm rehash` before starting. Do not substitute a locally compiled binary.
+4. Run `csm store prepare-downgrade` and continue only if it exits 0. Install the retained 4.14.0 package with the package manager, allowing the downgrade. The standalone helper installs only the latest release: on a standalone host, put the retained 4.14.0 binary and its assets in place and run `csm rehash` before starting. Do not substitute a locally compiled binary.
 5. Start the service if the installer did not. Verify the running version, sustained service health and `csm doctor`, and compare remaining timed blocks and expiries with the saved inventory. Keep dry run enabled until these checks pass.
 6. To resume legacy automatic blocking, set `auto_response.dry_run: false`, reload and verify the effective status. Leaving it true continues to suppress automatic blocking.
 
@@ -263,7 +263,7 @@ To compare a dry-run window again before admission blocks, keep `auto_response.d
 
 Most operator commands that need live state route through the control socket at `/var/run/csm/control.sock`. This error should only appear in two cases:
 
-- A command intentionally opens the bbolt file directly, such as `csm store compact`, `csm store import`, `csm store reset-bot-verify`, `csm store reset-clock` or `csm db-clean --drop-object`.
+- A command intentionally opens the bbolt file directly, such as `csm store compact`, `csm store import`, `csm store prepare-downgrade`, `csm store reset-bot-verify`, `csm store reset-clock` or `csm db-clean --drop-object`.
 - A second daemon starts while one daemon already owns the database.
 
 Fix: stop the daemon before direct-store maintenance commands, then retry:
@@ -286,7 +286,7 @@ CLI commands that talk to the daemon exit 2 with this message when the control s
 
 ### Never delete `csm.db`
 
-`csm.db` contains all historical findings, firewall state, email forwarder baselines, and per-account data. If you delete it, the web UI shows empty data until the next full scan cycle, which is up to 60 minutes for deep scan findings.
+`csm.db` contains all historical findings, the record of automatic blocks, email forwarder baselines, and per-account data. If you delete it, the web UI shows empty data until the next full scan cycle, which is up to 60 minutes for deep scan findings.
 
 Restore from backup when possible. For an intentional reset, run `csm baseline --confirm` rather than removing the database by hand.
 

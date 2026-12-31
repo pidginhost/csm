@@ -53,7 +53,7 @@ Two gates are open:
 - Range and long blocks outside admission
 - Auto-response safety model
 - Durable action lifecycle
-- Firewall state migration to bbolt
+- Admission ledger migration to the firewall database
 - Local-path provenance through object properties
 - Clean corpus growth and per-detector false-positive tracking
 - Detection quality metrics per release

@@ -1992,7 +1992,7 @@ Timeouts are refreshed at these points:
 
 #### The checkpoint
 
-After every ruleset it installs, the engine saves the lease clock with the boot it was read in and the time since boot. The checkpoint is `lease.json` beside the state file.
+After every ruleset it installs, the engine saves the lease clock with the boot it was read in and the time since boot. The checkpoint is in `firewall/firewall.db`, with a copy in `lease.json` for older versions.
 
 A timed block saves the checkpoint before the legacy or durable state intent too. A new deadline created during a forward clock step then cannot gain time after correction and restart.
 

@@ -759,22 +759,29 @@ To recover, inspect `journalctl -u csm.service`, correct the reported configurat
 
 Disabling the firewall deliberately does not degrade health. See [Turning it off](#turning-it-off) for the rules that stay behind.
 
-### The state file cannot be read
+### The saved lists cannot be read
 
-If the firewall state file cannot be read at startup, CSM sets it aside and starts without it:
+CSM keeps its blocks, allows and firewall clock in `firewall/firewall.db`. If something is damaged at startup, CSM keeps the damaged file and uses what it can still read:
 
-1. It renames the file to `state.json.unreadable-<UTC time>` in the same directory, with a numbered suffix if needed, before anything can replace it.
-2. It starts without the blocked and allowed addresses the file held.
-3. It raises a Critical `firewall_state_unreadable` finding. This startup alert bypasses the finding queue and finding suppression rules.
-4. `csm doctor` fails its `firewall state` check, naming the kept file, until the next restart. `automation.firewall_state_set_aside` carries the same path.
+| Damaged | What CSM does |
+|---------|---------------|
+| The database | It restores the lists from the [copy for older versions](#the-copy-for-older-versions). The history of earlier changes is lost. |
+| The copy, `state.json` | It uses the database and writes the copy again. Changes an older version made only in that file are not used. |
+| Both | It starts with empty lists. Abuse reports stay paused until CSM restarts. |
 
-Review the kept file and add back the entries that must stay.
+In each case:
 
-If the file cannot be renamed or synced, startup fails without retrying, even if installing the base rules also fails. What happens next:
+1. The damaged file stays in the `firewall` directory with a suffix such as `.unreadable-<UTC time>`. CSM keeps the newest three of each kind.
+2. CSM raises a Critical `firewall_state_unreadable` finding that says what was restored, and from when. This startup alert bypasses the finding queue and finding suppression rules.
+3. `csm doctor` names the kept file until the next restart. `automation.firewall_state_set_aside` and `automation.firewall_journal_set_aside` carry the path.
+
+If the finding says entries are missing, review the kept file and add back those that must stay.
+
+If the damaged file cannot be kept or storage fails, startup fails. What happens next:
 
 - A running CSM ruleset stays in place with its blocks.
 - After a reboot, CSM installs its base rules without saved blocks, allows or port exceptions.
-- The failed engine does not adopt replacement state or resume management when storage becomes readable. Correct the storage problem before restarting CSM.
+- The failed engine does not resume management when storage becomes readable. Correct the storage problem before restarting CSM.
 
 A running engine behaves differently from a starting one. It keeps its known state across an unreadable rewrite, including failed saves, and writes that state back when storage accepts a later save.
 
@@ -936,7 +943,7 @@ Temporary IP blocks use a firewall clock that counts elapsed time and never move
 
 #### The clock checkpoint
 
-`lease.json`, beside the state file, stores the firewall clock reading, boot identity and time since boot. CSM attempts to save it after each successful ruleset install. It also saves it before a new temporary block changes state or kernel rules.
+The firewall database also stores the clock reading, boot identity and time since boot. CSM attempts to save it after each successful ruleset install. It also saves it before a new temporary block changes state or kernel rules.
 
 | Start | Where the clock resumes |
 |-------|-------------------------|
@@ -951,7 +958,7 @@ The current wall clock and the admission ledger's saved clock can move the resum
 | A save fails after ruleset installation | CSM warns and does not remove those rules. |
 | A save fails before a new temporary block | CSM refuses that block with an error. |
 
-Older CSM versions ignore the checkpoint. If system time still trails the firewall clock at downgrade, saved temporary blocks can be restored for longer by that remaining lead.
+CSM versions before the checkpoint ignore it. If system time still trails the firewall clock at downgrade, saved temporary blocks can be restored for longer by that remaining lead.
 
 ### Conditional lifts and mail login spray blocks
 
@@ -959,14 +966,11 @@ A conditional lift removes a verified legacy block only while its saved row stil
 
 Mail login spray blocks keep their eviction priority through restart and undo. Undo restores the original expiry. An operator replacement does not inherit the spray classification. Undoing an unblock restores the block, not the spray history the unblock cleared.
 
-### Firewall state in the main database
+### The copy for older versions
 
-The daemon reads and writes `firewall/state.json`. The main database has a format for the same state, prepared for a later move. Nothing fills it yet.
+CSM versions up to 4.26 read the lists from `firewall/state.json` and the clock from `firewall/lease.json`. CSM writes both files again after every change, so a package downgrade keeps your blocks and allows. There is one copy of each file and no history of them.
 
-- Reads preserve expired entries, original timestamps, explicit provenance, duplicate allow entries and collection order.
-- An uninitialized store, corrupt data or a failed read returns an error without usable state.
-- Rejected or rolled-back writes preserve the previous snapshot and revision.
-- An error after the transaction body succeeds reports an uncertain commit. Callers must reconcile stored state before retrying and must not assume rollback or confirmed durability.
-- Bucket edits outside this format invalidate a committed snapshot and do not silently change its revision.
-
-Its metrics separate write wait from transaction duration. They expose read time, pending writes, failures and snapshot batch size using fixed labels.
+- CSM reads the copy only at startup. If an older version or an operator changed it while CSM was stopped, CSM takes the lists over from it.
+- To edit `state.json` by hand, stop CSM first. A running CSM overwrites it.
+- If the copy cannot be written, the change still takes effect. `csm doctor` warns, `automation.firewall_copy_error` says why, and CSM tries again every ten minutes.
+- Before a downgrade, follow [Rollback to an older version](installation.md#rollback-to-an-older-version).

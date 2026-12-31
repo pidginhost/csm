@@ -350,6 +350,20 @@ sudo dnf --showduplicates list csm     # Show available versions
 sudo dnf downgrade csm
 ```
 
+Stop CSM and check the saved firewall lists first:
+
+```bash
+sudo systemctl stop csm
+sudo csm store prepare-downgrade
+```
+
+- On exit 0 the older version will find your blocks and allows. Install it.
+- On exit 1 it would start with wrong or missing entries. Correct the reported problem, usually a full or read-only disk, and run the command again. The kernel rules stay in place meanwhile.
+
+The deploy script runs this check itself. If the check fails during an automatic rollback, CSM stays stopped with its kernel rules in place and prints the command to run. If you downgrade without the check after a power loss, the latest changes can be missing.
+
+A later upgrade takes over the blocks and allows the older version changed.
+
 ## Optional system dependencies
 
 The daemon runs as one executable plus packaged UI, rule, profile, and PAM assets. Release binaries require glibc 2.28 or newer, and the package depends on systemd. A few host packages enable additional checks:
