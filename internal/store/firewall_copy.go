@@ -45,9 +45,21 @@ var readFirewallCopy = func(dir *safepath.Dir, name string) ([]byte, error) {
 // firewallCopyWrite, if set, replaces writing a copy in tests.
 var firewallCopyWrite func(dir *safepath.Dir, name string, data []byte) error
 
-// Keep the temporary file and the rename beside the locked database even
-// if the configured state path is a symlink and its destination changes.
+// syncFirewallCopies makes replaced copies survive a power cut. Tests watch it.
+var syncFirewallCopies = (*safepath.Dir).Sync
+
 func writeFirewallCopy(dir *safepath.Dir, name string, data []byte) error {
+	if err := replaceFirewallCopy(dir, name, data); err != nil {
+		return err
+	}
+	return dir.Sync()
+}
+
+// replaceFirewallCopy syncs the content, not the rename: a power cut leaves
+// the previous file or the new one. Keep the temporary file and the rename
+// beside the locked database even if the configured state path is a symlink
+// and its destination changes.
+func replaceFirewallCopy(dir *safepath.Dir, name string, data []byte) error {
 	var nonce [8]byte
 	_, _ = rand.Read(nonce[:])
 	tmp := fmt.Sprintf(".%s.%d.tmp", name, binary.BigEndian.Uint64(nonce[:]))
@@ -68,7 +80,7 @@ func writeFirewallCopy(dir *safepath.Dir, name string, data []byte) error {
 	if err != nil {
 		return errors.Join(err, dir.Remove(tmp))
 	}
-	return dir.Sync()
+	return nil
 }
 
 // firewallCopies tells which copy may be behind, and why. There is one file
@@ -92,8 +104,10 @@ func (j *FirewallDB) RefreshCopy() error {
 	return j.copyLocked(true, true, true)
 }
 
-// copyLocked writes the clock before the rows. A failure is logged once
-// until both copies are current again, and never names a row.
+// copyLocked writes the clock before the rows. Rows alone skip the directory
+// sync: their change is in the database already, and the next start replaces
+// an older copy. A failure is logged once until both copies are current
+// again, and never names a row.
 func (j *FirewallDB) copyLocked(lease, state, verify bool) error {
 	if j.dir == nil {
 		return nil
@@ -120,6 +134,11 @@ func (j *FirewallDB) copyLocked(lease, state, verify bool) error {
 				return firewall.EncodeStateCopy(rows.state, rows.meta.Store, rows.meta.Revision)
 			})
 		}
+		if lease {
+			if syncErr := syncFirewallCopies(j.dir); syncErr != nil {
+				next.lease = errors.Join(next.lease, fmt.Errorf("syncing the copies: %w", syncErr))
+			}
+		}
 	}
 	return j.setCopiesLocked(next)
 }
@@ -138,7 +157,7 @@ func (j *FirewallDB) writeCopy(name string, verify bool, encode func() ([]byte, 
 	if err == nil && data != nil {
 		write := firewallCopyWrite
 		if write == nil {
-			write = writeFirewallCopy
+			write = replaceFirewallCopy
 		}
 		err = write(j.dir, name, data)
 	}

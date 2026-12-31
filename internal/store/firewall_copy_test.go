@@ -360,3 +360,44 @@ func TestRefreshCopyReadsBackWhatItWrote(t *testing.T) {
 		t.Fatalf("refresh = %v, %v", err, d.CopyError())
 	}
 }
+
+// Every change commits to the database first, so its copy costs one sync: a
+// power cut leaves the previous copy or the new one, never a cut file. The
+// clock and every repair of the copies are on disk when they return.
+func TestOnlyClockAndRepairSyncTheCopyDirectory(t *testing.T) {
+	d := openTestJournal(t, t.TempDir())
+	if _, err := d.ReplaceFirewallState(0, firewall.FirewallState{}); err != nil {
+		t.Fatal(err)
+	}
+	previous, syncs := syncFirewallCopies, 0
+	t.Cleanup(func() { syncFirewallCopies = previous })
+	var fail error
+	syncFirewallCopies = func(dir *safepath.Dir) error {
+		syncs++
+		return errors.Join(previous(dir), fail)
+	}
+	for _, step := range []struct {
+		name  string
+		run   func() error
+		syncs int
+	}{
+		{"change", func() error { _, err := d.ReplaceFirewallState(1, statetest.Sample()); return err }, 0},
+		{"clock", func() error {
+			return d.SaveLeaseCheckpoint(firewall.LeaseCheckpoint{Lease: time.Unix(1, 0).UTC(), BootID: "boot"})
+		}, 1},
+		{"repair", d.RefreshCopy, 1},
+	} {
+		syncs = 0
+		if err := step.run(); err != nil || syncs != step.syncs {
+			t.Fatalf("%s: %v, %d directory syncs, want %d", step.name, err, syncs, step.syncs)
+		}
+	}
+	fail = errors.New("sync failed")
+	if err := d.RefreshCopy(); !errors.Is(err, fail) || !errors.Is(d.CopyError(), fail) {
+		t.Fatalf("a repair that is not on disk passed: %v, %v", err, d.CopyError())
+	}
+	fail = nil
+	if err := d.RefreshCopy(); err != nil || d.CopyError() != nil {
+		t.Fatalf("repair = %v, %v", err, d.CopyError())
+	}
+}
