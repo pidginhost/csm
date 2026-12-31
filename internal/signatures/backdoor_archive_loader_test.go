@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestArchiveLoaderFixtures(t *testing.T) {
@@ -35,6 +38,17 @@ func TestArchiveLoaderFixtures(t *testing.T) {
 			}
 		})
 	}
+}
+
+// threadCPU reports the CPU time of the calling thread. The caller holds
+// runtime.LockOSThread between two readings.
+func threadCPU(t *testing.T) time.Duration {
+	t.Helper()
+	var ts unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_THREAD_CPUTIME_ID, &ts); err != nil {
+		t.Fatal(err)
+	}
+	return time.Duration(ts.Nano())
 }
 
 // Reverification scans whole files, so the realtime prefix limit cannot keep
@@ -66,28 +80,32 @@ func TestArchiveLoaderScanBudget(t *testing.T) {
 		t.Run(fmt.Sprintf("%d_bytes", size), func(t *testing.T) {
 			part := "eval('?>' . $t); "
 			content := []byte("<?php\n" + strings.Repeat(part, (size-2048)/len(part)) + strings.Repeat(" ", 2000) + "$z->getFromName('data');")
-			var elapsed, baseline time.Duration
+			// A busy machine takes the CPU away mid-scan. The scan stays on this
+			// goroutine, so its thread's CPU time counts only the scan's own work.
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			var used, baseline time.Duration
 			for run := 0; run < 3; run++ {
-				start := time.Now()
+				start := threadCPU(t)
 				if hits := control.ScanContent(content, ".php"); len(hits) != 0 {
 					t.Fatalf("control matched: %v", hits)
 				}
-				controlTime := time.Since(start)
-				start = time.Now()
+				controlTime := threadCPU(t) - start
+				start = threadCPU(t)
 				if hits := scanner.ScanContent(content, ".php"); len(hits) != 0 {
 					t.Fatalf("unrelated archive read matched: %v", hits)
 				}
-				scanTime := time.Since(start)
-				if run == 1 || run == 2 && scanTime < elapsed {
-					elapsed = scanTime
+				scanTime := threadCPU(t) - start
+				if run == 1 || run == 2 && scanTime < used {
+					used = scanTime
 				}
 				if run == 1 || run == 2 && controlTime < baseline {
 					baseline = controlTime
 				}
 			}
-			t.Logf("%d bytes: %s, other branches: %s", len(content), elapsed, baseline)
-			if elapsed > 3*baseline {
-				t.Errorf("archive scan took %s, budget is three times the other branches (%s)", elapsed, baseline)
+			t.Logf("%d bytes: %s of CPU time, other branches: %s", len(content), used, baseline)
+			if used > 3*baseline {
+				t.Errorf("archive scan used %s of CPU time, budget is three times the other branches (%s)", used, baseline)
 			}
 		})
 	}
