@@ -82,7 +82,7 @@ func TestSMTPBlockReportsAccountsBeforeItApplies(t *testing.T) {
 	})
 
 	reportedBeforeApply := false
-	d.startFirewallUsing(firewallStartupOps{newEngine: func(*firewall.FirewallConfig, string) (*firewall.Engine, error) {
+	d.startFirewallUsing(firewallStartupOps{newEngine: func(*firewall.FirewallConfig, string, firewall.StateStore) (*firewall.Engine, error) {
 		reportedBeforeApply = len(d.alertCh) == 1
 		return nil, errors.New("stop here")
 	}})
@@ -229,7 +229,7 @@ func TestSMTPBlockNoticeFollowsEffectiveRestrictions(t *testing.T) {
 func TestSMTPBlockNoticeAfterFailedStartup(t *testing.T) {
 	fw := &firewall.FirewallConfig{Enabled: true, SMTPBlock: true, SMTPPorts: []int{25}}
 	d := smtpReportDaemon(t, fw)
-	d.startFirewallUsing(firewallStartupOps{newEngine: func(*firewall.FirewallConfig, string) (*firewall.Engine, error) {
+	d.startFirewallUsing(firewallStartupOps{newEngine: func(*firewall.FirewallConfig, string, firewall.StateStore) (*firewall.Engine, error) {
 		return nil, errors.New("failed startup")
 	}})
 	if len(d.alertCh) != 1 {

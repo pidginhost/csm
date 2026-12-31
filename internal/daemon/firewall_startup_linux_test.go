@@ -40,9 +40,9 @@ func TestFirewallStartupDoesNotRetryStatePreservationFailure(t *testing.T) {
 	defer stopTestFirewall(d)
 	attempts := 0
 	d.startFirewallUsing(firewallStartupOps{
-		newEngine: func(cfg *firewall.FirewallConfig, path string) (*firewall.Engine, error) {
+		newEngine: func(cfg *firewall.FirewallConfig, path string, rows firewall.StateStore) (*firewall.Engine, error) {
 			attempts++
-			return firewall.NewEngine(cfg, path)
+			return firewall.NewEngine(cfg, path, rows)
 		},
 		// Apply's refusal is pinned in the firewall package. Reaching it here
 		// would list, and on a fresh kernel install, the host's ruleset.
@@ -95,12 +95,7 @@ func TestFirewallStartupPublishesRecoveredEngine(t *testing.T) {
 			}
 			return nil
 		},
-		setAside: func(engine *firewall.Engine) string {
-			if engine == attempts[0] {
-				return kept
-			}
-			return ""
-		},
+		open:   openedAfterKeeping(kept),
 		delays: []time.Duration{0, 0},
 	})
 	if len(attempts) != 3 || d.fwEngine != attempts[2] || d.operatorFW != attempts[2] {
@@ -165,15 +160,15 @@ func TestFirewallStartupGatesRowsOnTheLedger(t *testing.T) {
 		restored := map[string]bool{}
 		d := New(cfg, nil, nil, "")
 		d.startFirewallUsing(firewallStartupOps{
-			newEngine: func(fc *firewall.FirewallConfig, path string) (*firewall.Engine, error) {
+			newEngine: func(fc *firewall.FirewallConfig, path string, rows firewall.StateStore) (*firewall.Engine, error) {
 				attempts++
 				// A retry must gate its own snapshot, including fresh rows.
-				writeJSON(firewall.FirewallState{Blocked: []firewall.BlockedEntry{
+				saveRows(t, rows, firewall.FirewallState{Blocked: []firewall.BlockedEntry{
 					{IP: addrs[0], ActionID: unproven, ExpiresAt: expires},
 					{IP: addrs[1], ActionID: proven, ExpiresAt: expires},
 					{IP: addrs[2], Reason: "operator"},
 				}})
-				return firewall.NewEngine(fc, path)
+				return firewall.NewEngine(fc, path, rows)
 			},
 			unproven: func(ids []string) ([]string, error) {
 				asked = append(asked, append([]string(nil), ids...))

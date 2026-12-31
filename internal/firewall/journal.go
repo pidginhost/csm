@@ -31,7 +31,7 @@ var (
 )
 
 // Journal records the firewall changes the admission ledger does not. It
-// explains what happened to them; state.json alone decides what is blocked.
+// explains what happened to them; the saved rows alone decide what is blocked.
 type Journal interface {
 	BeginFirewallAction(JournalRecord) error
 	// A send can use less time than requested. Pass nil when settling
@@ -52,6 +52,10 @@ type JournalRows struct {
 	BlockedNet  []SubnetEntry    `json:"blocked_nets,omitempty"`
 	Allowed     []AllowedEntry   `json:"allowed,omitempty"`
 	PortAllowed []PortAllowEntry `json:"port_allowed,omitempty"`
+}
+
+func (r JournalRows) state() FirewallState {
+	return FirewallState{Blocked: r.Blocked, BlockedNet: r.BlockedNet, Allowed: r.Allowed, PortAllowed: r.PortAllowed}
 }
 
 // JournalSummary stands for the block list of a flush or a ruleset apply,
@@ -130,7 +134,7 @@ type journalOp struct {
 // Only the rows still live when the undo was planned must survive the
 // intent write. The raw journal can also include rows awaiting cleanup.
 type undoEvidence struct {
-	digest    string
+	revision  uint64
 	cur, want JournalRows
 }
 

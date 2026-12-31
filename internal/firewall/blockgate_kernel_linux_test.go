@@ -343,7 +343,7 @@ func gateKernelConfig() *FirewallConfig {
 
 func gateKernelEngine(t *testing.T, cfg *FirewallConfig) *Engine {
 	t.Helper()
-	e, err := NewEngine(cfg, t.TempDir())
+	e, err := newFileStoreEngine(cfg, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,8 +5,6 @@ package firewall
 import (
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 
 	"github.com/google/nftables"
 )
@@ -34,18 +32,9 @@ func (e *Engine) retimeBlocksLocked() error {
 	if err != nil {
 		return err
 	}
-	if e.stateAsideErr != nil {
-		return e.stateAsideErr
-	}
-	// Missing state after preservation is not proof of an empty policy.
-	if e.stateSetAside != "" {
-		if _, err := os.Stat(filepath.Join(e.statePath, "state.json")); err != nil {
-			return fmt.Errorf("checking preserved firewall state: %w", err)
-		}
-	}
 	state, readable := e.loadStateFileRawLocked()
 	if !readable {
-		return errors.Join(errors.New("firewall state unreadable"), e.stateAsideErr)
+		return errors.Join(errors.New("firewall state unreadable"), e.stateReadErr)
 	}
 	e.overlayUnverifiedBlockActionsLocked(&state)
 	normalizeFirewallStateIPs(&state)

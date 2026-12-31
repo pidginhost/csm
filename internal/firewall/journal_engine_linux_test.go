@@ -655,7 +655,7 @@ func TestJournalSkipsRefusedAndExpired(t *testing.T) {
 func TestJournalApply(t *testing.T) {
 	dir := t.TempDir()
 	writeEngineStateFile(t, dir, FirewallState{Blocked: []BlockedEntry{{IP: journalBlocked, Reason: "old"}}})
-	e, _ := stateAsideEngine(t, dir)
+	e, _ := runningTableEngine(t, dir)
 	j := &memJournal{path: filepath.Join(dir, "state.json"), records: map[string]*JournalRecord{}, ackErr: errors.New("disk")}
 	sink := &durableSink{}
 	actionlog.SetSink(sink, "test")
@@ -682,7 +682,7 @@ func TestJournalApply(t *testing.T) {
 		t.Fatalf("rejected apply = %+v", rec)
 	}
 	e.AttachJournal(nil)
-	e, _ = stateAsideEngine(t, dir)
+	e, _ = runningTableEngine(t, dir)
 	e.AttachJournal(nil)
 	if err := e.Apply(); err != nil {
 		t.Fatalf("a missing journal stopped the firewall: %v", err)
@@ -717,21 +717,18 @@ func TestJournalRestoreRuleset(t *testing.T) {
 	assertNoMutationAudit(t, f.e.statePath)
 }
 
-// On a fresh boot, Apply installs the base rules even if it cannot keep
-// the unreadable file safe. The startup error is not a kernel rejection.
+// On a fresh boot, Apply installs the base rules even if it cannot read
+// the saved rows. The startup error is not a kernel rejection.
 func TestJournalBaseRulesInstalledDespiteStartupError(t *testing.T) {
-	e, sent := stateAsideEngine(t, t.TempDir())
+	e, sent := runningTableEngine(t, t.TempDir())
 	e.listTables = func() ([]*nftables.Table, error) { return nil, nil }
-	e.syncStateAside = func(string) error { return syscall.EIO }
 	j := &memJournal{path: filepath.Join(e.statePath, "state.json"), records: map[string]*JournalRecord{}}
 	sink := &durableSink{}
 	actionlog.SetSink(sink, "test")
 	t.Cleanup(func() { actionlog.SetSink(nil, "") })
 	e.AttachJournal(j)
-	if err := os.WriteFile(j.path, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.Apply(); !errors.Is(err, ErrStateNotKeptAside) || len(*sent) == 0 {
+	e.state = stateStoreWith{StateStore: e.stateStore(), read: func() error { return ErrStateCorrupt }}
+	if err := e.Apply(); !errors.Is(err, ErrStateCorrupt) || len(*sent) == 0 {
 		t.Fatalf("apply = %v, sent %d messages", err, len(*sent))
 	}
 	if rec := j.last(t); rec.Phase != JournalUnknown || rec.Detail == "" || rec.AuditPending ||

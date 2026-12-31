@@ -112,6 +112,7 @@ func via(class string, callees ...string) firewallRoute {
 // operate.restore_backup.
 var firewallSites = map[string]firewallRoute{
 	"cmd/csm/main.go:ensureGlobalStore":                                                      via(siteCleanup, "FinishClockReset"),
+	"internal/store/firewall_settle.go:FirewallDB.importFirewall":                            via(siteCleanup, "SaveLeaseCheckpoint"),
 	"internal/store/firewall_settle.go:finishFirewallClockReset":                             via(siteCleanup, "FinishClockReset"),
 	"cmd/csm/store_reset_clock.go:runStoreResetClock":                                        via(siteManual, "FinishClockReset"),
 	"internal/admissionowner/execute.go:Owner.execute":                                       via(siteExecutor, "ApplyBlockBatch"),
@@ -168,7 +169,7 @@ var firewallSites = map[string]firewallRoute{
 	"internal/daemon/daemon.go:Daemon.refreshCloudflareIPs":                                  via(siteCleanup, "UpdateCloudflareSet"),
 	"internal/daemon/firewall_reapply.go:Daemon.reloadFirewall":                              via(siteManual, "applyFirewallEngine"),
 	"internal/daemon/firewall_rollback_state.go:firewallStateFileFor":                        via(siteFunnel, firewallStateRef),
-	"internal/daemon/firewall_rollback_state.go:restoreFirewallStateSnapshot":                via(siteFunnel, "firewallStateFileFor"),
+	"internal/daemon/firewall_rollback_state.go:restoreFirewallStateSnapshot":                via(siteFunnel, "firewallStateFileFor", "ReplaceFirewallState"),
 	"internal/daemon/firewall_startup.go:Daemon.prepareFirewall":                             via(siteCleanup, "gateFirewallRows", "settleHeldFirewallRows"),
 	"internal/daemon/firewall_startup.go:Daemon.startFirewall":                               via(siteCleanup, "Apply"),
 	"internal/daemon/firewall_startup.go:Daemon.startFirewallUsing":                          via(siteCleanup, "ReleaseClock", "RetimeBlocks", "gateFirewallRows", "settleHeldFirewallRows"),
@@ -252,14 +253,10 @@ var nonFirewallReferences = firewallExclusions{
 	"internal/firewall/cloudflare_fetch.go:SaveCFState":                       {"atomicio.AtomicWrite": {1, "download cache"}},
 	"internal/firewall/country_db.go:openCountryList":                         {"os.OpenFile": {1, "read-only country list"}},
 	"internal/firewall/country_sets_linux.go:countryDigest":                   {"h.Write": {1, "list digest"}},
-	"internal/firewall/engine.go:Engine.keepPriorStateCacheAtLocked":          {"unix.Renameat2": {1, "preserve unreadable input"}},
-	"internal/firewall/engine.go:Engine.loadStateFileRawLocked":               {firewallStateRef: {1, "read saved rows before expiry"}},
-	"internal/firewall/engine.go:Engine.ensureStateCacheAtLocked":             {firewallStateRef: {1, "read saved rows into cache"}},
 	"internal/firewall/state.go:LoadState":                                    {firewallStateRef: {1, "read saved rows without a daemon"}},
 	"internal/firewall/geoip.go:writeCountryList":                             {"atomicio.AtomicWrite": {1, "country list cache"}},
 	"internal/firewall/journal.go:summarizeBlocks":                            {"sum.Write": {1, "block digest"}},
 	"internal/firewall/journal.go:JournalRecord.audit":                        {"ttl.Truncate": {1, "round a duration"}},
-	"internal/firewall/lease_checkpoint_linux.go:Engine.saveLeaseLocked":      {"atomicio.AtomicWriteJSON": {1, "lease checkpoint"}},
 	"internal/firewall/own_modules.go:saveModuleEvidence":                     {"atomicio.AtomicWriteJSON": {1, "module evidence"}},
 	"internal/firewall/ruleset_snapshot_linux.go:Engine.readRulesetLocked": {
 		"exec.CommandContext": {1, "nft list table"},
@@ -273,7 +270,7 @@ var nonFirewallReferences = firewallExclusions{
 	"internal/checks/sensitive_files_provenance.go:snapTransactionFiles":  {firewallStateRef: {1, "snap transaction state"}},
 	"internal/daemon/control_firewall_batch.go:recordFirewallRestore":     {"firewallStateFileFor": {1, "sync restored rows"}},
 	"internal/daemon/control_firewall_batch.go:applyFirewallRollbackFile": {nftCommandRef: {1, "rollback audit entry"}},
-	"internal/daemon/firewall_rollback_state.go:snapshotFirewallState":    {"firewallStateFileFor": {1, "read saved rows"}},
+	"internal/daemon/firewall_rollback_state.go:currentFirewallRows":      {"firewallStateFileFor": {1, "read saved rows"}},
 	"internal/state/state.go:Open":                                        {firewallStateRef: {1, "finding state"}},
 	"internal/state/state.go:Store.save":                                  {firewallStateWriteRef: {1, "finding state"}},
 	"internal/state/worker_suppression.go:ReadRawAt":                      {firewallStateWriteRef: {1, "open finding state read-only"}},
@@ -301,6 +298,7 @@ var nonFirewallReferences = firewallExclusions{
 	},
 
 	"internal/firewall/statetest/contract.go:store.put": {"s.ReplaceFirewallState": {1, "test suite, imported by tests only"}},
+	"internal/firewall/statetest/contract.go:clock":     {"s.SaveLeaseCheckpoint": {2, "test suite, imported by tests only"}},
 	// The separate challenge table is integrate.challenge_port_gate in privops.
 	"internal/challenge/portgate_linux.go:linuxPortGate.install": {
 		"g.conn.DelTable": {1, "previous port"}, "g.conn.AddTable": {1, "gate table"},
@@ -407,6 +405,10 @@ func firewallRecorderSite(site, class, callee string) bool {
 		switch callee {
 		case firewallStateRef:
 			return class == siteFunnel && (site == "internal/daemon/firewall_rollback_state.go:firewallStateFileFor" || site == "internal/store/archive.go:restoreFirewallFiles")
+		case "ReplaceFirewallState":
+			return class == siteFunnel && site == "internal/daemon/firewall_rollback_state.go:restoreFirewallStateSnapshot"
+		case "SaveLeaseCheckpoint":
+			return class == siteCleanup && site == "internal/store/firewall_settle.go:FirewallDB.importFirewall"
 		case nftCommandRef:
 			return class == siteFunnel && site == "internal/daemon/control_firewall_batch.go:firewallRollbackCommand"
 		}
@@ -439,7 +441,7 @@ const (
 
 func directFirewallAccess(name string) bool {
 	return name == firewallStateRef || name == nftCommandRef || name == "NETLINK_NETFILTER" ||
-		name == "ReplaceFirewallState" || name == "Flush" || nftMutation(name)
+		name == "ReplaceFirewallState" || name == "SaveLeaseCheckpoint" || name == "Flush" || nftMutation(name)
 }
 
 func firewallMutationSites(calls map[string][]string, classes map[string]firewallRoute, unrelated firewallExclusions) map[string][]string {

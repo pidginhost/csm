@@ -3,9 +3,6 @@
 package daemon
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -29,24 +26,12 @@ func TestFirewallMetricsReadEngineState(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	eng, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true}, dir)
+	eng, err := engineOnDisk(t, &firewall.FirewallConfig{Enabled: true}, dir)
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
-	// NewEngine roots state under <dir>/firewall.
-	stateFile := filepath.Join(dir, "firewall", "state.json")
-	writeState := func(path string, st firewall.FirewallState) {
-		data, marshalErr := json.MarshalIndent(st, "", "  ")
-		if marshalErr != nil {
-			t.Fatalf("marshal state: %v", marshalErr)
-		}
-		if writeErr := os.WriteFile(path, data, 0600); writeErr != nil {
-			t.Fatalf("write state: %v", writeErr)
-		}
-	}
-
 	now := time.Now()
-	writeState(stateFile, firewall.FirewallState{
+	saveRows(t, rowsOnDisk(t, dir), firewall.FirewallState{
 		Blocked: []firewall.BlockedEntry{
 			{IP: "203.0.113.1", ExpiresAt: now.Add(time.Hour)},
 			{IP: "203.0.113.2", ExpiresAt: now.Add(-time.Hour)}, // expired -> pruned
@@ -80,9 +65,9 @@ func TestFirewallMetricsReadEngineState(t *testing.T) {
 		t.Errorf("csm_firewall_rules_total = %g, want 5 (2 blocked + 1 allow + 1 subnet + 1 port)", got)
 	}
 
-	// Mutate the engine state file and re-scrape to prove the gauge is
+	// Replace the saved rows and re-scrape to prove the gauge is
 	// live, not captured at register time.
-	writeState(stateFile, firewall.FirewallState{
+	saveRows(t, rowsOnDisk(t, dir), firewall.FirewallState{
 		Blocked: []firewall.BlockedEntry{
 			{IP: "203.0.113.1", ExpiresAt: now.Add(time.Hour)},
 		},
@@ -92,12 +77,11 @@ func TestFirewallMetricsReadEngineState(t *testing.T) {
 	}
 
 	otherDir := t.TempDir()
-	otherEng, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true}, otherDir)
+	otherEng, err := engineOnDisk(t, &firewall.FirewallConfig{Enabled: true}, otherDir)
 	if err != nil {
 		t.Fatalf("second NewEngine: %v", err)
 	}
-	otherStateFile := filepath.Join(otherDir, "firewall", "state.json")
-	writeState(otherStateFile, firewall.FirewallState{
+	saveRows(t, rowsOnDisk(t, otherDir), firewall.FirewallState{
 		Blocked: []firewall.BlockedEntry{
 			{IP: "203.0.113.10"},
 			{IP: "203.0.113.11"},

@@ -75,7 +75,8 @@ func TestBlockedEntriesPreserveLoginSpray(t *testing.T) {
 func TestBlockedEntriesRejectStaleCacheOnReadError(t *testing.T) {
 	cause := errors.New("saved state unavailable")
 	e := &Engine{
-		stateAsideErr: cause,
+		state:         stateStoreWith{read: func() error { return cause }},
+		stateCacheKey: stateCacheKey{revision: 1, savedRows: 1},
 		stateCache:    &FirewallState{Blocked: []BlockedEntry{sprayRow("192.0.2.127", time.Now(), time.Hour)}},
 	}
 	if rows, err := e.BlockedEntries(); len(rows) != 0 || !errors.Is(err, cause) {

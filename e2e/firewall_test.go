@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 func TestNFTablesEngineLifecycle(t *testing.T) {
@@ -16,7 +17,7 @@ func TestNFTablesEngineLifecycle(t *testing.T) {
 	}
 	statePath := t.TempDir()
 
-	engine, err := firewall.NewEngine(cfg, statePath)
+	engine, err := firewall.NewEngine(cfg, statePath, openRows(t, statePath))
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
@@ -122,7 +123,8 @@ func TestNFTablesEngineRestart(t *testing.T) {
 	}
 	statePath := t.TempDir()
 
-	engine1, err := firewall.NewEngine(cfg, statePath)
+	rows := openRows(t, statePath)
+	engine1, err := firewall.NewEngine(cfg, statePath, rows)
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
@@ -138,7 +140,10 @@ func TestNFTablesEngineRestart(t *testing.T) {
 	}
 
 	// A new daemon rebuilds the ruleset from persisted state on startup.
-	engine2, err := firewall.NewEngine(cfg, statePath)
+	if err = rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	engine2, err := firewall.NewEngine(cfg, statePath, openRows(t, statePath))
 	if err != nil {
 		t.Fatalf("NewEngine after restart: %v", err)
 	}
@@ -160,4 +165,14 @@ func TestNFTablesEngineRestart(t *testing.T) {
 	if blocked, liveErr := engine2.IsBlockedLive(ip); liveErr != nil || blocked {
 		t.Fatalf("live block after unblock = %v, %v; want false, nil", blocked, liveErr)
 	}
+}
+
+func openRows(t *testing.T, statePath string) *store.FirewallDB {
+	t.Helper()
+	db, _, err := store.OpenFirewall(statePath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
 }

@@ -12,7 +12,7 @@ func TestEngineReadsCountryListsWhereTheUpdateWritesThem(t *testing.T) {
 		{CountryBlock: []string{"RO"}},
 		{CountryBlock: []string{"RO"}, CountryDBPath: t.TempDir()},
 	} {
-		e, err := NewEngine(cfg, state)
+		e, err := newFileStoreEngine(cfg, state)
 		if err != nil {
 			t.Fatal(err)
 		}

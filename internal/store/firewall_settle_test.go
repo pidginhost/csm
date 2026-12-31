@@ -698,3 +698,39 @@ func failFirewallRead(t *testing.T, name string, fault error) {
 		return data, err
 	}
 }
+
+// A file that could not be kept for certain ends the start for good: another
+// attempt would find no file and take the host for a new one. If it already
+// moved, the caller still learns where it is.
+func TestSettleStopsWhenAFileIsNotKeptAside(t *testing.T) {
+	for _, fault := range []string{"rename", "sync"} {
+		t.Run(fault, func(t *testing.T) {
+			h := newSettleHost(t, "no rows")
+			h.putState(t, "unreadable")
+			before := filesOf(t, h.dir)
+			rename, sync := renameFirewallAside, syncFirewallAside
+			t.Cleanup(func() { renameFirewallAside, syncFirewallAside = rename, sync })
+			if fault == "rename" {
+				renameFirewallAside = func(*safepath.Dir, string, *safepath.Dir, string) error { return os.ErrPermission }
+			} else {
+				syncFirewallAside = func(*safepath.Dir) error { return os.ErrPermission }
+			}
+			d, got, err := OpenFirewall(h.path, noMark)
+			if d != nil || !errors.Is(err, firewall.ErrStateNotKeptAside) || !errors.Is(err, os.ErrPermission) {
+				t.Fatalf("open = %v, %v", d, err)
+			}
+			if fault == "rename" {
+				if len(got.SetAside) != 0 || !reflect.DeepEqual(filesOf(t, h.dir), before) {
+					t.Fatalf("settled = %+v, or files changed", got)
+				}
+				return
+			}
+			if len(got.SetAside) != 1 {
+				t.Fatalf("settled = %+v; the moved file is not named", got)
+			}
+			if data, err := os.ReadFile(got.SetAside[0]); err != nil || string(data) != `{"blocked":[` {
+				t.Fatalf("kept file = %q, %v", data, err)
+			}
+		})
+	}
+}

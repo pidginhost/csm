@@ -11,8 +11,8 @@ func (e *Engine) BlockedEntries() ([]BlockedEntry, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	state := e.loadStateFile()
-	if e.stateAsideErr != nil {
-		return nil, e.stateAsideErr
+	if e.stateReadErr != nil {
+		return nil, e.stateReadErr
 	}
 	rows := state.Blocked[:0]
 	for _, row := range state.Blocked {

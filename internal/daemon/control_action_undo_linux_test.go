@@ -26,13 +26,17 @@ func journaledListener(t *testing.T) (*ControlListener, *journalSink) {
 	sink := useJournalSink(t)
 	cfg := &config.Config{StatePath: t.TempDir()}
 	c := &ControlListener{d: New(cfg, nil, nil, "")}
-	engine, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true}, cfg.StatePath)
+	t.Cleanup(c.d.fwJournal.close)
+	db, _, err := c.d.fwJournal.start(cfg.StatePath, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	engine, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true}, cfg.StatePath, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.AttachJournal(db)
 	c.d.fwEngine, c.d.operatorFW = engine, engine
-	c.d.fwJournal.attach(engine, cfg.StatePath)
-	t.Cleanup(c.d.fwJournal.close)
 	return c, sink
 }
 

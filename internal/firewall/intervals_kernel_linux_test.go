@@ -71,7 +71,7 @@ func TestKernelInfraIntervalsApplyAndReload(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			isolatedFirewallNamespace(t)
 			cfg := &FirewallConfig{Enabled: true, IPv6: true, InfraIPs: tc.infra}
-			e, err := NewEngine(cfg, t.TempDir())
+			e, err := newFileStoreEngine(cfg, t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -94,7 +94,7 @@ func TestKernelInfraIntervalsApplyAndReload(t *testing.T) {
 
 func TestKernelOverlappingSubnetRemovalAndExpiry(t *testing.T) {
 	isolatedFirewallNamespace(t)
-	e, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: true}, t.TempDir())
+	e, err := newFileStoreEngine(&FirewallConfig{Enabled: true, IPv6: true}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestKernelIPv6OffReloadDropsV6Sets(t *testing.T) {
 			DOSExemptRanges: []string{"192.0.2.0/25", "2001:db8:9::/48"}, CountryBlock: []string{"ZZ"},
 		}
 	}
-	e, err := NewEngine(config(true), t.TempDir())
+	e, err := newFileStoreEngine(config(true), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestKernelIPv6OffReloadDropsV6Sets(t *testing.T) {
 // A rule left on the old set would make the kernel refuse the reload.
 func TestKernelCountryOffReloadDropsCountrySets(t *testing.T) {
 	isolatedFirewallNamespace(t)
-	e, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: true, CountryBlock: []string{"ZZ"}}, t.TempDir())
+	e, err := newFileStoreEngine(&FirewallConfig{Enabled: true, IPv6: true, CountryBlock: []string{"ZZ"}}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +277,7 @@ func TestKernelIntervalFeedRefreshes(t *testing.T) {
 		}
 	}
 	cfg := &FirewallConfig{Enabled: true, IPv6: true, CountryDBPath: dir, CountryBlock: []string{"AA", "BB"}, DOSExemptRanges: []string{"198.51.100.128/25", "2001:db8::/80"}}
-	e, err := NewEngine(cfg, t.TempDir())
+	e, err := newFileStoreEngine(cfg, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestKernelPartiallyOverlappingIntervals(t *testing.T) {
 
 func TestKernelApplyKeepsCloudflareRanges(t *testing.T) {
 	isolatedFirewallNamespace(t)
-	e, err := NewEngine(&FirewallConfig{Enabled: true, TCPIn: []int{80}}, t.TempDir())
+	e, err := newFileStoreEngine(&FirewallConfig{Enabled: true, TCPIn: []int{80}}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +365,7 @@ func TestKernelApplyKeepsCloudflareRanges(t *testing.T) {
 
 func TestKernelCleanupFindsExpiredRowsAfterUnrelatedChange(t *testing.T) {
 	isolatedFirewallNamespace(t)
-	e, err := NewEngine(&FirewallConfig{Enabled: true}, t.TempDir())
+	e, err := newFileStoreEngine(&FirewallConfig{Enabled: true}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

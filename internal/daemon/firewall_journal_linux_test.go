@@ -219,128 +219,109 @@ func TestStartupWithDamagedJournal(t *testing.T) {
 	}
 }
 
-// Without a journal the firewall still starts. The tick opens it later.
+// openedAtLast fails the given number of attempts to open the database.
+func openedAtLast(failures int) firewallOpen {
+	return func(statePath string) (*store.FirewallDB, store.FirewallSettled, error) {
+		if failures > 0 {
+			failures--
+			return nil, store.FirewallSettled{}, errRowsFault
+		}
+		return openFirewallStore(statePath)
+	}
+}
+
+// Without its database the firewall does not start on an empty list. The
+// attempt still asks for the base rules, and the rows are left alone.
+func TestStartupWithoutTheDatabase(t *testing.T) {
+	unproven := false
+	d, state, _ := gatedFirewall(t, &unproven)
+	before, err := os.ReadFile(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied := 0
+	d.startFirewallUsing(firewallStartupOps{newEngine: firewall.NewEngine, open: openedAtLast(1), apply: func(e *firewall.Engine) error {
+		applied++
+		if _, err := e.BlockedEntries(); !errors.Is(err, errRowsFault) {
+			t.Errorf("base rules were asked for with readable rows: %v", err)
+		}
+		return nil
+	}})
+	status := d.AutomationStatus()
+	if d.fwEngine != nil || applied != 1 || !strings.Contains(status.FirewallStartupError, errRowsFault.Error()) || status.FirewallJournalError == "" {
+		t.Fatalf("engine %p after %d applies, status %+v", d.fwEngine, applied, status)
+	}
+	if after, err := os.ReadFile(state); err != nil || string(after) != string(before) {
+		t.Fatalf("the failed start changed the rows: %s, %v", after, err)
+	}
+}
+
+// A later attempt opens the database.
 func TestJournalOpenedLater(t *testing.T) {
 	useJournalSink(t)
-	unproven := false
-	d, state, start := gatedFirewall(t, &unproven)
-	path := filepath.Join(filepath.Dir(state), store.FirewallJournalName)
-	if err := os.Mkdir(path, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	unproven, missing := false, 0
+	var d *Daemon
+	d, _, start := gatedFirewall(t, &unproven, func(ops *firewallStartupOps) {
+		ops.open, ops.delays = openedAtLast(1), []time.Duration{time.Millisecond}
+		ops.apply = func(*firewall.Engine) error {
+			if d.AutomationStatus().FirewallJournalError != "" {
+				missing++
+			}
+			return nil
+		}
+	})
 	start()
-	if status := d.AutomationStatus(); status.FirewallJournalError == "" {
-		t.Fatal("status hides the missing journal")
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	d.maintainFirewallJournal()
-	if status := d.AutomationStatus(); status.FirewallJournalError != "" || d.fwJournal.db == nil {
-		t.Fatalf("still unavailable: %q", status.FirewallJournalError)
+	if status := d.AutomationStatus(); missing != 1 || status.FirewallJournalError != "" || d.fwJournal.db == nil {
+		t.Fatalf("unavailable in %d attempts, then %q", missing, status.FirewallJournalError)
 	}
 }
 
-// The startup gate removes a settled ledger row while the journal is
-// inaccessible. The row still proves what the interrupted unblock did.
+// An attempt without the database must not gate rows either: a row the gate
+// would remove still proves what the interrupted unblock did.
 func TestJournalOpenedAfterStartupGate(t *testing.T) {
-	for _, retry := range []bool{false, true} {
-		name := "heartbeat"
-		if retry {
-			name = "retry"
+	useJournalSink(t)
+	unproven := true
+	var state string
+	tries := 0
+	d, state, start := gatedFirewall(t, &unproven, func(ops *firewallStartupOps) {
+		ops.open, ops.delays = openedAtLast(1), []time.Duration{time.Millisecond, time.Millisecond}
+		ops.apply = func(*firewall.Engine) error {
+			if tries++; gatedRows(readStartupRows(t, state)) != (tries > 1) {
+				t.Fatalf("attempt %d: rows %+v", tries, readStartupRows(t, state))
+			}
+			if tries == 2 {
+				return errors.New("retry apply")
+			}
+			return nil
 		}
-		t.Run(name, func(t *testing.T) {
-			useJournalSink(t)
-			unproven := true
-			var path, state string
-			restore := func() {
-				t.Helper()
-				if err := os.Remove(path); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Rename(path+".saved", path); err != nil {
-					t.Fatal(err)
-				}
-			}
-			tries := 0
-			d, state, start := gatedFirewall(t, &unproven, func(ops *firewallStartupOps) {
-				ops.delays = []time.Duration{time.Millisecond}
-				ops.apply = func(*firewall.Engine) error {
-					if !gatedRows(readStartupRows(t, state)) {
-						t.Fatal("startup did not gate the saved rows")
-					}
-					if tries++; retry && tries == 1 {
-						restore()
-						return errors.New("retry apply")
-					}
-					return nil
-				}
-			})
-			row := readStartupRows(t, state)[1]
-			id := interrupted(t, d, "planned", firewall.JournalRecord{
-				Request: firewall.ActionRequest{Operation: "unblock", Target: row.IP},
-				Before:  firewall.JournalRows{Blocked: []firewall.BlockedEntry{row}},
-			})
-			path = filepath.Join(filepath.Dir(state), store.FirewallJournalName)
-			if err := os.Rename(path, path+".saved"); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Mkdir(path, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			start()
-			if !retry {
-				restore()
-				d.maintainFirewallJournal()
-			}
-			if got := journaled(t, d, id); got.Phase != firewall.JournalFailed || got.AuditPending {
-				t.Fatalf("outcome %s, detail %q, pending %t", got.Phase, got.Detail, got.AuditPending)
-			}
-			if !gatedRows(readStartupRows(t, state)) {
-				t.Fatal("journal changed the rows the gate left")
-			}
-		})
-	}
-}
-
-func TestJournalStatusAfterApplyFailure(t *testing.T) {
-	for _, damage := range []bool{false, true} {
-		unproven := false
-		d, state, _ := gatedFirewall(t, &unproven)
-		path := filepath.Join(filepath.Dir(state), store.FirewallJournalName)
-		if damage {
-			if err := os.WriteFile(path, slices.Repeat([]byte("damaged "), 2048), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		} else if err := os.Mkdir(path, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		d.startFirewallUsing(firewallStartupOps{newEngine: firewall.NewEngine, apply: func(*firewall.Engine) error { return errors.New("apply failure") }})
-		status := d.AutomationStatus()
-		if status.FirewallManaged || status.FirewallStartupError == "" || (status.FirewallJournalSetAside != "") != damage ||
-			(status.FirewallJournalError != "") == damage {
-			t.Errorf("damage %t, startup %q, journal %q, kept %q", damage, status.FirewallStartupError, status.FirewallJournalError, status.FirewallJournalSetAside)
-		}
-	}
-}
-
-// The heartbeat can reopen a missing journal while status is being read.
-// Shutdown drains that worker first. No later tick may use its closed DB.
-func TestJournalMaintenanceAndShutdown(t *testing.T) {
-	sink := useJournalSink(t)
-	unproven := false
-	d, state, start := gatedFirewall(t, &unproven)
-	path := filepath.Join(filepath.Dir(state), store.FirewallJournalName)
-	if err := os.Mkdir(path, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	})
+	row := readStartupRows(t, state)[1]
+	id := interrupted(t, d, "planned", firewall.JournalRecord{
+		Request: firewall.ActionRequest{Operation: "unblock", Target: row.IP},
+		Before:  firewall.JournalRows{Blocked: []firewall.BlockedEntry{row}},
+	})
 	start()
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
+	if got := journaled(t, d, id); tries != 3 || got.Phase != firewall.JournalFailed || got.AuditPending {
+		t.Fatalf("%d attempts, outcome %s, detail %q, pending %t", tries, got.Phase, got.Detail, got.AuditPending)
 	}
+	if !gatedRows(readStartupRows(t, state)) {
+		t.Fatal("journal changed the rows the gate left")
+	}
+}
+
+func TestJournalMaintenanceAndShutdown(t *testing.T) {
+	useJournalSink(t)
+	unproven := false
+	d, _, start := gatedFirewall(t, &unproven)
 	id := interrupted(t, d, "planned", firewall.JournalRecord{
 		Request: firewall.ActionRequest{Operation: "unblock", Target: "192.0.2.90"},
 	})
+	actionlog.SetSink(nil, "")
+	start()
+	if !journaled(t, d, id).AuditPending {
+		t.Fatal("no audit is due")
+	}
+	sink := useJournalSink(t)
 	var workers sync.WaitGroup
 	workers.Go(d.maintainFirewallJournal)
 	workers.Go(func() {

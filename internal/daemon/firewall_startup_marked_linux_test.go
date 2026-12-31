@@ -16,6 +16,7 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // An earlier start marked a row unverified and stopped before its removal
@@ -180,23 +181,17 @@ func TestFirewallStartupMarkedRowsRetryFreshEngines(t *testing.T) {
 			row := firewall.BlockedEntry{IP: "192.0.2.60", ActionID: "act_" + strings.Repeat("3", 32), ExpiresAt: time.Now().Add(time.Hour).UTC()}
 			operator := firewall.BlockedEntry{IP: "198.51.100.50", Reason: "operator"}
 			writeStartupRows(t, path, []firewall.BlockedEntry{row, operator})
-			// A nonempty stale-temp directory fails atomic persistence even
-			// as root, without hiding the readable original state.
-			if failure == "mark" {
-				if err := os.Mkdir(path+".tmp", 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(path+".tmp", "blocker"), nil, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
+			// The first attempt cannot save its mark, but reads the rows.
+			markFails := failure == "mark"
 			d := New(cfg, nil, nil, "")
 			t.Cleanup(d.fwJournal.close)
 			var engines []*firewall.Engine
 			reads, removals, applies := 0, 0, 0
 			ops := firewallStartupOps{
-				newEngine: func(fc *firewall.FirewallConfig, dir string) (*firewall.Engine, error) {
-					e, err := firewall.NewEngine(fc, dir)
+				newEngine: func(fc *firewall.FirewallConfig, dir string, rows firewall.StateStore) (*firewall.Engine, error) {
+					disk := &faultyRows{FirewallDB: rows.(*store.FirewallDB)}
+					disk.noWrites.Store(markFails)
+					e, err := firewall.NewEngine(fc, dir, disk)
 					if slices.Contains(engines, e) {
 						t.Fatal("retry reused its engine")
 					}
@@ -228,14 +223,7 @@ func TestFirewallStartupMarkedRowsRetryFreshEngines(t *testing.T) {
 						if !reflect.DeepEqual(got, []firewall.BlockedEntry{want, operator}) {
 							t.Fatalf("failed write state %+v", got)
 						}
-						if failure == "mark" {
-							if err := os.Remove(filepath.Join(path+".tmp", "blocker")); err != nil {
-								t.Fatal(err)
-							}
-							if err := os.Remove(path + ".tmp"); err != nil {
-								t.Fatal(err)
-							}
-						}
+						markFails = false
 						return errors.New("fixture apply failure")
 					}
 					return nil
@@ -272,7 +260,7 @@ func TestFirewallStartupMarkedRowsDeduplicateActions(t *testing.T) {
 		t.Fatalf("public state exposed an unverified alias: %+v, %v", visible, err)
 	}
 	var asked []string
-	e, err := firewall.NewEngine(cfg.Firewall, cfg.StatePath)
+	e, err := engineOnDisk(t, cfg.Firewall, cfg.StatePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +304,7 @@ func TestFirewallStartupSettledHoldPreservesOtherActions(t *testing.T) {
 						rows = append(rows, pending)
 					}
 					writeStartupRows(t, path, rows)
-					e, err := firewall.NewEngine(cfg, dir)
+					e, err := engineOnDisk(t, cfg, dir)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -355,7 +343,7 @@ func TestFirewallStartupSettledHoldPreservesOtherActions(t *testing.T) {
 					if got := readStartupRows(t, path); !reflect.DeepEqual(got, want) {
 						t.Errorf("rows after cleanup = %+v, want %+v", got, want)
 					}
-					fresh, err := firewall.NewEngine(cfg, dir)
+					fresh, err := engineOnDisk(t, cfg, dir)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -380,7 +368,7 @@ func TestFirewallStartupExpiredRowKeepsTheOperatorBlock(t *testing.T) {
 			expired := firewall.BlockedEntry{IP: "192.0.2.60", ActionID: "act_" + strings.Repeat("4", 32), ExpiresAt: time.Now().Add(-time.Hour).UTC()}
 			operator := firewall.BlockedEntry{IP: alias, Reason: "operator"}
 			writeStartupRows(t, path, []firewall.BlockedEntry{expired, operator})
-			e, err := firewall.NewEngine(cfg, dir)
+			e, err := engineOnDisk(t, cfg, dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -408,7 +396,7 @@ func TestFirewallStartupExpiredRowUsesLeaseFloor(t *testing.T) {
 			operator := firewall.BlockedEntry{IP: alias, Reason: "operator"}
 			rows := []firewall.BlockedEntry{expired, operator}
 			writeStartupRows(t, path, rows)
-			e, err := firewall.NewEngine(cfg, dir)
+			e, err := engineOnDisk(t, cfg, dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -454,7 +442,7 @@ func TestGateFirewallRowsGatesSubnetRows(t *testing.T) {
 	if err = os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	e, err := firewall.NewEngine(cfg, dir)
+	e, err := engineOnDisk(t, cfg, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,7 +9,7 @@ import (
 )
 
 func TestNewEngineReturnsError(t *testing.T) {
-	e, err := NewEngine(nil, "")
+	e, err := NewEngine(nil, "", nil)
 	if !errors.Is(err, ErrUnsupportedPlatform) {
 		t.Errorf("NewEngine err = %v, want ErrUnsupportedPlatform", err)
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/state"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // Use real terse output: a mock cannot prove that nft still lists every
@@ -40,7 +41,7 @@ func TestKernelCheckFirewallStandaloneUsesAppliedBaseline(t *testing.T) {
 	}
 	defer func() { _ = st.Close() }()
 	fc := &firewall.FirewallConfig{Enabled: true, IPv6: true, DropIPv4Options: true, BlockForwarded: true}
-	e, err := firewall.NewEngine(fc, t.TempDir())
+	e, err := firewallEngine(t, fc, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,4 +95,15 @@ func TestKernelCheckFirewallStandaloneUsesAppliedBaseline(t *testing.T) {
 	if !mentionsExternalEdit(msgs) || len(msgs) != 1 {
 		t.Fatalf("resynced gate should preserve the applied hash and retire both missing-chain findings: %v", msgs)
 	}
+}
+
+// firewallEngine builds an engine on a database of its own below statePath.
+func firewallEngine(t *testing.T, cfg *firewall.FirewallConfig, statePath string) (*firewall.Engine, error) {
+	t.Helper()
+	db, _, err := store.OpenFirewall(statePath, nil)
+	if err != nil {
+		return nil, err
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return firewall.NewEngine(cfg, statePath, db)
 }

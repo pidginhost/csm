@@ -18,7 +18,7 @@ func TestKernelAllowRemovalPersistenceAndRecovery(t *testing.T) {
 	for _, sourceOnly := range []bool{false, true} {
 		t.Run(map[bool]string{false: "all sources", true: "one source"}[sourceOnly], func(t *testing.T) {
 			isolatedFirewallNamespace(t)
-			e, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: true}, t.TempDir())
+			e, err := newFileStoreEngine(&FirewallConfig{Enabled: true, IPv6: true}, t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,7 +85,7 @@ func TestKernelAllowRemovalPersistenceAndRecovery(t *testing.T) {
 
 func TestKernelAllowExpiryMissingElementDoesNotWedge(t *testing.T) {
 	isolatedFirewallNamespace(t)
-	e, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: true}, t.TempDir())
+	e, err := newFileStoreEngine(&FirewallConfig{Enabled: true, IPv6: true}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestKernelAllowExpiryMissingElementDoesNotWedge(t *testing.T) {
 
 func TestKernelAllowRetryWithAbsentBlock(t *testing.T) {
 	isolatedFirewallNamespace(t)
-	e, err := NewEngine(&FirewallConfig{Enabled: true}, t.TempDir())
+	e, err := newFileStoreEngine(&FirewallConfig{Enabled: true}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestKernelAllowRetryWithAbsentBlock(t *testing.T) {
 
 func TestKernelSubnetRetryAfterUncertainPersistence(t *testing.T) {
 	isolatedFirewallNamespace(t)
-	e, err := NewEngine(&FirewallConfig{Enabled: true}, t.TempDir())
+	e, err := newFileStoreEngine(&FirewallConfig{Enabled: true}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

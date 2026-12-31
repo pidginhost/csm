@@ -193,7 +193,7 @@ func TestFirewallStartupKeepsRowsWhenSettledCannotBeRead(t *testing.T) {
 	if len(rows) != 4 || !rows[g.settledIP].Unverified || !rows[g.heldIP].Unverified || rows[g.okIP].Unverified || rows[g.operatorIP].Unverified {
 		t.Fatalf("failed settled read lost persisted marks: %+v", rows)
 	}
-	fresh, err := firewall.NewEngine(g.cfg.Firewall, g.cfg.StatePath)
+	fresh, err := firewall.NewEngine(g.cfg.Firewall, g.cfg.StatePath, d.fwJournal.db)
 	if err != nil {
 		t.Fatal(err)
 	}

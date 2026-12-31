@@ -235,12 +235,9 @@ func (d *Daemon) reportProtection(r reporting.Report) (protected, known bool) {
 	if local, readable := netutil.IsHostLocal(addr); local || !readable {
 		return local, readable
 	}
-	// A startup retry may have a fresh engine after the previous attempt
-	// kept an unreadable list aside. Missing state is only normal otherwise.
-	if d.firewallStateSetAside() != "" {
-		if _, err := os.Stat(filepath.Join(d.cfg.StatePath, "firewall", "state.json")); err != nil {
-			return false, false
-		}
+	// An empty list that replaced an unreadable one protects nobody.
+	if d.firewallListsLost() {
+		return false, false
 	}
 	engine := d.blockEngine.Load()
 	if engine != nil {

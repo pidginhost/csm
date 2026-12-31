@@ -135,11 +135,11 @@ func (e *Engine) SettleHeldRows() error {
 	if !e.held.now.IsZero() {
 		return nil
 	}
-	// Apply is what keeps an unreadable file aside and reports it.
-	state, _, err := readClockResetState(e.statePath, "state.json")
+	// Apply reports rows that cannot be read.
+	state, _, err := e.savedRowsLocked()
 	if err != nil || !slices.ContainsFunc(state.Blocked, func(row BlockedEntry) bool { return !row.Held.At.IsZero() }) &&
 		!slices.ContainsFunc(state.BlockedNet, func(row SubnetEntry) bool { return !row.Held.At.IsZero() }) {
-		return nil //nolint:nilerr // an unreadable file has nothing to move
+		return nil //nolint:nilerr // unreadable rows cannot be moved
 	}
 	if err := e.resumeLeaseLocked(); err != nil {
 		// A later write must not replace a floor we could not read.
@@ -157,7 +157,7 @@ func (e *Engine) SettleHeldRows() error {
 func (e *Engine) settleHeldRowsLocked(rangeJump, addressJump func(at time.Time) time.Duration) error {
 	prior, ok := e.loadStateFileRawLocked()
 	if !ok {
-		return errors.Join(errors.New("firewall state unreadable"), e.stateAsideErr)
+		return errors.Join(errors.New("firewall state unreadable"), e.stateReadErr)
 	}
 	e.overlayUnverifiedBlockActionsLocked(&prior)
 	next := copyFirewallState(prior)

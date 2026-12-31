@@ -19,7 +19,7 @@ import (
 func newKernelBatchEngine(t *testing.T) *Engine {
 	t.Helper()
 	isolatedFirewallNamespace(t)
-	e, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: true}, t.TempDir())
+	e, err := newFileStoreEngine(&FirewallConfig{Enabled: true, IPv6: true}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestKernelBlockBatchUnverifiedRowsStayOutOfTheKernel(t *testing.T) {
 func TestKernelApplySavesTheLeaseCheckpoint(t *testing.T) {
 	isolatedFirewallNamespace(t)
 	dir := t.TempDir()
-	e, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: true}, dir)
+	e, err := newFileStoreEngine(&FirewallConfig{Enabled: true, IPv6: true}, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

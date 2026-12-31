@@ -32,16 +32,18 @@ func (e *Engine) keepVerdictLocked(id string, v journalVerdict) {
 // CompareOpenActions reads the outcome of every open action from the raw
 // saved rows. It writes nothing: the outcome is true only once an Apply has
 // made the kernel match those rows. Keep the result even on a journal error.
-func (e *Engine) CompareOpenActions() (*JournalSettlement, error) {
+// With rowsLost the saved rows were damaged and replaced by empty ones, which
+// say nothing about what an action did.
+func (e *Engine) CompareOpenActions(rowsLost bool) (*JournalSettlement, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !e.journalOn {
 		return nil, nil
 	}
-	return e.compareOpenLocked()
+	return e.compareOpenLocked(rowsLost)
 }
 
-func (e *Engine) compareOpenLocked() (*JournalSettlement, error) {
+func (e *Engine) compareOpenLocked(rowsLost bool) (*JournalSettlement, error) {
 	s := newJournalSettlement()
 	if e.settlement != nil {
 		maps.Copy(s.verdicts, e.settlement.verdicts)
@@ -58,6 +60,7 @@ func (e *Engine) compareOpenLocked() (*JournalSettlement, error) {
 	}
 	if s.raw == nil {
 		s.raw = e.journalSnapshotLocked()
+		s.raw.unreadable = s.raw.unreadable || rowsLost
 	} else if len(e.settlement.later) > 0 {
 		s.compareRows(e, e.journalSnapshotLocked(), slices.Collect(maps.Values(e.settlement.later)))
 	}
@@ -71,9 +74,9 @@ func (e *Engine) journalSnapshotLocked() *journalSnapshot {
 	if resumeErr := e.resumeLeaseLocked(); resumeErr != nil {
 		e.leaseResumed = false // Apply tries again and reports it
 	}
-	state, digest, err := readClockResetState(e.statePath, "state.json")
+	state, revision, err := e.savedRowsLocked()
 	now := e.expiryNow()
-	return &journalSnapshot{state: state, now: now, lease: e.leaseAtLocked(now), wall: e.wallNow(), unreadable: err != nil, missing: digest == ""}
+	return &journalSnapshot{state: state, now: now, lease: e.leaseAtLocked(now), wall: e.wallNow(), unreadable: err != nil, missing: revision == 0}
 }
 
 // compare turns the original image into small verdicts as soon as the
@@ -295,7 +298,7 @@ func (e *Engine) settleOpenLocked(next *ActionRequest, evicted string) (silent, 
 	if len(open) == 0 {
 		return nil, err
 	}
-	state, digest, readErr := readClockResetState(e.statePath, "state.json")
+	state, revision, readErr := e.savedRowsLocked()
 	if readErr != nil {
 		e.journalReadErr = readErr
 		return nil, errors.Join(err, readErr)
@@ -304,7 +307,7 @@ func (e *Engine) settleOpenLocked(next *ActionRequest, evicted string) (silent, 
 	live := e.liveSetsLocked(state)
 	var faults, unanswered []error
 	for _, rec := range open {
-		if rec.Request.UndoOf != "" && digest == "" {
+		if rec.Request.UndoOf != "" && revision == 0 {
 			faults = append(faults, fmt.Errorf("%w: the saved state is missing", ErrActionStale))
 			continue
 		}

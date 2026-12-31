@@ -29,14 +29,18 @@ func TestHandleThreatForgetPreservesEnforcement(t *testing.T) {
 	tdb.AddPermanent(blocked, "operator block")
 	tdb.AddWhitelist(allowed)
 
-	engine, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true}, dir)
+	engine, err := engineOnDisk(t, &firewall.FirewallConfig{Enabled: true}, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "firewall", "state.json")
-	want := []byte(`{"blocked":[{"ip":"198.51.100.23","reason":"operator block"}],"allowed":[{"ip":"203.0.113.23","reason":"operator allow"}]}`)
-	if writeErr := os.WriteFile(path, want, 0600); writeErr != nil {
-		t.Fatal(writeErr)
+	saveRows(t, rowsOnDisk(t, dir), firewall.FirewallState{
+		Blocked: []firewall.BlockedEntry{{IP: blocked, Reason: "operator block"}},
+		Allowed: []firewall.AllowedEntry{{IP: allowed, Reason: "operator allow"}},
+	})
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if !engine.IsBlocked(blocked) || !engine.IsAllowed(allowed) || !sdb.IsWhitelisted(allowed) {
 		t.Fatal("enforcement state was not seeded")

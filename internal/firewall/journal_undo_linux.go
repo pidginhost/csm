@@ -53,24 +53,21 @@ func (e *Engine) UndoJournaled(id string) (undo JournalRecord, resultErr error) 
 	if err = rec.undoable(); err != nil {
 		return undo, err
 	}
-	// The cache can merge aliases and outlive an unreadable file. Neither
-	// a cached copy nor the absence of the file proves a saved decision.
-	saved, digest, err := readClockResetState(e.statePath, "state.json")
+	// The cache can merge aliases and outlive unreadable rows. Neither
+	// a cached copy nor a store without rows proves a saved decision.
+	saved, revision, err := e.savedRowsLocked()
 	if err != nil {
 		return undo, err
 	}
-	if digest == "" {
+	if revision == 0 {
 		return undo, fmt.Errorf("%w: the saved state is missing", ErrActionStale)
 	}
 	prior := e.loadStateFile()
-	if e.stateAsideErr != nil {
-		return undo, e.stateAsideErr
-	}
 	plan, err = e.planUndoLocked(rec, prior, saved)
 	if err != nil {
 		return undo, err
 	}
-	plan.digest = digest
+	plan.revision = revision
 	op.undo = &plan.undoEvidence
 	plan.req.op = op
 	switch plan.req.Operation {
@@ -184,7 +181,7 @@ func (e *Engine) planUndoLocked(rec JournalRecord, prior, saved FirewallState) (
 
 	// Older files can spell a single block several ways. Use the same
 	// deadline for the kernel batch as saveState will keep.
-	previous := FirewallState(e.adjustedRowsLocked(rec.Before, rec.Request, rec.Evicted))
+	previous := e.adjustedRowsLocked(rec.Before, rec.Request, rec.Evicted).state()
 	normalizeFirewallStateIPs(&previous)
 	// The address this block pushed out returns only if it is still free.
 	// Its place in the undo of an undo is not optional.
@@ -193,7 +190,7 @@ func (e *Engine) planUndoLocked(rec JournalRecord, prior, saved FirewallState) (
 		_, left := blockTimeout(row.ExpiresAt, lease)
 		_, blocked := blockedStateEntry(prior, victim)
 		addr := net.ParseIP(victim)
-		if _, returned := blockedStateEntry(FirewallState(rec.After), victim); returned {
+		if _, returned := blockedStateEntry(rec.After.state(), victim); returned {
 			if id := rec.changedBy(later, victim); id != "" {
 				return stale("action " + id + " changed the returned block")
 			}
@@ -225,8 +222,8 @@ func (e *Engine) planUndoLocked(rec JournalRecord, prior, saved FirewallState) (
 	if p.targetEnded(before, after) {
 		return p, fmt.Errorf("nothing left to undo: what action %s changed has since ended", rec.Request.ID)
 	}
-	if p.evicted != "" && !firewallStateHasBlocked(FirewallState(p.cur), p.evicted) &&
-		!firewallStateHasBlocked(FirewallState(p.want), p.evicted) {
+	if p.evicted != "" && !firewallStateHasBlocked(p.cur.state(), p.evicted) &&
+		!firewallStateHasBlocked(p.want.state(), p.evicted) {
 		p.evicted = "" // the returned block expired on its own
 	}
 
@@ -256,7 +253,7 @@ func (e *Engine) planUndoLocked(rec JournalRecord, prior, saved FirewallState) (
 	if _, blocked := blockedStateEntry(prior, target); !both && op == "remove_allow" && blocked {
 		return stale(target + " is blocked")
 	}
-	if !both && op != "remove_allow" && firewallStateHasBlocked(FirewallState(p.want), target) && allowedStateRow(prior, target, wall) {
+	if !both && op != "remove_allow" && firewallStateHasBlocked(p.want.state(), target) && allowedStateRow(prior, target, wall) {
 		return stale(target + " has an allow rule; remove it first")
 	}
 	if both || op != "remove_allow" {
@@ -395,7 +392,7 @@ func (e *Engine) planRangeUndoLocked(p *journalUndo, prior FirewallState, now, l
 // Move both snapshots before testing expiry or comparing them to the
 // saved rows. ReleaseClock moved those rows by the same amounts.
 func (e *Engine) adjustedRowsLocked(rows JournalRows, req ActionRequest, evicted string) JournalRows {
-	out := journalRows(FirewallState(rows), req, evicted)
+	out := journalRows(rows.state(), req, evicted)
 	if e.held.now.IsZero() {
 		for i := range out.Blocked {
 			row := &out.Blocked[i]

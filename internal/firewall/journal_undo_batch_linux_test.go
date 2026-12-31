@@ -114,7 +114,7 @@ func TestUndoPreservesAReplacementDuringReadback(t *testing.T) {
 	}
 	f.sends = 0
 	_, err := f.e.UndoJournaled(f.j.last(t).Request.ID)
-	if !errors.Is(err, ErrActionStale) || !JournalRows(f.j.saved()).same(JournalRows(changed)) || f.sends != 0 || len(f.j.order) != 1 {
+	if !errors.Is(err, ErrActionStale) || !rowsIn(f.j.saved()).same(rowsIn(changed)) || f.sends != 0 || len(f.j.order) != 1 {
 		t.Fatalf("overwrote a later decision: %v, %d sends, %d records", err, f.sends, len(f.j.order))
 	}
 }
@@ -133,7 +133,7 @@ func TestUndoMissingFileCannotProveRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.kernelHolds(FirewallState{})
-	s, err := f.e.CompareOpenActions()
+	s, err := f.e.CompareOpenActions(false)
 	if err != nil || s == nil || s.verdicts[f.j.last(t).Request.ID].phase != JournalSuperseded {
 		t.Errorf("missing saved state at startup: %+v, %v", s, err)
 	}

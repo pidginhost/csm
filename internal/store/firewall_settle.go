@@ -228,10 +228,12 @@ func OpenFirewall(statePath string, ledgerMark func() (time.Time, error)) (db *F
 	settleStep()
 	if plan.stateAside {
 		kept, asideErr := setFirewallFileAside(root, dir, firewallStateCopy)
+		if kept != "" {
+			result.SetAside = append(result.SetAside, filepath.Join(dir, kept))
+		}
 		if asideErr != nil {
 			return db, result, fmt.Errorf("%w: %w", firewall.ErrStateNotKeptAside, asideErr)
 		}
-		result.SetAside = append(result.SetAside, filepath.Join(dir, kept))
 		settleStep()
 	}
 	if plan.dbAside {
@@ -388,12 +390,18 @@ func (r *firewallRows) count() int {
 	return total
 }
 
-// setFirewallFileAside keeps a damaged file under a dated name.
+var (
+	renameFirewallAside = (*safepath.Dir).RenameTo // no replace
+	syncFirewallAside   = (*safepath.Dir).Sync
+)
+
+// setFirewallFileAside keeps a damaged file under a dated name. It returns
+// the name with an error if the file moved but may not stay there.
 func setFirewallFileAside(root *safepath.Dir, dir, name string) (string, error) {
 	base := name + ".unreadable-" + time.Now().UTC().Format("20060102T150405Z")
 	kept := base
 	for i := 1; ; i++ {
-		err := root.RenameTo(name, root, kept)
+		err := renameFirewallAside(root, name, root, kept)
 		if err == nil {
 			break
 		}
@@ -402,8 +410,8 @@ func setFirewallFileAside(root *safepath.Dir, dir, name string) (string, error) 
 		}
 		kept = fmt.Sprintf("%s-%d", base, i)
 	}
-	if err := root.Sync(); err != nil {
-		return "", err
+	if err := syncFirewallAside(root); err != nil {
+		return kept, err
 	}
 	return kept, pruneFirewallSetAside(root, dir, name, kept)
 }

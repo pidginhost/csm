@@ -33,7 +33,7 @@ func (e *Engine) LiftBlockIfUnchanged(expected BlockedEntry, reason string) erro
 	// Neither view proves that this is still the only row for the address.
 	state, readable := e.loadStateFileRawLocked()
 	if !readable {
-		return errors.Join(errors.New("firewall state unreadable"), e.stateAsideErr)
+		return errors.Join(errors.New("firewall state unreadable"), e.stateReadErr)
 	}
 	state = copyFirewallState(state)
 	e.overlayUnverifiedBlockActionsLocked(&state)

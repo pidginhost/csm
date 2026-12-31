@@ -315,7 +315,7 @@ func TestEngine_SaveStateRefreshesCache(t *testing.T) {
 	}
 }
 
-func TestEngine_SaveStateCacheKeyMatchesRenamedFile(t *testing.T) {
+func TestEngine_SaveStateCacheKeyMatchesSavedRevision(t *testing.T) {
 	dir := t.TempDir()
 	e := &Engine{statePath: dir}
 
@@ -326,16 +326,11 @@ func TestEngine_SaveStateCacheKeyMatchesRenamedFile(t *testing.T) {
 	cachedBefore := e.stateCache
 	e.mu.Unlock()
 
-	stateFile := filepath.Join(dir, "state.json")
-	info, err := os.Stat(stateFile)
-	if err != nil {
-		t.Fatal(err)
-	}
 	e.mu.Lock()
-	cacheKeyMatches := e.stateCacheKey.matches(info)
+	current := e.cacheCurrentLocked()
 	e.mu.Unlock()
-	if !cacheKeyMatches {
-		t.Fatalf("saveState cache key does not match renamed state.json")
+	if !current {
+		t.Fatalf("saveState left a cache that does not match the saved revision")
 	}
 
 	if !e.IsBlocked("10.0.0.1") {

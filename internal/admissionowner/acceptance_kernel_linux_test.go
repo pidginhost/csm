@@ -320,7 +320,7 @@ func sameFirewall(t *testing.T, before, after firewallView) {
 func TestKernelDryRunLeavesTheFirewallUnchanged(t *testing.T) {
 	ns := kernelNamespace(t)
 	dir := t.TempDir()
-	e, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true, IPv6: true}, dir)
+	e, err := firewallEngine(t, &firewall.FirewallConfig{Enabled: true, IPv6: true}, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func blockedElements(t *testing.T, dir string) int {
 func TestKernelLiveOwnerConvergesAfterAKillInsideTheEngine(t *testing.T) {
 	ns := kernelNamespace(t)
 	dir := t.TempDir()
-	e, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true, IPv6: true}, dir)
+	e, err := firewallEngine(t, &firewall.FirewallConfig{Enabled: true, IPv6: true}, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,4 +555,15 @@ func TestKernelLiveOwnerConvergesAfterAKillInsideTheEngine(t *testing.T) {
 	if n := blockedElements(t, dir); n != 0 {
 		t.Fatalf("the kernel still holds %d blocked elements past their lifetime", n)
 	}
+}
+
+// firewallEngine builds an engine on a database of its own below statePath.
+func firewallEngine(t *testing.T, cfg *firewall.FirewallConfig, statePath string) (*firewall.Engine, error) {
+	t.Helper()
+	db, _, err := store.OpenFirewall(statePath, nil)
+	if err != nil {
+		return nil, err
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return firewall.NewEngine(cfg, statePath, db)
 }

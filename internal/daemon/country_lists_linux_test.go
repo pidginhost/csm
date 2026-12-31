@@ -115,7 +115,7 @@ func TestCountryListsAfterFirewallRestart(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "GeoLite2-Country.mmdb"), db, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	engine, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true, CountryBlock: []string{"DE"}}, cfg.StatePath)
+	engine, err := engineOnDisk(t, &firewall.FirewallConfig{Enabled: true, CountryBlock: []string{"DE"}}, cfg.StatePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestCountryListsAfterFirewallRestart(t *testing.T) {
 
 func TestCountryRefreshRespectsPendingConfirmation(t *testing.T) {
 	d, cfg, _ := countryListDaemon(t)
-	engine, err := firewall.NewEngine(cfg.Firewall, cfg.StatePath)
+	engine, err := engineOnDisk(t, cfg.Firewall, cfg.StatePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestCountryListsRestartDuringWorker(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "GeoLite2-Country.mmdb"), db, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	engine, err := firewall.NewEngine(cfg.Firewall, cfg.StatePath)
+	engine, err := engineOnDisk(t, cfg.Firewall, cfg.StatePath)
 	if err != nil {
 		t.Fatal(err)
 	}

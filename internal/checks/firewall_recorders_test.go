@@ -285,7 +285,7 @@ var firewallNonMutating = []string{
 	"SetBlockActionsUnproven", "SetBootClock", "SetCloudflareRanges", "SetConfig",
 	"SetDOSExemptProviderNets", "SetDryRunEnabledFunc", "SetDryRunRecorder", "SetLeaseFloor",
 	"SetOperatorReleaseHook", "SetShutdownContext", "SetSoftAllowChecker", "SetVerdictAsker",
-	"SettleOpenActions", "StateSetAside", "Status", "UpdateInfraResolved", "ValidateSubnetBlock",
+	"SettleOpenActions", "Status", "UpdateInfraResolved", "ValidateSubnetBlock",
 }
 
 func TestFirewallMutationsHaveRecorders(t *testing.T) {

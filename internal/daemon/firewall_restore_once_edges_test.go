@@ -203,7 +203,5 @@ func TestFirewallRestoreOnceEmptyMarker(t *testing.T) {
 	writeTestFile(t, firewallRestoredPath(rollbackFile), "")
 	d.recoverFirewallApplyConfirmed()
 	requirePathExists(t, seenFile)
-	if got := string(mustRead(t, firewallStateFileFor(rollbackFile))); got != `{"blocked":[]}` {
-		t.Fatalf("an empty proof suppressed recovery: %q", got)
-	}
+	requireSavedRows(t, firewallStateFileFor(rollbackFile), `{"blocked":[]}`)
 }

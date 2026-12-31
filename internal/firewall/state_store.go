@@ -46,3 +46,19 @@ type StateStore interface {
 	// SaveLeaseCheckpoint replaces the saved clock. The rows keep their revision.
 	SaveLeaseCheckpoint(LeaseCheckpoint) error
 }
+
+// UnreadableStore answers everything with err. An engine built on it still
+// installs base rules on a host without any, and refuses the rest.
+func UnreadableStore(err error) StateStore { return unreadableStore{err} }
+
+type unreadableStore struct{ err error }
+
+func (s unreadableStore) ReadFirewallState() (FirewallState, uint64, error) {
+	return FirewallState{}, 0, s.err
+}
+func (s unreadableStore) ReplaceFirewallState(uint64, FirewallState) (uint64, error) {
+	return 0, s.err
+}
+func (s unreadableStore) FirewallRevision() (uint64, error)              { return 0, s.err }
+func (s unreadableStore) ReadLeaseCheckpoint() (*LeaseCheckpoint, error) { return nil, s.err }
+func (s unreadableStore) SaveLeaseCheckpoint(LeaseCheckpoint) error      { return s.err }

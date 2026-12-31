@@ -818,7 +818,7 @@ func TestStartFirewall_EnabledFailsGracefully(t *testing.T) {
 	d := New(cfg, nil, nil, "")
 	attempts := 0
 	d.startFirewallUsing(firewallStartupOps{
-		newEngine: func(*firewall.FirewallConfig, string) (*firewall.Engine, error) {
+		newEngine: func(*firewall.FirewallConfig, string, firewall.StateStore) (*firewall.Engine, error) {
 			attempts++
 			return nil, os.ErrPermission
 		},

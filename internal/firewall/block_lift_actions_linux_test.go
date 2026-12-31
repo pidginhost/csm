@@ -129,8 +129,8 @@ func TestLiftBlockActionsRequiresReadableOwnershipOnRetry(t *testing.T) {
 		}
 		if preserved {
 			f.e.loadStateFile()
-			if f.e.StateSetAside() == "" {
-				t.Fatal("expected state recovery to preserve the unreadable file")
+			if data, err := os.ReadFile(path); err != nil || string(data) != "{" {
+				t.Fatalf("loading changed the unreadable rows: %q, %v", data, err)
 			}
 			if held, err := f.e.HeldBlockActions([]BlockAction{action}); !errors.Is(err, ErrBlockBatchState) || held != nil {
 				t.Fatalf("held check with preserved ownership = %v, %v", held, err)

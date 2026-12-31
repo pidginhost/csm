@@ -116,7 +116,7 @@ func TestUndoExpiryDuringSave(t *testing.T) {
 			f.sends = 0
 			_, err = f.e.UndoJournaled(id)
 			if err == nil || !strings.Contains(err.Error(), "expired") || f.sends != 0 ||
-				f.j.last(t).Phase != JournalFailed || f.j.records[id].UndoneBy != "" || !JournalRows(f.j.saved()).same(JournalRows(before)) {
+				f.j.last(t).Phase != JournalFailed || f.j.records[id].UndoneBy != "" || !rowsIn(f.j.saved()).same(rowsIn(before)) {
 				t.Fatalf("expiry during undo: %v, %d sends, %s", err, f.sends, f.j.last(t).Phase)
 			}
 		})
@@ -262,7 +262,7 @@ func TestUndoSettlementUsesTheRightClock(t *testing.T) {
 				}
 			}
 			f.sends = 0
-			s, err := f.e.CompareOpenActions()
+			s, err := f.e.CompareOpenActions(false)
 			if err != nil || s == nil || s.verdicts[undo.Request.ID].phase != want {
 				t.Errorf("startup settlement: %+v, %v, want %s", s, err, want)
 			}
@@ -292,7 +292,7 @@ func TestUndoSettlementBeforeHeldRowsMove(t *testing.T) {
 	f.j.finishErr = nil
 	restarted := &Engine{statePath: f.e.statePath, expiryClock: f.e.expiryClock}
 	restarted.AttachJournal(f.j)
-	s, err := restarted.CompareOpenActions()
+	s, err := restarted.CompareOpenActions(false)
 	if err != nil || s == nil || s.verdicts[undo.Request.ID].phase != JournalApplied {
 		t.Fatalf("lost the saved outcome on restart: %+v, %v", s, err)
 	}
@@ -344,7 +344,7 @@ func TestUndoDoesNotReviveEndedChanges(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "expired") && !strings.Contains(err.Error(), "nothing left") {
 				t.Fatalf("expected expiry refusal, got %v", err)
 			}
-			if f.sends != 0 || !JournalRows(f.j.saved()).same(JournalRows(saved)) || f.j.records[id].UndoneBy != "" {
+			if f.sends != 0 || !rowsIn(f.j.saved()).same(rowsIn(saved)) || f.j.records[id].UndoneBy != "" {
 				t.Fatalf("an ended change was undone: %d sends, %+v", f.sends, f.j.saved())
 			}
 		})

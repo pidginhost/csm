@@ -13,12 +13,12 @@ type stateDurabilityError struct {
 }
 
 func (e *stateDurabilityError) Error() string {
-	return fmt.Sprintf("state file matches requested change but durability is unconfirmed: %v", e.cause)
+	return fmt.Sprintf("saved state matches requested change but durability is unconfirmed: %v", e.cause)
 }
 
 func (e *stateDurabilityError) Unwrap() error { return e.cause }
 
-// A write can fail after rename made the next state visible. Restore the
+// A commit can fail after the next state became visible. Restore the
 // prior intent before returning so background cleanup retains its retry rows.
 // Both failures must be exposed if storage also refuses the rollback.
 func (e *Engine) persistFirewallIntent(prior, next FirewallState) error {

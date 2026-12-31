@@ -383,7 +383,7 @@ func TestCountryMissingOperatorListWarning(t *testing.T) {
 
 func TestCountryListsWithBaseRulesAfterReboot(t *testing.T) {
 	dir := t.TempDir()
-	e, sent := stateAsideEngine(t, dir)
+	e, sent := runningTableEngine(t, dir)
 	e.listTables = func() ([]*nftables.Table, error) { return nil, nil }
 	e.cfg.CountryBlock = []string{"RO"}
 	e.cfg.CountryDBPath = dir
@@ -393,7 +393,7 @@ func TestCountryListsWithBaseRulesAfterReboot(t *testing.T) {
 	if err := os.Symlink("state.json", filepath.Join(dir, "state.json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Apply(); !errors.Is(err, ErrStateNotKeptAside) || !sentNames(*sent, newElemMsg, "country_blocked") {
+	if err := e.Apply(); !errors.Is(err, syscall.ELOOP) || !sentNames(*sent, newElemMsg, "country_blocked") {
 		t.Fatalf("want country blocks installed despite startup refusal, got %v and %d messages", err, len(*sent))
 	}
 }

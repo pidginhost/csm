@@ -48,7 +48,7 @@ func sameSavedRows(a, b FirewallState) bool {
 		for i := range s.BlockedNet {
 			s.BlockedNet[i].ActionID, s.BlockedNet[i].Automatic = "", false
 		}
-		return JournalRows(s)
+		return rowsIn(s)
 	}
 	return rows(a).same(rows(b))
 }
@@ -261,7 +261,7 @@ func TestUndoPreservesOtherRangeOwners(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !JournalRows(f.j.saved()).same(JournalRows(state)) || undo.Request.Reason != original.Reason || undo.Request.TTL != 0 {
+			if !rowsIn(f.j.saved()).same(rowsIn(state)) || undo.Request.Reason != original.Reason || undo.Request.TTL != 0 {
 				t.Fatalf("undo changed another owner: %+v, request %+v", f.j.saved().BlockedNet, undo.Request)
 			}
 			redo, err := f.e.UndoJournaled(undo.Request.ID)

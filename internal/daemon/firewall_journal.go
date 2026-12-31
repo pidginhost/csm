@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -10,8 +11,9 @@ import (
 	"github.com/pidginhost/csm/internal/store"
 )
 
-// firewallJournal is the daemon's hold on the journal of the firewall
-// changes the admission ledger does not record.
+// firewallJournal is the daemon's hold on the firewall database: the saved
+// rows, the clock, and the journal of the changes the admission ledger does
+// not record.
 type firewallJournal struct {
 	mu       sync.Mutex
 	db       *store.FirewallDB
@@ -20,31 +22,42 @@ type firewallJournal struct {
 	closed   bool
 }
 
-// attach gives engine the journal, opening it first if needed. Without one
-// the engine refuses automatic blocks the ledger does not record.
-func (j *firewallJournal) attach(engine *firewall.Engine, statePath string) {
+type firewallOpen func(statePath string) (*store.FirewallDB, store.FirewallSettled, error)
+
+// openFirewallStore settles the database with the files older versions use.
+func openFirewallStore(statePath string) (*store.FirewallDB, store.FirewallSettled, error) {
+	return store.OpenFirewall(statePath, func() (time.Time, error) {
+		clock, err := store.ReadAdmissionClock(store.Global())
+		return clock.Now(), err
+	})
+}
+
+// start opens the database once. settled is empty when it was open already.
+func (j *firewallJournal) start(statePath string, open firewallOpen) (*store.FirewallDB, store.FirewallSettled, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.closed {
-		return
+		return nil, store.FirewallSettled{}, firewall.ErrJournalUnavailable
 	}
-	if j.db == nil {
-		first := j.err == nil
-		var aside string
-		j.db, aside, j.err = store.OpenFirewallDB(filepath.Join(statePath, "firewall"))
-		if aside != "" {
-			j.setAside = aside
-			csmlog.Warn("firewall action journal was damaged and a new one was started", "kept", aside)
+	if j.db != nil {
+		return j.db, store.FirewallSettled{}, nil
+	}
+	if open == nil {
+		open = openFirewallStore
+	}
+	db, settled, err := open(statePath)
+	for _, kept := range settled.SetAside {
+		if strings.HasPrefix(filepath.Base(kept), store.FirewallJournalName) {
+			j.setAside = kept
 		}
-		if first && j.err != nil {
-			csmlog.Warn("firewall action journal unavailable; automatic blocks outside the ledger wait", "err", j.err)
-		}
 	}
-	if j.db == nil {
-		engine.AttachJournal(nil)
-		return
+	j.err = err
+	if err != nil {
+		return nil, settled, err
 	}
-	engine.AttachJournal(j.db)
+	j.db = db
+	setFirewallRollbackStore(db)
+	return db, settled, nil
 }
 
 // status is the place of a damaged journal and the open fault.
@@ -52,6 +65,16 @@ func (j *firewallJournal) status() (setAside string, err error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return j.setAside, j.err
+}
+
+// revision changes with every saved change of the rows.
+func (j *firewallJournal) revision() (uint64, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.db == nil {
+		return 0, firewall.ErrJournalUnavailable
+	}
+	return j.db.FirewallRevision()
 }
 
 // record reads one action. open lists those without a settled outcome.
@@ -94,6 +117,7 @@ func (j *firewallJournal) close() {
 	if j.db == nil {
 		return
 	}
+	setFirewallRollbackStore(nil)
 	if err := j.db.Close(); err != nil {
 		csmlog.Warn("firewall action journal did not close cleanly", "err", err)
 	}
@@ -101,17 +125,13 @@ func (j *firewallJournal) close() {
 }
 
 // maintain settles unclear changes, sends the audits still due, and bounds
-// the history. A journal that could not be opened is tried again.
-func (j *firewallJournal) maintain(engine *firewall.Engine, statePath string, before time.Time) {
+// the history.
+func (j *firewallJournal) maintain(engine *firewall.Engine, before time.Time) {
 	j.mu.Lock()
-	if j.closed {
-		j.mu.Unlock()
-		return
-	}
-	missing := j.db == nil
+	closed := j.closed
 	j.mu.Unlock()
-	if missing {
-		j.attach(engine, statePath)
+	if closed {
+		return
 	}
 	if err := engine.SettleOpenActions(); err != nil {
 		csmlog.Warn("some firewall changes are still without a confirmed outcome or log entry", "err", err)
@@ -137,5 +157,5 @@ func (d *Daemon) maintainFirewallJournal() {
 	if cfg.Retention.Enabled && cfg.Retention.HistoryDays > 0 {
 		before = time.Now().AddDate(0, 0, -cfg.Retention.HistoryDays)
 	}
-	d.fwJournal.maintain(engine, cfg.StatePath, before)
+	d.fwJournal.maintain(engine, before)
 }

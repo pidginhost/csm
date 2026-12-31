@@ -53,14 +53,10 @@ func TestProbeBlockStateProvesSnapshotWithoutDispatch(t *testing.T) {
 				t.Fatalf("probe = %v, want %v", probeErr, want)
 			}
 			if fault == "corrupt" {
-				// The loader preserves corrupt input; a probe must not replace
-				// it with an empty desired state or send anything to the kernel.
-				if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
-					t.Fatalf("corrupt input was not set aside: %v", statErr)
-				}
-				path = f.e.StateSetAside()
-				if path == "" {
-					t.Fatal("corrupt input has no preserved copy")
+				// A probe must not replace corrupt input with an empty
+				// desired state, move it, or send anything to the kernel.
+				if entries, readErr := os.ReadDir(filepath.Dir(path)); readErr != nil || len(entries) != 1 {
+					t.Fatalf("corrupt input was moved or copied: %v, %v", entries, readErr)
 				}
 			}
 			after, err := os.ReadFile(path)

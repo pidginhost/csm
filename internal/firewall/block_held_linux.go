@@ -3,10 +3,7 @@
 package firewall
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 )
 
 // HeldBlockActions reports, for each verified admission block, whether
@@ -40,18 +37,9 @@ func (e *Engine) HeldBlockActions(actions []BlockAction) ([]bool, error) {
 	return held, nil
 }
 
-// Ownership checks need the original rows. Moving an unreadable file aside
-// would let a retry mistake missing evidence for an unclaimed address.
+// Ownership checks need the original rows. The cache may have dropped the
+// expired one that still claims an address.
 func (e *Engine) readBlockOwnershipLocked() (FirewallState, bool) {
-	if e.stateAsideErr != nil {
-		return FirewallState{}, false
-	}
-	// #nosec G304 -- filepath.Join under operator-configured statePath.
-	data, err := os.ReadFile(filepath.Join(e.statePath, "state.json"))
-	if err != nil {
-		return FirewallState{}, os.IsNotExist(err) && e.stateSetAside == ""
-	}
-	var state FirewallState
-	err = json.Unmarshal(data, &state)
+	state, _, err := e.savedRowsLocked()
 	return state, err == nil
 }

@@ -21,7 +21,7 @@ import (
 // Without a log to write to, a saved change is done with a warning.
 func TestFirewallHandlersReportALateAudit(t *testing.T) {
 	dir := t.TempDir()
-	e, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true}, dir)
+	e, err := engineOnDisk(t, &firewall.FirewallConfig{Enabled: true}, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,12 @@ func TestLateAuditKeepsAppliedRuleset(t *testing.T) {
 				}
 			case "startup":
 				t.Cleanup(d.fwJournal.close)
-				engine, err := d.prepareFirewall(d.fwEngine.Config(), firewallStartupOps{newEngine: firewall.NewEngine, apply: apply})
+				engine, err := d.prepareFirewall(d.fwEngine.Config(), firewallStartupOps{
+					newEngine: firewall.NewEngine, apply: apply,
+					open: func(statePath string) (*store.FirewallDB, store.FirewallSettled, error) {
+						return rowsOnDisk(t, statePath).FirewallDB, store.FirewallSettled{}, nil
+					},
+				})
 				if err != nil || engine == nil {
 					t.Fatalf("discarded live engine: %v", err)
 				}

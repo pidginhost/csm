@@ -125,9 +125,14 @@ type Daemon struct {
 	fwJournal       firewallJournal
 	fwSettlement    *firewall.JournalSettlement // used only by the start
 	fwCompared      bool
+	fwRowsLost      bool   // damaged rows were replaced by empty ones
 	fwStartupError  string // finalized before status servers start
 	fwStateAsideMu  sync.RWMutex
 	fwStateAside    string
+	// fwAsideRevision is the revision of the rows the start went on with.
+	fwAsideRevision uint64
+	// fwSettledFinding is what startup reports about damaged saved rows.
+	fwSettledFinding *alert.Finding
 	// The dumped rules can be restored at startup even without an engine.
 	// Keep their configuration for comparison with the settings on disk.
 	fwRestored     atomic.Pointer[firewall.FirewallConfig]
