@@ -21,10 +21,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
-- Switching to dry run stops pending file, permission, WP-Cron and database changes and keeps permission findings open.
-- After dry run ends, queued file, process and database findings get a live response without repeating the original alert.
-- Realtime file previews skip files that no longer contain the reported code.
-- Repeated package permission previews no longer clutter the action log.
+- In dry run, the action log lists each package permission fix once a day instead of at every scan.
 - Travelling, satellite or in-flight internet and Outlook's cloud sync no longer suspend a mailbox only because it was used from two new countries.
 - Mailbox alerts now follow the times in the mail logs and keep new incidents separate from released ones.
 - CSM no longer raises critical malware alerts for the public PHP developer tools PHPStan, ApiGen and Deployer.
@@ -35,8 +32,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- Accounts with many files or links can no longer hold up scans and alerts with repeated file previews.
-- File and database previews no longer copy suspect code or injected script addresses into the action log.
 - Install and deploy instructions now download scripts to a new private folder and run only a complete copy you reviewed.
 - With automatic quarantine on, CSM now quarantines WordPress backdoor plugins that create a hidden administrator. Delete the unknown administrator yourself.
 - CSM reports more `.htaccess` rules that send only search engine crawlers to another site.
