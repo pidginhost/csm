@@ -1,8 +1,10 @@
 package checks
 
 import (
+	"fmt"
 	"maps"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 
@@ -160,17 +162,26 @@ func scanNetworks(cfg *config.Config, findings []alert.Finding) proxyNetworks {
 		}
 	}
 	if len(networks) != 0 {
-		ips := slices.Collect(maps.Keys(networks))
+		ips := slices.Sorted(maps.Keys(networks))
+		var held []string
 		for i, answer := range h.lookup(ips) {
 			if answer.Interrupted {
 				delete(networks, ips[i])
+				held = append(held, ips[i])
 			} else {
 				networks[ips[i]] = answer.ASN
 			}
 		}
+		if len(held) != 0 && len(fallbackASNs(cfg)) != 0 {
+			fmt.Fprintf(os.Stderr, "auto-block: no new block for now, GeoIP cannot tell whether these are CDN edges (%d): %s\n",
+				len(held), strings.Join(held[:min(len(held), maxHeldLogged)], ", "))
+		}
 	}
 	return networks
 }
+
+// maxHeldLogged bounds the addresses one log line names.
+const maxHeldLogged = 10
 
 // A replay or a challenge timeout can retain only the check. It can
 // still name a shared edge even when there is no evidence to mint.

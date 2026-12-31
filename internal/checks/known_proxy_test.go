@@ -316,3 +316,31 @@ func TestQueuedRecheckNeverCallsTheWorker(t *testing.T) {
 		t.Error("an outage ended a queued block")
 	}
 }
+
+// An operator must see why an attacker is not blocked during an outage.
+func TestHeldBlocksAreLogged(t *testing.T) {
+	withKnownProxyPrefixes(t)
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	config.SetActive(nil)
+	listed := &config.Config{}
+	listed.Thresholds.HTTPASNCrawlReverseProxyASNs = []uint{64512}
+	listed.AutoResponse.Enabled, listed.AutoResponse.BlockIPs = true, true
+	unlisted := &config.Config{AutoResponse: listed.AutoResponse}
+	for _, tc := range []struct {
+		name  string
+		cfg   *config.Config
+		known bool
+		want  bool
+	}{
+		{"outage", listed, false, true},
+		{"answered", listed, true, false},
+		{"no network listed", unlisted, false, false},
+	} {
+		SetASNResolver(func(string) (uint, string, bool) { return 0, "", tc.known })
+		got := captureStderr(t, func() { scanNetworks(tc.cfg, []alert.Finding{httpPeerFinding("203.0.113.9")}) })
+		if strings.Contains(got, "no new block for now") != tc.want || strings.Contains(got, "203.0.113.9") != tc.want {
+			t.Errorf("%s: logged %q", tc.name, got)
+		}
+	}
+}

@@ -29,6 +29,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - If an automatic rollback cannot keep your blocks and allows, CSM stays stopped, its firewall rules stay active and it prints what to run.
 - `csm store import --only=baseline` no longer changes blocks and allows, and `--only=firewall` is refused. Use a full import to restore them.
 - Stop CSM before editing its saved blocks and allows by hand. A running CSM overwrites the edit.
+- During a GeoIP interruption, the log now names addresses that CSM does not block yet because they may be CDN edges.
 
 ### Fixed
 
