@@ -24,6 +24,7 @@ type moduleEvidence struct {
 	Inodes map[string]uint64 `json:"inodes"`
 }
 
+// Modules belong to the kernel, so in a container the host's id is the right one.
 var moduleBoot = func() string {
 	data, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {

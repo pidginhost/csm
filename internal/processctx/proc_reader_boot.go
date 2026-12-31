@@ -31,7 +31,9 @@ func (r *ProcReader) bootTime() (time.Time, bool) {
 
 // StartIdentity pairs the kernel boot ID with the process start offset.
 // Subtract the same cached btime that ReadStartedAt added. Another reader
-// can see a different whole second for the same boot.
+// can see a different whole second for the same boot. The offset counts from
+// the kernel's boot, so with the host's id in a container a process that takes
+// over a pid after a restart still has a later one.
 func (r *ProcReader) StartIdentity(started time.Time) (bootID string, offset time.Duration) {
 	boot, ok := r.bootTime()
 	if !ok || started.Before(boot) {

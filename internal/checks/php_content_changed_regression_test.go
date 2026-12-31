@@ -502,58 +502,79 @@ func (o rebootClockOS) ReadFile(path string) ([]byte, error) {
 	return o.openCountOS.ReadFile(path)
 }
 
-// A reboot loses the uptime reference, not the files' history. Rereading every
-// file after each reboot would leave new files waiting behind that backlog for
+// restartClocks are the ways the uptime reference is lost. A container can show
+// the host's boot id with an uptime of its own, so a restart of the container
+// alone keeps the id while the uptime starts over.
+var restartClocks = []struct {
+	name          string
+	before, after float64
+	boot          string
+}{
+	{"reboot", 10000, 60, "boot-b"},
+	{"container restart", 10000, 60, "boot-a"},
+	{"container restart, up longer than before", 60, 120, "boot-a"},
+}
+
+// A restart loses the uptime reference, not the files' history. Rereading every
+// file after each restart would leave new files waiting behind that backlog for
 // days; only a wall clock now behind the last pass rewinds the bound.
-func TestChangedPassAfterARebootReadsOnlyNewChanges(t *testing.T) {
-	fx := newChangedFixture(t, 1, "alice")
-	wall := time.Now()
-	previous := phpContentNow
-	phpContentNow = func() time.Time { return wall }
-	t.Cleanup(func() { phpContentNow = previous })
-	withMockOS(t, rebootClockOS{openCountOS: fx.os, uptime: 10000, boot: "boot-a"})
-	changedPassForTest(t, fx, context.Background(), 10, "alice")
-	// Change times are coarse: keep the next write past the zero-margin bound.
-	time.Sleep(20 * time.Millisecond)
+func TestChangedPassAfterARestartReadsOnlyNewChanges(t *testing.T) {
+	for _, tc := range restartClocks {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newChangedFixture(t, 1, "alice")
+			wall := time.Now()
+			previous := phpContentNow
+			phpContentNow = func() time.Time { return wall }
+			t.Cleanup(func() { phpContentNow = previous })
+			withMockOS(t, rebootClockOS{openCountOS: fx.os, uptime: tc.before, boot: "boot-a"})
+			changedPassForTest(t, fx, context.Background(), 10, "alice")
+			// Change times are coarse: keep the next write past the zero-margin bound.
+			time.Sleep(20 * time.Millisecond)
 
-	wall = wall.Add(10 * time.Minute)
-	withMockOS(t, rebootClockOS{openCountOS: fx.os, uptime: 60, boot: "boot-b"})
-	planted := "/home/alice/public_html/assets/lib/after-reboot.php"
-	fx.write(t, planted, rollingDormantPHP)
-	before := map[string]int{}
-	for _, name := range []string{"a00.php", "a01.php", "a02.php", "a03.php"} {
-		before[name] = fx.os.count("/home/alice/public_html/assets/lib/" + name)
-	}
+			wall = wall.Add(10 * time.Minute)
+			withMockOS(t, rebootClockOS{openCountOS: fx.os, uptime: tc.after, boot: tc.boot})
+			planted := "/home/alice/public_html/assets/lib/after-restart.php"
+			fx.write(t, planted, rollingDormantPHP)
+			before := map[string]int{}
+			for _, name := range []string{"a00.php", "a01.php", "a02.php", "a03.php"} {
+				before[name] = fx.os.count("/home/alice/public_html/assets/lib/" + name)
+			}
 
-	if got := changedPassForTest(t, fx, context.Background(), 10, "alice"); !findsPath(got, planted) {
-		t.Fatal("a file planted after the reboot was not read")
-	}
-	for name, n := range before {
-		if after := fx.os.count("/home/alice/public_html/assets/lib/" + name); after != n {
-			t.Errorf("unchanged %s reread after a reboot: opens %d -> %d", name, n, after)
-		}
+			if got := changedPassForTest(t, fx, context.Background(), 10, "alice"); !findsPath(got, planted) {
+				t.Fatal("a file planted after the restart was not read")
+			}
+			for name, n := range before {
+				if after := fx.os.count("/home/alice/public_html/assets/lib/" + name); after != n {
+					t.Errorf("unchanged %s reread after a restart: opens %d -> %d", name, n, after)
+				}
+			}
+		})
 	}
 }
 
 // A clock that comes back behind the watermark resets it to the new time, so
-// files written after the reboot are read.
-func TestChangedPassAfterARebootWithTheClockBehindTheWatermark(t *testing.T) {
-	fx := newChangedFixture(t, 1, "alice")
-	rollingChangedMargin = 2 * time.Minute
-	wall := time.Now().Add(time.Hour)
-	previous := phpContentNow
-	phpContentNow = func() time.Time { return wall }
-	t.Cleanup(func() { phpContentNow = previous })
-	withMockOS(t, rebootClockOS{openCountOS: fx.os, uptime: 10000, boot: "boot-a"})
-	changedPassForTest(t, fx, context.Background(), 10, "alice")
+// files written after the restart are read.
+func TestChangedPassAfterARestartWithTheClockBehindTheWatermark(t *testing.T) {
+	for _, tc := range restartClocks {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newChangedFixture(t, 1, "alice")
+			rollingChangedMargin = 2 * time.Minute
+			wall := time.Now().Add(time.Hour)
+			previous := phpContentNow
+			phpContentNow = func() time.Time { return wall }
+			t.Cleanup(func() { phpContentNow = previous })
+			withMockOS(t, rebootClockOS{openCountOS: fx.os, uptime: tc.before, boot: "boot-a"})
+			changedPassForTest(t, fx, context.Background(), 10, "alice")
 
-	// The machine came back with its clock an hour behind the last pass.
-	wall = time.Now()
-	withMockOS(t, rebootClockOS{openCountOS: fx.os, uptime: 60, boot: "boot-b"})
-	planted := "/home/alice/public_html/assets/lib/after-reboot.php"
-	fx.write(t, planted, rollingDormantPHP)
-	if got := changedPassForTest(t, fx, context.Background(), 10, "alice"); !findsPath(got, planted) {
-		t.Fatal("a clock set back across a reboot hid a new file")
+			// The machine came back with its clock an hour behind the last pass.
+			wall = time.Now()
+			withMockOS(t, rebootClockOS{openCountOS: fx.os, uptime: tc.after, boot: tc.boot})
+			planted := "/home/alice/public_html/assets/lib/after-restart.php"
+			fx.write(t, planted, rollingDormantPHP)
+			if got := changedPassForTest(t, fx, context.Background(), 10, "alice"); !findsPath(got, planted) {
+				t.Fatal("a clock set back across a restart hid a new file")
+			}
+		})
 	}
 }
 

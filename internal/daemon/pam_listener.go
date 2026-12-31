@@ -578,7 +578,8 @@ func isInfraIP(ip string, infraNets []string) bool {
 }
 
 // pamBootID names this boot: a pid and a clock reading from the module name
-// one event only within it. Tests replace it.
+// one event only within it. The clock reading is wall time, so the host's id,
+// which a container may show, still tells events apart. Tests replace it.
 var pamBootID = sync.OnceValue(func() string { return readPAMBootID(pamBootIDPath) })
 
 const pamBootIDPath = "/proc/sys/kernel/random/boot_id"

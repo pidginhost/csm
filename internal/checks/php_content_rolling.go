@@ -313,6 +313,9 @@ func (clock rollingChangeClock) update(cur *store.ScanCursorRecord) {
 		if clock.boot != "" && clock.boot == cur.ChangedBootID && clock.uptime >= cur.ChangedUptime {
 			delta -= time.Duration((clock.uptime - cur.ChangedUptime) * float64(time.Second))
 		}
+		// A container can keep its host's boot id while its own uptime starts
+		// over. An uptime past the saved one then subtracts too little, never
+		// too much, so it cannot rewind the bound by mistake.
 		// After a reboot only the wall clocks compare: one now behind the last
 		// pass rewinds the bound below. Rereading every file instead would
 		// leave new files waiting behind that backlog for days.

@@ -12,7 +12,9 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 )
 
-// bootIDPath names the kernel's identity of the current boot.
+// bootIDPath names the kernel's identity of the current boot. The boot-time
+// clock it is paired with belongs to the kernel too, so a container that shows
+// its host's id is credited the time that really passed while it was down.
 const bootIDPath = "/proc/sys/kernel/random/boot_id"
 
 // readClock samples wall time, the boot identity at path and the time since
