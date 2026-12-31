@@ -18,6 +18,8 @@ import (
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/incident"
 	"github.com/pidginhost/csm/internal/store"
+	bolt "go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 type journalSink struct{ records []actionlog.Record }
@@ -39,14 +41,52 @@ func useJournalSink(t *testing.T) *journalSink {
 	return sink
 }
 
-// interrupted leaves an action as a crash would, optionally after its outcome.
-func interrupted(t *testing.T, d *Daemon, phase string, rec firewall.JournalRecord) string {
+// openJournalOnly opens the database as the version before the saved rows
+// moved into it left it: with a journal, no rows, and state.json unread. The
+// returned function restores that layout.
+func openJournalOnly(t *testing.T, statePath string) (*store.FirewallDB, func()) {
 	t.Helper()
-	j, _, err := store.OpenFirewall(d.cfg.StatePath, nil)
+	path, work := filepath.Join(statePath, store.FirewallJournalPath), t.TempDir()
+	staged := filepath.Join(work, store.FirewallJournalPath)
+	if err := os.Mkdir(filepath.Dir(staged), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, staged); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	j, _, err := store.OpenFirewall(work, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = j.Close() }()
+	return j, func() {
+		t.Helper()
+		if err := j.Close(); err != nil {
+			t.Fatal(err)
+		}
+		db, err := bolt.Open(staged, 0o600, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = db.Update(func(tx *bolt.Tx) error {
+			for _, name := range []string{"state.meta", "rows.blocked", "rows.subnets", "rows.allowed", "rows.ports"} {
+				if err := tx.DeleteBucket([]byte(name)); err != nil && !errors.Is(err, bolterrors.ErrBucketNotFound) {
+					return err
+				}
+			}
+			return nil
+		})
+		if err = errors.Join(err, db.Close(), os.Rename(staged, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// interrupted leaves an action as a crash would, optionally after its outcome.
+func interrupted(t *testing.T, d *Daemon, phase string, rec firewall.JournalRecord) string {
+	t.Helper()
+	j, done := openJournalOnly(t, d.cfg.StatePath)
+	defer done()
+	var err error
 	if rec.Request.ID == "" {
 		rec.Request.ID = "interrupted"
 	}
