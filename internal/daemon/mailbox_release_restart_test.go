@@ -195,6 +195,27 @@ func TestStartupScanWithoutUsableRelease(t *testing.T) {
 	}
 }
 
+// A status request can take seconds, and a sender can vary the spelling.
+func TestStartupScanAsksOncePerMailbox(t *testing.T) {
+	const mailbox = "real@victim.example"
+	db, _ := cpanelMailboxHost(t)
+	putRows(t, db, cpanelRow(mailbox, store.AppliedSuspendLogin))
+	calls := 0
+	withLifecycleBackend(t, lifecycleBackend{activeFn: func(rows []store.MailboxSuspension) (map[string]bool, error) {
+		calls++
+		return nil, fmt.Errorf("unavailable")
+	}})
+	now := time.Now()
+	var lines []string
+	for _, user := range []string{mailbox, "Real@victim.example", "REAL@victim.example"} {
+		lines = append(lines, eximLine(now.Add(-time.Minute), user, retroTestPTR, "192.0.2.10", "x"))
+	}
+	ScanEximHistoryForCloudRelay(eximAutoHoldConfig(), writeEximFixture(t, lines), now, 24*time.Hour)
+	if calls != 1 {
+		t.Fatalf("status requests = %d, want 1", calls)
+	}
+}
+
 // After a crash the mail log is read again from the last saved position.
 func TestReplayKeepsReleaseWindow(t *testing.T) {
 	const mailbox = "real@victim.example"
