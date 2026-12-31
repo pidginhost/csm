@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/pidginhost/csm/internal/firewall"
@@ -49,13 +50,22 @@ type firewallFiles struct {
 	stateErr   error // fs.ErrNotExist, or why it is unreadable
 	lease      *firewall.LeaseCheckpoint
 	leaseStamp *firewall.CopyStamp
-	leaseErr   error
 }
 
-func readFirewallFiles(dir string) firewallFiles {
+// passingReadError reports a read that may work next time, such as one
+// without a free file descriptor. It says nothing about the file, so a start
+// fails and is tried again instead of going on without the saved rows.
+func passingReadError(err error) bool {
+	return err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.EIO) && !errors.Is(err, syscall.EISDIR)
+}
+
+func readFirewallFiles(dir string) (firewallFiles, error) {
 	var f firewallFiles
 	path := filepath.Join(dir, firewallStateCopy)
-	data, err := os.ReadFile(path) // #nosec G304 -- fixed name under the operator-configured state path.
+	data, err := readFirewallCopy(path)
+	if passingReadError(err) {
+		return f, err
+	}
 	if err == nil {
 		f.state, f.stateStamp, err = firewall.DecodeStateFile(data)
 	}
@@ -64,7 +74,10 @@ func readFirewallFiles(dir string) firewallFiles {
 			f.stateTime = info.ModTime()
 		}
 	}
-	data, err = os.ReadFile(filepath.Join(dir, firewallLeaseCopy)) // #nosec G304 -- fixed name under the operator-configured state path.
+	data, err = readFirewallCopy(filepath.Join(dir, firewallLeaseCopy))
+	if passingReadError(err) {
+		return f, err
+	}
 	if err == nil {
 		var ck firewall.LeaseCheckpoint
 		ck, f.leaseStamp, err = firewall.DecodeLeaseFile(data)
@@ -75,8 +88,7 @@ func readFirewallFiles(dir string) firewallFiles {
 			f.lease = &ck
 		}
 	}
-	f.leaseErr = err
-	return f
+	return f, nil
 }
 
 type firewallDBCondition int
@@ -204,7 +216,11 @@ func OpenFirewall(statePath string, ledgerMark func() (time.Time, error)) (db *F
 	if err = removeFirewallLeftovers(root, dir); err != nil {
 		return db, result, err
 	}
-	plan, err := planFirewall(db, condition, readFirewallFiles(dir))
+	files, err := readFirewallFiles(dir)
+	if err != nil {
+		return db, result, err
+	}
+	plan, err := planFirewall(db, condition, files)
 	if err != nil {
 		return db, result, err
 	}
@@ -348,7 +364,10 @@ func ReadFirewallRows(statePath string) (firewall.FirewallState, error) {
 	if err != nil {
 		return none, fmt.Errorf("reading the firewall database: %w", err)
 	}
-	f := readFirewallFiles(dir)
+	f, err := readFirewallFiles(dir)
+	if err != nil {
+		return none, err
+	}
 	switch {
 	case f.stateErr == nil && (f.stateStamp == nil || condition != firewallDBReady):
 		return f.state, nil

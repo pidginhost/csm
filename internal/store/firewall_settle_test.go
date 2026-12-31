@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -636,5 +637,64 @@ func TestSetAsideKeepsTheNewestOfOneSecond(t *testing.T) {
 	}
 	if names := dirNames(t, dir); !slices.Equal(names, []string{base + "-10", base + "-11", base + "-9"}) {
 		t.Fatalf("kept %v", names)
+	}
+}
+
+// A read that failed for a passing reason says nothing about the file.
+// Setting it aside would start the firewall without its blocks.
+func TestSettleLeavesAFileAloneAfterAPassingReadError(t *testing.T) {
+	for _, database := range []string{"no rows", "rows", "damaged row"} {
+		for _, name := range []string{firewallStateCopy, firewallLeaseCopy} {
+			t.Run(database+"/"+name, func(t *testing.T) {
+				h := newSettleHost(t, database)
+				h.putState(t, "no stamp")
+				before := filesOf(t, h.dir)
+				failFirewallRead(t, name, syscall.EMFILE)
+				if d, _, err := OpenFirewall(h.path, noMark); !errors.Is(err, syscall.EMFILE) || d != nil {
+					t.Fatalf("open = %v, %v", d, err)
+				}
+				if name == firewallStateCopy {
+					if _, err := ReadFirewallRows(h.path); !errors.Is(err, syscall.EMFILE) {
+						t.Fatalf("read = %v", err)
+					}
+				}
+				if !reflect.DeepEqual(filesOf(t, h.dir), before) {
+					t.Fatal("files changed")
+				}
+			})
+		}
+	}
+}
+
+func TestSettleSetsAFileWithAReadFaultAside(t *testing.T) {
+	for _, fault := range []error{syscall.EIO, syscall.EISDIR} {
+		h := newSettleHost(t, "no rows")
+		h.putState(t, "no stamp")
+		failFirewallRead(t, firewallStateCopy, fault)
+		d, got, err := OpenFirewall(h.path, noMark)
+		if err != nil {
+			t.Fatalf("%v: %v", fault, err)
+		}
+		if err = d.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !got.StartedEmpty || len(got.SetAside) != 1 {
+			t.Fatalf("%v: settled = %+v", fault, got)
+		}
+	}
+}
+
+// failFirewallRead fails the first read of name in each settling.
+func failFirewallRead(t *testing.T, name string, fault error) {
+	t.Helper()
+	read := readFirewallCopy
+	t.Cleanup(func() { readFirewallCopy = read })
+	readFirewallCopy = func(path string) ([]byte, error) {
+		data, err := read(path)
+		// Our own copy, written after settling, reads back as usual.
+		if filepath.Base(path) == name && !strings.Contains(string(data), `"copy"`) {
+			return nil, &os.PathError{Op: "read", Path: path, Err: fault}
+		}
+		return data, err
 	}
 }
