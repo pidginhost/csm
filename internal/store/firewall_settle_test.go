@@ -577,7 +577,7 @@ func TestSettleFinishesAnOlderClockResetFirst(t *testing.T) {
 	timed := firewall.FirewallState{Blocked: []firewall.BlockedEntry{{IP: "192.0.2.50", ActionID: "act_two", BlockedAt: at.Add(-time.Hour), ExpiresAt: at.Add(time.Hour)}}}
 	data, err := firewall.EncodeStateCopy(timed, "", 0)
 	h.write(t, "state.json", data, err)
-	if err = firewall.PrepareClockReset(h.path, 30*time.Minute, at); err != nil {
+	if err = firewall.PrepareClockReset(h.path, nil, 30*time.Minute, at); err != nil {
 		t.Fatal(err)
 	}
 	if d, _, openErr := OpenFirewall(h.path, func() (time.Time, error) { return time.Time{}, errors.New("ledger is locked") }); openErr == nil || d != nil {
@@ -732,5 +732,30 @@ func TestSettleStopsWhenAFileIsNotKeptAside(t *testing.T) {
 				t.Fatalf("kept file = %q, %v", data, err)
 			}
 		})
+	}
+}
+
+func TestCheckFirewall(t *testing.T) {
+	for _, c := range []struct {
+		database, file string
+		damaged        bool
+	}{
+		{"absent", "missing", false}, {"absent", "no stamp", false}, {"no rows", "missing", false},
+		{"rows", "missing", false}, {"rows", "no stamp", false}, {"rows", "same revision", false},
+		{"rows", "unreadable", true}, {"absent", "unreadable", true}, {"absent", "same revision", true},
+		{"damaged row", "no stamp", true}, {"not a database", "same revision", true},
+	} {
+		h := newSettleHost(t, c.database)
+		h.putState(t, c.file)
+		before := filesOf(t, h.dir)
+		if err := CheckFirewall(h.path); errors.Is(err, firewall.ErrStateCorrupt) != c.damaged || (err != nil) != c.damaged {
+			t.Errorf("%s, %s: %v", c.database, c.file, err)
+		}
+		if !reflect.DeepEqual(filesOf(t, h.dir), before) {
+			t.Errorf("%s, %s: the check changed files", c.database, c.file)
+		}
+	}
+	if err := CheckFirewall(t.TempDir()); err != nil {
+		t.Error(err)
 	}
 }

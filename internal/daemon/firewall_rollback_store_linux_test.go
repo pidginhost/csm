@@ -5,9 +5,11 @@ package daemon
 import (
 	"bytes"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // windowOnDatabase is a daemon's open database with one block saved when the
@@ -48,6 +50,40 @@ func TestRollbackRestoresRowsInTheDatabase(t *testing.T) {
 	state, ours, err := firewall.DecodeStateFile(mustRead(t, firewallStateFileFor(rollbackFile)))
 	if err != nil || ours == nil || len(state.Blocked) != 1 || len(state.Allowed) != 0 {
 		t.Fatalf("copy after the rollback: %+v, stamp %v, %v", state, ours, err)
+	}
+}
+
+// An older version rolls a window back by copying the saved rows over
+// state.json. The next start takes them, not the changes made inside the
+// window, also when there were no rows to save.
+func TestOlderVersionRollsTheWindowBack(t *testing.T) {
+	for _, before := range []firewall.FirewallState{{}, {Blocked: []firewall.BlockedEntry{{IP: "203.0.113.9", Reason: "before"}}}} {
+		_, rows, rollbackFile := windowOnDatabase(t)
+		saveRows(t, rows, before)
+		if err := snapshotFirewallState(rollbackFile); err != nil {
+			t.Fatal(err)
+		}
+		saveRows(t, rows, firewall.FirewallState{Allowed: []firewall.AllowedEntry{{IP: "192.0.2.20"}}})
+		setFirewallRollbackStore(nil)
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+		snapshot := mustRead(t, firewallStateSnapshotPath(rollbackFile))
+		if string(snapshot) == "{}" {
+			t.Fatal("an older version would remove state.json")
+		}
+		writeTestFile(t, firewallStateFileFor(rollbackFile), string(snapshot))
+		db, settled, err := store.OpenFirewall(filepath.Dir(filepath.Dir(rollbackFile)), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state, _, err := db.ReadFirewallState()
+		if err != nil || !settled.Imported || len(state.Allowed) != 0 || len(state.Blocked) != len(before.Blocked) {
+			t.Fatalf("after the older rollback: %+v, %+v, %v", state, settled, err)
+		}
+		if err = db.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

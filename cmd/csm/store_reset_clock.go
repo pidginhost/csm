@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/pidginhost/csm/internal/actionlog"
@@ -67,7 +68,7 @@ func runStoreResetClock(statePath string, confirm, force bool, read func() (admi
 		return res, errors.New("this host has no saved admission clock")
 	}
 	// An interrupted reset is finished before another is considered.
-	if err = firewall.FinishClockReset(statePath, clock.Now()); err != nil {
+	if err = store.FinishFirewallClockReset(statePath, func() (time.Time, error) { return clock.Now(), nil }); err != nil {
 		return res, err
 	}
 	// Asked before the reading, so a correction between them is in it.
@@ -87,15 +88,30 @@ func runStoreResetClock(statePath string, confirm, force bool, read func() (admi
 	if !vouched && !force {
 		return res, errClockUnsynchronized
 	}
-	if err = firewall.PrepareClockReset(statePath, res.Back, res.Saved); err != nil {
+	var rows firewall.StateStore
+	if _, err = os.Stat(filepath.Join(statePath, "firewall")); err == nil {
+		// Only the daemon reports damage and keeps reports paused after it.
+		if err = store.CheckFirewall(statePath); err != nil {
+			return res, err
+		}
+		fw, _, openErr := store.OpenFirewall(statePath, nil)
+		if openErr != nil {
+			return res, openErr
+		}
+		defer func() { err = errors.Join(err, fw.Close()) }()
+		rows = fw
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return res, err
+	}
+	if err = firewall.PrepareClockReset(statePath, rows, res.Back, res.Saved); err != nil {
 		return res, err
 	}
 	if err = store.SetAdmissionClockBack(db, reading); err != nil {
 		// The ledger did not move, so this drops the prepared step.
-		return res, errors.Join(err, firewall.FinishClockReset(statePath, res.Saved))
+		return res, errors.Join(err, firewall.FinishClockReset(statePath, rows, res.Saved))
 	}
 	res.Done = true
-	if err = firewall.FinishClockReset(statePath, res.Now); err != nil {
+	if err = firewall.FinishClockReset(statePath, rows, res.Now); err != nil {
 		return res, fmt.Errorf("the saved clock was set back, but the firewall rows still have to move; the daemon retries at its next start: %w", err)
 	}
 	return res, nil

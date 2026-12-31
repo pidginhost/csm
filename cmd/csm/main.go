@@ -315,9 +315,11 @@ func ensureGlobalStore(cfg *config.Config) error {
 
 	// Only the mark before the first tick distinguishes a committed reset
 	// from an interrupted preparation, even with the firewall disabled.
-	clock, clockErr := store.ReadAdmissionClock(store.Global())
-	if err := firewall.FinishClockReset(cfg.StatePath, clock.Now()); err != nil {
-		return fmt.Errorf("finishing the pending clock reset: %w", errors.Join(err, clockErr))
+	if err := store.FinishFirewallClockReset(cfg.StatePath, func() (time.Time, error) {
+		clock, err := store.ReadAdmissionClock(store.Global())
+		return clock.Now(), err
+	}); err != nil {
+		return fmt.Errorf("finishing the pending clock reset: %w", err)
 	}
 
 	// Wire alert filter to read blocked IPs from the authoritative firewall

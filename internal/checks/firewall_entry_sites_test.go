@@ -111,7 +111,6 @@ func via(class string, callees ...string) firewallRoute {
 // restores kernel and saved rows together. Offline import belongs to
 // operate.restore_backup.
 var firewallSites = map[string]firewallRoute{
-	"cmd/csm/main.go:ensureGlobalStore":                                                      via(siteCleanup, "FinishClockReset"),
 	"internal/store/firewall_settle.go:FirewallDB.importFirewall":                            via(siteCleanup, "SaveLeaseCheckpoint"),
 	"internal/store/firewall_settle.go:finishFirewallClockReset":                             via(siteCleanup, "FinishClockReset"),
 	"cmd/csm/store_reset_clock.go:runStoreResetClock":                                        via(siteManual, "FinishClockReset"),
@@ -249,7 +248,7 @@ var nonFirewallReferences = firewallExclusions{
 	"internal/firewall/block_rules_dump_linux.go:Engine.dumpChainRulesLocked": {"socket.Execute": {1, "NFT_MSG_GETRULE dump"}},
 	"internal/firewall/block_rules_dump_linux.go:decodeBlockRule":             {"unix.NFT_MSG_NEWRULE": {1, "check the dump reply type"}},
 	"internal/firewall/block_timeout.go:blockTimeout":                         {"left.Truncate": {1, "round a duration"}},
-	"internal/firewall/clock_reset.go:PrepareClockReset":                      {"atomicio.AtomicWriteJSON": {1, "pending reset marker"}},
+	"internal/firewall/clock_reset.go:clockReset.save":                        {"atomicio.AtomicWriteJSON": {1, "pending reset marker"}},
 	"internal/firewall/cloudflare_fetch.go:SaveCFState":                       {"atomicio.AtomicWrite": {1, "download cache"}},
 	"internal/firewall/country_db.go:openCountryList":                         {"os.OpenFile": {1, "read-only country list"}},
 	"internal/firewall/country_sets_linux.go:countryDigest":                   {"h.Write": {1, "list digest"}},
@@ -422,7 +421,7 @@ func firewallRecorderSite(site, class, callee string) bool {
 	case recordExpiry:
 		return class == siteCleanup && site == "internal/daemon/daemon.go:Daemon.heartbeat"
 	case recordStartup:
-		return (class == siteCleanup && (strings.HasPrefix(site, "internal/daemon/") || site == "cmd/csm/main.go:ensureGlobalStore")) ||
+		return (class == siteCleanup && strings.HasPrefix(site, "internal/daemon/")) ||
 			(class == siteCleanup && callee == "FinishClockReset" && site == "internal/store/firewall_settle.go:finishFirewallClockReset") ||
 			(class == siteFunnel && strings.HasPrefix(site, "internal/daemon/firewall_startup.go:")) ||
 			(class == siteManual && callee == "FinishClockReset" && site == "cmd/csm/store_reset_clock.go:runStoreResetClock")
