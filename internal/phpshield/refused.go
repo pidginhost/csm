@@ -20,9 +20,9 @@ const maxPHPConfig = 8 << 20
 // Only distribution and Remi PHP are checked. EasyApache, alt-php and LiteSpeed
 // PHP get the setting in any case.
 //
-// shortcut: include directives are not followed, and values from .user.ini,
-// .htaccess or a web server's PHP_VALUE parameters are not seen. Read them when
-// CSM knows the sites of a distribution PHP.
+// shortcut: include directives are not followed, and values from .user.ini or
+// .htaccess are not seen. Read them when CSM knows the sites of a distribution
+// PHP.
 func RefusedBy(iniDir string, globs []string) []string {
 	// Installed PHP that links to the same directory reads the setting too.
 	aliases, _ := iniDirAliases(iniDir)
@@ -48,21 +48,25 @@ func LoadedByApache(iniDir string) bool {
 	return m == nil || m[3] == "apache2"
 }
 
+// webServerDirs are the Apache and nginx directories read below /etc.
+var webServerDirs = []string{
+	"apache2", "apache2/conf-enabled", "apache2/mods-enabled", "apache2/sites-enabled",
+	"httpd/conf", "httpd/conf.d",
+	"nginx", "nginx/conf.d", "nginx/default.d", "nginx/sites-enabled", "nginx/snippets",
+}
+
 func refusedBy(iniDir string) []string {
-	var apache []string
+	etc, module, fastCGI := filepath.Dir(rhelIniDir), true, true
 	if m := debianIniDir.FindStringSubmatch(iniDir); m != nil {
-		if m[3] == "apache2" {
-			etc := filepath.Join(m[1]+"/", "etc/apache2")
-			apache = []string{etc, filepath.Join(etc, "conf-enabled"), filepath.Join(etc, "mods-enabled"), filepath.Join(etc, "sites-enabled")}
-		}
-	} else {
-		etc := filepath.Dir(rhelIniDir)
-		if m := remiIniDir.FindStringSubmatch(iniDir); m != nil {
-			etc = filepath.Join(m[1]+"/", "etc")
-		} else if iniDir != rhelIniDir {
-			return nil
-		}
-		apache = []string{filepath.Join(etc, "httpd/conf"), filepath.Join(etc, "httpd/conf.d")}
+		etc, module = filepath.Join(m[1]+"/", "etc"), m[3] == "apache2"
+		fastCGI = !module
+	} else if m := remiIniDir.FindStringSubmatch(iniDir); m != nil {
+		etc = filepath.Join(m[1]+"/", "etc")
+	} else if iniDir != rhelIniDir {
+		return nil
+	}
+	webServer := func(data []byte) bool {
+		return module && parseApacheRefusal(data) || fastCGI && parseFastCGIRefusal(data)
 	}
 
 	var refused []string
@@ -91,12 +95,13 @@ func refusedBy(iniDir string) []string {
 	checkDir(iniDir, ".ini", parseINIRefusal)
 	checkDir(filepath.Join(base, "pool.d"), ".conf", parseINIRefusal)
 	checkDir(filepath.Join(base, "php-fpm.d"), ".conf", parseINIRefusal)
-	for _, dir := range apache {
+	check(filepath.Join(etc, "nginx/fastcgi_params"), webServer)
+	for _, dir := range webServerDirs {
 		suffix := ".conf"
 		if filepath.Base(dir) == "sites-enabled" {
 			suffix = "" // Hosting panels link sites under names of their own.
 		}
-		checkDir(dir, suffix, parseApacheRefusal)
+		checkDir(filepath.Join(etc, dir), suffix, webServer)
 	}
 	return refused
 }
@@ -139,6 +144,19 @@ func parseApacheRefusal(data []byte) bool {
 	for _, m := range apacheOpenBasedir.FindAllStringSubmatch(joined, -1) {
 		value := strings.Trim(strings.TrimSpace(m[1]), `"'`)
 		if value != "" && !strings.EqualFold(value, "none") && !coversShield(value) {
+			return true
+		}
+	}
+	return false
+}
+
+var fastCGISettings = regexp.MustCompile(`(?m)^[^#\n]*\bPHP_(?:ADMIN_)?VALUE["']?\s+("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s;]+)`)
+
+// parseFastCGIRefusal reads the PHP_VALUE and PHP_ADMIN_VALUE parameters a web
+// server passes to PHP. Each holds php.ini lines.
+func parseFastCGIRefusal(data []byte) bool {
+	for _, m := range fastCGISettings.FindAllSubmatch(data, -1) {
+		if parseINIRefusal(bytes.ReplaceAll(bytes.Trim(m[1], `"'`), []byte(`\n`), []byte("\n"))) {
 			return true
 		}
 	}
