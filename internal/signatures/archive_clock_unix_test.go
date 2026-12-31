@@ -1,4 +1,4 @@
-//go:build darwin || dragonfly || freebsd || linux || openbsd || solaris
+//go:build darwin || linux
 
 package signatures
 
