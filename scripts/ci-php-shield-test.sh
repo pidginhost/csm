@@ -116,12 +116,17 @@ if [[ "$family" = rhel ]]; then
     [[ "$(getenforce)" = Enforcing ]] || { echo "ERROR: SELinux is not enforcing" >&2; exit 1; }
 fi
 events=/var/log/csm-php-shield/events.log
-: > "$events"
+# Earlier probes can still be queued. Identify each handler's request in the
+# archive and allow the daemon time to record it after the HTTP response.
+deadline=$((SECONDS + 30))
 for port in $ports; do
-    [[ "$(status "$port" "$blocked")" = 403 ]] || { echo "ERROR: port $port does not block" >&2; exit 1; }
+    request="$blocked?csm_port=$port&run=$$"
+    [[ "$(status "$port" "$request")" = 403 ]] || { echo "ERROR: port $port does not block" >&2; exit 1; }
+    while [[ "$(grep -F " script=$root/$blocked uri=/$request " "$events" | grep -c " BLOCK_PATH ")" != 1 ]]; do
+        [[ "$SECONDS" -lt "$deadline" ]] || { echo "ERROR: expected one Shield event from port $port" >&2; exit 1; }
+        sleep 1
+    done
 done
-sleep 2
-[[ "$(grep -c " BLOCK_PATH .*script=$root/$blocked " "$events")" = "$(wc -w <<< "$ports")" ]] || { echo "ERROR: the daemon did not receive every Shield event" >&2; exit 1; }
 echo "events received"
 # Doctor exits nonzero for unrelated warnings on a bare server.
 report=$(/opt/csm/csm doctor 2>/dev/null) || true

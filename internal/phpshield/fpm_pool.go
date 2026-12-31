@@ -2,7 +2,6 @@ package phpshield
 
 import (
 	"bytes"
-	"errors"
 	"io/fs"
 	"os"
 	"path"
@@ -11,31 +10,51 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/pidginhost/csm/internal/platform"
 )
 
-// maxPoolFiles bounds the files read for one PHP-FPM, include loops too.
+// maxPoolFiles bounds the number of files read across all includes.
 const maxPoolFiles = 4096
 
 // LoadsShield reports whether every pool of m sets auto_prepend_file to
 // script, m started after its configuration last changed, and the script it
 // opens is the installed Shield. Everything is read below the root directory
 // of the process, so it also holds for one in a container.
-//
-// shortcut: absolute links are not followed below that root, so pools behind
-// one do not count. Resolve them inside the root if hosts link their pools.
 func (m FPMMaster) LoadsShield(procRoot string, shield []byte, script string) bool {
-	root, err := os.OpenRoot(filepath.Join(procRoot, strconv.Itoa(m.PID), "root"))
+	if m.Started.IsZero() || len(shield) == 0 || !path.IsAbs(script) || !path.IsAbs(m.Config) {
+		return false
+	}
+	proc := filepath.Join(procRoot, strconv.Itoa(m.PID))
+	root, err := os.OpenRoot(filepath.Join(proc, "root"))
 	if err != nil {
 		return false
 	}
 	defer func() { _ = root.Close() }()
+	if current, err := os.Stat(proc); err != nil || !os.SameFile(current, m.procDir) {
+		return false
+	}
+	if current, err := root.Stat("."); err != nil || !os.SameFile(current, m.rootDir) || current.Mode().Perm()&0o111 != 0o111 {
+		return false
+	}
+	name := strings.TrimPrefix(script, "/")
+	if info, err := root.Lstat(name); err != nil || !workerReadableScript(info) {
+		return false
+	}
+	// A root master can read through a directory its workers cannot enter.
+	// A link could introduce more such directories outside this path.
+	for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+		if info, err := root.Lstat(dir); err != nil || !info.IsDir() || info.Mode().Perm()&0o111 != 0o111 {
+			return false
+		}
+	}
 	if own, _, err := readRootFile(root, script); err != nil || !bytes.Equal(own, shield) {
 		return false
 	}
 	// PHP 7 and PHP 8 read some quotes differently. Both have to agree.
 	for _, old := range []bool{false, true} {
-		c := poolConfig{root: root, prefix: path.Dir(path.Dir(m.Config)), script: script, old: old, pools: map[string]bool{}}
-		if !c.read(m.Config) || !m.Started.After(c.changed) || len(c.pools) == 0 {
+		c := poolConfig{root: root, started: m.Started, script: script, old: old, pools: map[string]bool{}}
+		if !c.read(m.Config, 1) || len(c.pools) == 0 {
 			return false
 		}
 		for _, loads := range c.pools {
@@ -49,62 +68,39 @@ func (m FPMMaster) LoadsShield(procRoot string, shield []byte, script string) bo
 
 type poolConfig struct {
 	root    *os.Root
-	prefix  string // where a relative include starts, as in PHP's own layout
+	started time.Time
 	script  string
 	old     bool
 	files   int
-	changed time.Time
 	pool    string          // the section in effect, which includes inherit
 	pools   map[string]bool // whether each pool loads the script
 }
 
 // read reports whether name and all it includes were read and no pool in them
 // sets another prepend file.
-func (c *poolConfig) read(name string) bool {
-	if c.files++; c.files > maxPoolFiles {
+func (c *poolConfig) read(name string, depth int) bool {
+	// PHP-FPM allows at most five files on its include stack.
+	if c.files++; depth > 5 || c.files > maxPoolFiles {
 		return false
 	}
 	data, changed, err := readRootFile(c.root, name)
-	if err != nil {
+	if err != nil || !c.started.After(changed) || !c.unchangedLinks(name) {
 		return false
 	}
-	if changed.After(c.changed) {
-		c.changed = changed
-	}
-	for raw, malformed := range INIStatements(data, c.old) {
-		if malformed {
+	// FPM passes each LF-delimited line to the ini parser separately. A BOM
+	// can therefore precede any line, and a NUL ends the input for that line.
+	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
+		// Older PHP-FPM starts a new statement every 1024 bytes, even
+		// inside a comment. The process title does not tell us which parser ran.
+		if len(line) > 1024 {
 			return false
 		}
-		raw = bytes.TrimSpace(raw)
-		if len(raw) == 0 || raw[0] == ';' {
-			continue
+		line = bytes.TrimPrefix(bytes.TrimSuffix(line, []byte{'\r'}), []byte("\ufeff"))
+		if bytes.ContainsAny(line, "\x00\r") {
+			return false
 		}
-		if raw[0] == '[' {
-			c.pool = strings.ToLower(strings.Trim(string(raw), "[] \t"))
-			if c.pool != "global" && !c.pools[c.pool] {
-				c.pools[c.pool] = false
-			}
-			continue
-		}
-		key, rest, ok := bytes.Cut(raw, []byte("="))
-		if !ok {
-			continue
-		}
-		value, expression := prependValue(bytes.TrimSpace(INIValue(rest, c.old)), c.old)
-		switch key := strings.TrimSpace(string(key)); key {
-		case "include":
-			if expression || !c.include(value) {
-				return false
-			}
-		case "php_value[auto_prepend_file]", "php_admin_value[auto_prepend_file]":
-			// PHP-FPM refuses to start with one outside a pool.
-			if expression || value != c.script || c.pool == "" || c.pool == "global" {
-				return false
-			}
-			c.pools[c.pool] = true
-		default:
-			// Another spelling of the name may still be the one PHP uses.
-			if strings.Contains(key, "auto_prepend_file") {
+		for raw, malformed := range INIStatements(line, c.old) {
+			if malformed || !c.statement(bytes.Trim(raw, " \t"), depth) {
 				return false
 			}
 		}
@@ -112,31 +108,128 @@ func (c *poolConfig) read(name string) bool {
 	return true
 }
 
-func (c *poolConfig) include(pattern string) bool {
-	relative := !path.IsAbs(pattern)
-	if relative {
-		pattern = path.Join(c.prefix, pattern)
+// A link anywhere in the chain can select an older file after startup.
+// Expand each target before resolving any ".." that follows it.
+func (c *poolConfig) unchangedLinks(name string) bool {
+	dir, rest := ".", strings.TrimPrefix(name, "/")
+	for links := 0; rest != ""; {
+		part, tail, _ := strings.Cut(rest, "/")
+		next := path.Join(dir, part)
+		info, err := c.root.Lstat(next)
+		if err != nil {
+			return false
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			dir, rest = next, tail
+			continue
+		}
+		// Linux follows at most 40 links during a single lookup.
+		if links++; links > 40 || !c.started.After(platform.FileChanged(info)) {
+			return false
+		}
+		target, err := c.root.Readlink(next)
+		if err != nil || path.IsAbs(target) {
+			return false
+		}
+		rest = target + "/" + tail
 	}
-	pattern = strings.TrimPrefix(path.Clean(pattern), "/")
+	return true
+}
+
+func (c *poolConfig) statement(raw []byte, depth int) bool {
+	if len(raw) == 0 || raw[0] == ';' {
+		return true
+	}
+	if raw[0] == '[' {
+		// FPM folds ASCII case but preserves spaces and opening brackets in
+		// pool names. Never merge two pools based on a guessed expansion.
+		name, ok := strings.CutSuffix(string(raw[1:]), "]")
+		if !ok || name == "" || strings.ContainsAny(name, "'\"$\\") {
+			return false
+		}
+		for i := range len(name) {
+			if name[i] >= 0x80 {
+				return false
+			}
+		}
+		c.pool = strings.ToLower(name)
+		if c.pool != "global" && !c.pools[c.pool] {
+			c.pools[c.pool] = false
+		}
+		return true
+	}
+	key, rest, ok := bytes.Cut(raw, []byte{'='})
+	// Quoted fragments and variables in an array index can resolve to an
+	// earlier conflicting setting. FPM does not simply take the last value.
+	if !ok || bytes.ContainsAny(key, "'\"$\\") {
+		return false
+	}
+	name := string(bytes.TrimRight(key, " \t"))
+	prepend := name == "php_value[auto_prepend_file]" || name == "php_admin_value[auto_prepend_file]"
+	restriction := strings.EqualFold(name, "chroot") || strings.Contains(name, "open_basedir")
+	if name != "include" && !prepend && !restriction {
+		return !strings.Contains(name, "auto_prepend_file")
+	}
+	literal := INIValue(rest, c.old)
+	if len(literal) < len(rest) && rest[len(literal)] != ';' {
+		return false
+	}
+	// Even a path list ending in the Shield directory can be an integer
+	// expression in PHP's ini syntax.
+	value, expression := prependValue(bytes.Trim(literal, " \t"), c.old)
+	if expression {
+		return false
+	}
+	if name == "include" {
+		return c.include(value, depth)
+	}
+	if restriction {
+		return !parseINIRefusal(raw, c.script, true)
+	}
+	if value != c.script || c.pool == "" || c.pool == "global" {
+		return false
+	}
+	c.pools[c.pool] = true
+	return true
+}
+
+func (c *poolConfig) include(pattern string, depth int) bool {
+	// The build prefix or -p resolves a relative include. Neither can be
+	// inferred from the configuration filename. Cleaning .. can cross a link.
+	if !path.IsAbs(pattern) || path.Clean(pattern) != pattern || strings.ContainsAny(pattern, "?[\\$") {
+		return false
+	}
+	if !strings.Contains(pattern, "*") {
+		return c.read(pattern, depth+1)
+	}
+	pattern = strings.TrimPrefix(pattern, "/")
 	dir := path.Dir(pattern)
-	if strings.ContainsAny(dir, "*?[") {
+	if strings.Contains(dir, "*") {
 		return false
 	}
-	// Glob ignores a directory it cannot read, and pools there would be missed.
-	if _, err := fs.ReadDir(c.root.FS(), dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	// Go's Glob ignores read errors and includes dotfiles. FPM's glob(3)
+	// skips hidden files unless the pattern starts with a literal dot.
+	entries, err := fs.ReadDir(c.root.FS(), dir)
+	if err != nil {
 		return false
 	}
-	names, err := fs.Glob(c.root.FS(), pattern)
-	// The prefix is a guess, and one that finds nothing may be wrong.
-	if err != nil || relative && len(names) == 0 {
-		return false
-	}
-	for _, name := range names {
-		if !c.read("/" + name) {
+	base := path.Base(pattern)
+	matched := false
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".") && !strings.HasPrefix(base, ".") {
+			continue
+		}
+		if ok, _ := path.Match(base, entry.Name()); !ok {
+			continue
+		}
+		matched = true
+		if !c.read(path.Join("/", dir, entry.Name()), depth+1) {
 			return false
 		}
 	}
-	return true
+	// A removed pool file can still be active in the running master.
+	info, err := c.root.Stat(dir)
+	return matched && err == nil && c.started.After(platform.FileChanged(info))
 }
 
 // readRootFile reads the file at the absolute path name below root.

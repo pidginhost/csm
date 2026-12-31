@@ -57,10 +57,40 @@ func mayHavePHP(dir string) bool {
 	if m := debianIniDir.FindStringSubmatch(dir); m != nil {
 		return platform.MayHaveDebianPHP(m[1]+"/", m[2], m[3])
 	}
+	return platform.MayHavePHP(phpInstallRoot(dir))
+}
+
+func phpInstallRoot(dir string) string {
 	if m := remiIniDir.FindStringSubmatch(dir); m != nil {
-		return platform.MayHavePHP(filepath.Join(m[1]+"/", "opt/remi", m[2], "root"))
+		return filepath.Join(m[1]+"/", "opt/remi", m[2], "root")
 	}
-	return platform.MayHavePHP(filepath.Dir(filepath.Dir(dir)))
+	return filepath.Dir(filepath.Dir(dir))
+}
+
+// PoolSettingsSuffice checks whether a verified PHP-FPM pool setting can
+// stand in for the missing ini. Other handlers never see the pool settings,
+// and web server or site settings can still replace them.
+func PoolSettingsSuffice(iniDir, script string) bool {
+	aliases, err := iniDirAliases(iniDir)
+	if err != nil && !isAbsent(err) {
+		return false
+	}
+	for _, dir := range aliases {
+		if len(refusedBy(dir, script)) != 0 {
+			return false
+		}
+		if m := debianIniDir.FindStringSubmatch(dir); m != nil {
+			if m[3] != "fpm" {
+				return false
+			}
+			continue
+		}
+		includeCLI := dir != rhelIniDir && !remiIniDir.MatchString(dir)
+		if platform.MayHavePHPOutsideFPM(phpInstallRoot(dir), includeCLI) {
+			return false
+		}
+	}
+	return true
 }
 
 // UnconfiguredIniDirs lists installed PHP versions with no Shield setting at
@@ -150,7 +180,7 @@ func ActiveIniDirs(globs []string, procRoot string) []string {
 		if !dir.installed {
 			masters, scanErr := scan()
 			if scanErr == nil && !slices.ContainsFunc(masters, func(m FPMMaster) bool {
-				return slices.Contains(dir.aliases, m.IniDir)
+				return m.IniDir != "" && slices.Contains(dir.aliases, m.IniDir)
 			}) {
 				continue
 			}
@@ -360,7 +390,8 @@ func readConfig(f *os.File, limit int64) ([]byte, time.Time, error) {
 	if int64(len(data)) > limit {
 		return nil, time.Time{}, os.ErrInvalid
 	}
-	return data, info.ModTime(), nil
+	// Package installs can preserve an old mtime on a new configuration.
+	return data, platform.FileChanged(info), nil
 }
 
 // INISetting spans one statement, which may start or end mid-line.

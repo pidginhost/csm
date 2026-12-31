@@ -86,23 +86,31 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 	maps.Copy(written, manualWritten)
 	installed = installed || manualInstalled
 	masters, scanErr := phpshield.FPMMasters(phpShieldProcRoot)
-	// Pools that load the Shield themselves need no setting in a directory.
 	poolsLoad := false
-	var poolDirs []string
+	poolDirs := make(map[string]bool)
 	masters = slices.DeleteFunc(masters, func(m phpshield.FPMMaster) bool {
 		if !m.LoadsShield(phpShieldProcRoot, shield, phpShieldPath) {
 			return false
 		}
 		poolsLoad = true
-		poolDirs = append(poolDirs, m.IniDir)
+		if m.IniDir != "" {
+			poolDirs[m.IniDir] = true
+		}
 		return true
 	})
-	manual = slices.DeleteFunc(manual, func(dir string) bool { return slices.Contains(poolDirs, dir) })
+	// All masters sharing a directory must load the Shield independently.
+	for _, m := range masters {
+		delete(poolDirs, m.IniDir)
+	}
+	coveredByPools := func(dir string) bool {
+		return poolDirs[dir] && phpshield.PoolSettingsSuffice(dir, phpShieldPath)
+	}
+	manual = slices.DeleteFunc(manual, coveredByPools)
 	var refused, refusing []string
 	missing = slices.DeleteFunc(missing, func(dir string) bool {
 		files := phpshield.RefusedBy(dir, phpShieldIniDirGlobs)
 		if len(files) == 0 {
-			return slices.Contains(poolDirs, dir)
+			return coveredByPools(dir)
 		}
 		refused = append(refused, dir)
 		refusing = append(refusing, files...)

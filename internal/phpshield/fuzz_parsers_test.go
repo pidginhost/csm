@@ -58,6 +58,30 @@ func FuzzShieldFPMUnit(f *testing.F) {
 	})
 }
 
+// A section may reuse the setting only of the same pool. In particular,
+// whitespace and brackets within a name are significant.
+func FuzzFPMPoolSections(f *testing.F) {
+	for _, name := range []string{"www", "WWW", "www ", "[www", "global", "global ", "${POOL}", "w\"w\"w"} {
+		f.Add(name)
+	}
+	f.Fuzz(func(t *testing.T, name string) {
+		line := []byte("[" + name + "]")
+		for _, old := range []bool{false, true} {
+			cfg := poolConfig{old: old, pools: map[string]bool{"www": true}}
+			for raw, malformed := range INIStatements(line, old) {
+				if malformed || len(raw) != len(line) || !cfg.statement(raw, 1) {
+					break
+				}
+				loaded, recorded := cfg.pools[cfg.pool]
+				if !strings.EqualFold(cfg.pool, name) || recorded == strings.EqualFold(name, "global") ||
+					loaded != strings.EqualFold(name, "www") {
+					t.Fatalf("section %q selected %q with pools %v", name, cfg.pool, cfg.pools)
+				}
+			}
+		}
+	})
+}
+
 func FuzzINIQuotedFragments(f *testing.F) {
 	f.Add("first\rauto_prepend_file=/other.php\r\nlast")
 	f.Add("\"; \\\n[PATH=/other]\r")

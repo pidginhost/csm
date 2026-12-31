@@ -18,14 +18,16 @@ import (
 
 // FPMMaster is a running PHP-FPM supervisor and the ini scan directory
 // next to its configuration. A zero start time means coverage is unknown.
-// IniDir is empty for one in a container: its directory is not on this host,
-// whatever its name.
+// IniDir and Unit are empty for one in a container. Its directory and service
+// do not belong to this host, whatever their names.
 type FPMMaster struct {
 	PID     int
 	Config  string
 	IniDir  string
 	Unit    string
 	Started time.Time
+
+	procDir, rootDir os.FileInfo
 }
 
 var (
@@ -60,10 +62,7 @@ func FPMMasters(procRoot string) ([]FPMMaster, error) {
 		}
 		if err == nil {
 			var master FPMMaster
-			master, err = readFPMMaster(proc, pid, boot, func() bool {
-				root, statErr := os.Stat(filepath.Join(procRoot, e.Name(), "root"))
-				return statErr == nil && hostRoot != nil && !os.SameFile(hostRoot, root)
-			})
+			master, err = readFPMMaster(proc, pid, boot, hostRoot)
 			if errors.Is(err, os.ErrNotExist) {
 				// A missing file on a live process leaves coverage unknown.
 				if _, statErr := proc.Stat("stat"); errors.Is(statErr, os.ErrNotExist) {
@@ -98,7 +97,7 @@ func fpmBootTime(root string) time.Time {
 	return now.Add(-uptime - 10*time.Millisecond)
 }
 
-func readFPMMaster(proc *os.Root, pid int, boot time.Time, inContainer func() bool) (FPMMaster, error) {
+func readFPMMaster(proc *os.Root, pid int, boot time.Time, hostRoot os.FileInfo) (FPMMaster, error) {
 	// A tenant can choose argv, including a real service's configuration.
 	// Check credentials before accessing process-controlled memory.
 	status, err := proc.ReadFile("status")
@@ -141,7 +140,27 @@ func readFPMMaster(proc *os.Root, pid int, boot time.Time, inContainer func() bo
 	if !reFPMExe.MatchString(filepath.Base(strings.TrimSuffix(exe, " (deleted)"))) {
 		return FPMMaster{}, nil
 	}
-	container := inContainer()
+	if hostRoot == nil {
+		return FPMMaster{}, errors.New("cannot establish the root directory of init")
+	}
+	dir, err := proc.Stat(".")
+	if err != nil {
+		return FPMMaster{}, err
+	}
+	// The root link points outside the pinned proc directory. Verify the
+	// process identity after following the link by name.
+	root, err := os.Stat(filepath.Join(proc.Name(), "root"))
+	if err != nil {
+		return FPMMaster{}, err
+	}
+	current, err := os.Stat(proc.Name())
+	if err != nil {
+		return FPMMaster{}, err
+	}
+	if !os.SameFile(dir, current) {
+		return FPMMaster{}, errors.New("PHP-FPM process changed during discovery")
+	}
+	container := !os.SameFile(hostRoot, root)
 	path, left := strings.CutPrefix(string(title[len(prefix):]), "(")
 	config, right := strings.CutSuffix(path, ")")
 	if !left || !right || !filepath.IsAbs(config) || filepath.Clean(config) != config || strings.ContainsAny(config, "\x00\r\n") {
@@ -150,12 +169,12 @@ func readFPMMaster(proc *os.Root, pid int, boot time.Time, inContainer func() bo
 		}
 		return FPMMaster{}, errors.New("ambiguous PHP-FPM configuration path")
 	}
-	m := FPMMaster{PID: pid, Config: config}
+	m := FPMMaster{PID: pid, Config: config, procDir: dir, rootDir: root}
 	if !container {
 		m.IniDir = fpmIniDir(filepath.Dir(config))
-	}
-	if data, err := proc.ReadFile("cgroup"); err == nil {
-		m.Unit = procUnit(data)
+		if data, err := proc.ReadFile("cgroup"); err == nil {
+			m.Unit = procUnit(data)
+		}
 	}
 	if stat, err := proc.ReadFile("stat"); err == nil && !boot.IsZero() {
 		if offset, ok := processctx.ProcStartOffset(stat); ok {
@@ -181,6 +200,9 @@ func fpmIniDir(dir string) string {
 func UncoveredFPM(masters []FPMMaster, written map[string]time.Time, globs []string) []FPMMaster {
 	var out []FPMMaster
 	for _, m := range masters {
+		if m.IniDir == "" {
+			continue
+		}
 		ini, ok := written[m.IniDir]
 		// A running master can outlive the entire installation, including
 		// the scan directory. Exclude unrelated services such as WHM.

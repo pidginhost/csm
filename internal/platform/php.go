@@ -68,6 +68,7 @@ var phpBinaryName = regexp.MustCompile(`^(php(-cgi|-fpm)?|lsphp)([0-9]+(\.[0-9]+
 // from helpers such as phpize, php-config and php-fpm-exporter.
 var (
 	phpSAPIName   = regexp.MustCompile(`^(php[0-9.]*-(cli|cgi|fpm|lsapi|litespeed)|phpdbg|lsphp|php)(-?[0-9]+(\.[0-9]+)*)?(\.bin)?$`)
+	phpCLIName    = regexp.MustCompile(`^php([0-9.]*-cli)?(-?[0-9]+(\.[0-9]+)*)?(\.bin)?$`)
 	phpModuleName = regexp.MustCompile(`^(libphp|mod_php)[0-9.]*\.so(\.[0-9]+)*$`)
 )
 
@@ -76,6 +77,18 @@ var (
 // or the RHEL family with "/". Only a complete inspection can establish its
 // absence.
 func MayHavePHP(root string) bool {
+	return mayHavePHP(root, func(string) bool { return true })
+}
+
+// MayHavePHPOutsideFPM reports whether another handler needs the shared ini
+// directory. Some distributions exempt their command-line interpreter.
+func MayHavePHPOutsideFPM(root string, includeCLI bool) bool {
+	return mayHavePHP(root, func(name string) bool {
+		return !strings.Contains(name, "-fpm") && (includeCLI || !phpCLIName.MatchString(name))
+	})
+}
+
+func mayHavePHP(root string, match func(string) bool) bool {
 	// LiteSpeed can keep several versions in a shared fcgi-bin.
 	if name := filepath.Base(root); strings.HasPrefix(name, "lsphp") && phpBinaryName.MatchString(name) {
 		if phpRuntimeFile(filepath.Join(filepath.Dir(root), "fcgi-bin", name), false) {
@@ -98,7 +111,7 @@ func MayHavePHP(root string) bool {
 		for _, entry := range entries {
 			name := entry.Name()
 			module := phpModuleName.MatchString(name)
-			if !module && !phpSAPIName.MatchString(name) {
+			if !module && (!phpSAPIName.MatchString(name) || !match(name)) {
 				continue
 			}
 			if phpRuntimeFile(filepath.Join(dir, name), module) {
