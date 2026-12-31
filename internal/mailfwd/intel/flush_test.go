@@ -237,3 +237,60 @@ func TestEximQueueCommandsRunThroughTransientServices(t *testing.T) {
 		}
 	}
 }
+
+// Exim prints nothing for an empty queue. A service whose stdout was
+// discarded looks the same, including when checking a removal.
+func TestSilentEximListingNeedsZeroCount(t *testing.T) {
+	oldLookPath, oldRun := eximLookPath, eximRun
+	t.Cleanup(func() { eximLookPath, eximRun = oldLookPath, oldRun })
+	eximLookPath = func(file string) (string, error) { return "/usr/bin/" + file, nil }
+	for _, tc := range []struct {
+		name, count string
+		countErr    error
+		empty       bool
+	}{
+		{"empty", "0\n", nil, true},
+		{"still queued", "1\n", nil, false},
+		{"silent count", "", nil, false},
+		{"invalid count", "unexpected\n", nil, false},
+		{"failed count", "0\n", errors.New("count failed"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			eximRun = func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name != "/usr/bin/systemd-run" || !strings.Contains(strings.Join(args, " "), "--pipe") {
+					t.Fatalf("unexpected command: %s %v", name, args)
+				}
+				if args[len(args)-1] == "/bin/true" {
+					return nil, nil
+				}
+				_, cmd, _ := strings.Cut(strings.Join(args, " "), "-- /usr/bin/exim ")
+				calls = append(calls, cmd)
+				switch cmd {
+				case "-bpc":
+					return []byte(tc.count), tc.countErr
+				case "-bp":
+					if len(calls) == 1 {
+						return []byte("7m 1K 1rABcd-000ABC-2A <> *** frozen ***\n"), nil
+					}
+				}
+				return nil, nil
+			}
+			res, err := NewEximQueueFlusher().FlushBackscatter()
+			want := []string{"-bp", "-Mrm 1rABcd-000ABC-2A", "-bp", "-bpc"}
+			if !reflect.DeepEqual(calls, want) || res.Targeted != 1 {
+				t.Errorf("flush called %v, targeted %d, want %v and one target", calls, res.Targeted, want)
+			}
+			if tc.empty {
+				if err != nil || res.Removed != 1 {
+					t.Errorf("confirmed empty: %+v, %v", res, err)
+				}
+			} else if !errors.Is(err, ErrRemovalUnconfirmed) || res.Removed != 0 {
+				t.Errorf("unconfirmed removal: %+v, %v", res, err)
+			}
+			if comp, err := NewEximQueueSource().Composition(); (err == nil) != tc.empty || comp.Total != 0 {
+				t.Errorf("composition: %+v, %v, confirmed empty = %v", comp, err, tc.empty)
+			}
+		})
+	}
+}

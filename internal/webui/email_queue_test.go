@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/firewall"
 )
@@ -74,18 +75,43 @@ func TestEximQueueSizeReportsUnknownWhenProbeFails(t *testing.T) {
 }
 
 func TestEximQueueDetailsRunsOutsideTheSandbox(t *testing.T) {
-	var gotArgs []string
+	var commands []string
 	withEximProbe(t,
 		func(string) (string, error) { return "/usr/bin/systemd-run", nil },
-		func(_ context.Context, _ string, args ...string) ([]byte, error) {
-			gotArgs = args
-			return []byte(""), nil
+		func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name != "/usr/bin/systemd-run" {
+				t.Fatalf("direct command: %s %v", name, args)
+			}
+			_, cmd, _ := strings.Cut(strings.Join(args, " "), "-- ")
+			if cmd != "/bin/true" {
+				commands = append(commands, cmd)
+			}
+			if cmd == "exim -bpc" {
+				return []byte("0\n"), nil
+			}
+			return nil, nil
 		})
 
-	eximQueueDetails()
+	if msgs, ok := eximQueueDetails(); !ok || len(msgs) != 0 {
+		t.Errorf("confirmed empty listing = %v, %v", msgs, ok)
+	}
+	if len(commands) != 2 || commands[0] != "exim -bp" || commands[1] != "exim -bpc" {
+		t.Errorf("commands = %v, want the wrapped exim listing and count", commands)
+	}
+}
 
-	if !strings.HasSuffix(strings.Join(gotArgs, " "), "exim -bp") {
-		t.Errorf("argv = %v, want the wrapped exim queue listing", gotArgs)
+func TestEximQueueDetailsRejectsSilentUnit(t *testing.T) {
+	world := newEximWorld(t)
+	world.add(qMid, worldMessage{frozen: true})
+	withEximProbe(t, world.lookPath, func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if args[len(args)-1] == "-bp" {
+			return nil, nil
+		}
+		return world.run(ctx, name, args...)
+	})
+	q := queueSnapshot(time.Now())
+	if q.Unavailable || q.Size != 1 || !q.DetailUnavailable {
+		t.Errorf("snapshot from a silent listing = %+v, want one message with unknown details", q)
 	}
 }
 

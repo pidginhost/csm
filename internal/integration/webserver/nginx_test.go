@@ -80,6 +80,16 @@ func TestNginxValidateReportsConfigtestOutput(t *testing.T) {
 	}
 }
 
+func TestNginxValidateOmitsDirectiveValues(t *testing.T) {
+	r := &recordingRunner{failOn: isNginxConfigtest, output: "nginx: [emerg] invalid parameter \"private-value\" in /etc/nginx/site.conf:17\n"}
+	h := newNginxHandler(r)
+	h.lookPath = func(file string) (string, error) { return "/usr/bin/" + file, nil }
+	err := h.Validate()
+	if err == nil || !strings.Contains(err.Error(), "invalid parameter in /etc/nginx/site.conf:17") || strings.Contains(err.Error(), "private-value") {
+		t.Errorf("configtest diagnostic = %v, want the cause and location without the value", err)
+	}
+}
+
 type nginxRunnerFunc func(context.Context, string, ...string) ([]byte, error)
 
 func (f nginxRunnerFunc) Run(ctx context.Context, name string, args ...string) ([]byte, error) {

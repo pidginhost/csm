@@ -1,6 +1,7 @@
 package systemdrun
 
 import (
+	"errors"
 	"os/exec"
 	"strings"
 	"testing"
@@ -38,5 +39,30 @@ func TestUnitStdioCarriesALabelEveryDomainMayUse(t *testing.T) {
 	}
 	if out, err := CombinedOutput(exec.Command("/bin/echo", "x")); err != nil || string(out) != "x\n" {
 		t.Fatalf("output = %q, %v", out, err)
+	}
+}
+
+// Output uses a separate file for the diagnostics it returns on failure.
+// On hosts without SELinux each descriptor can refuse the label.
+func TestUnitOutputWithoutSELinux(t *testing.T) {
+	previous := setLabel
+	t.Cleanup(func() { setLabel = previous })
+	seen := make(map[int]bool)
+	setLabel = func(fd int, attr string, label []byte, flags int) error {
+		if seen[fd] || attr != "security.selinux" || string(label) != stdioLabel || flags != 0 {
+			t.Errorf("unexpected label attempt on fd %d: %s %q, flags %d", fd, attr, label, flags)
+		}
+		seen[fd] = true
+		return unix.EOPNOTSUPP
+	}
+	cmd := fakeSystemdRun(t, "cat; echo reason >&2; exit 7")
+	cmd.Stdin = strings.NewReader("input")
+	out, err := Output(cmd)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 7 || string(out) != "input" || string(exit.Stderr) != "reason\n" {
+		t.Fatalf("lost output, diagnostics or exit status: %q, %v", out, err)
+	}
+	if len(seen) != 3 {
+		t.Errorf("attempted to label %d descriptors, want stdin, stdout and stderr", len(seen))
 	}
 }

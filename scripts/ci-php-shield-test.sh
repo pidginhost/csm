@@ -134,10 +134,17 @@ if [[ "$family" = rhel ]]; then
     # to Apache differently than from a root shell.
     dnf install -y -q mod_security
     answer=$(mktemp -p /var/log csm-modsec.XXXXXX)
+    probe_exit=0
     systemd-run --quiet --wait --collect -p StandardOutput="file:$answer" \
-        /opt/csm/csm webserver-integration modsec status
-    grep -Eq '^ *status: +(ok|missing|stale)$' "$answer" || { cat "$answer"; echo "ERROR: CSM does not see that ModSecurity is loaded" >&2; exit 1; }
+        /opt/csm/csm webserver-integration modsec status || probe_exit=$?
+    report=$(<"$answer")
     rm -f -- "$answer"
+    if ((probe_exit)) || ! grep -Eq '^ *webserver: +apache$' <<< "$report" ||
+        ! grep -Eq '^ *status: +(ok|missing|stale|log-only|engine-off)$' <<< "$report"; then
+        echo "ERROR: CSM did not confirm that Apache loaded ModSecurity (exit $probe_exit)" >&2
+        echo "$report" >&2
+        exit 1
+    fi
     # Its rules must not decide what the checks below measure.
     dnf remove -y -q mod_security
     systemctl reset-failed "$web"

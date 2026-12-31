@@ -1,6 +1,7 @@
 package intel
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -544,9 +545,32 @@ func (s *EximQueueSource) Composition() (QueueComposition, error) {
 }
 
 func runEximBp() ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	eximPath, err := eximLookPath("exim")
+	if err != nil {
+		return nil, err
+	}
+	return ListEximQueue(eximPath, eximLookPath, eximRun)
+}
+
+// ListEximQueue reads the full queue. An empty queue and a unit whose output
+// SELinux discarded both give an empty listing with exit status zero. Only
+// the count can confirm the queue is empty, within the same read deadline.
+func ListEximQueue(eximPath string, lookPath systemdrun.LookPathFunc, run systemdrun.RunnerFunc) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), queueReadTimeout)
 	defer cancel()
-	return runEximCommand(ctx, 10*time.Second, "-bp")
+	opt := systemdrun.Options{Pipe: true, RuntimeMax: queueReadTimeout}
+	out, err := systemdrun.Run(ctx, lookPath, run, opt, eximPath, "-bp")
+	if err != nil || len(bytes.TrimSpace(out)) != 0 {
+		return out, err
+	}
+	count, err := systemdrun.Run(ctx, lookPath, run, opt, eximPath, "-bpc")
+	if err != nil {
+		return nil, fmt.Errorf("confirm empty exim queue: %w", err)
+	}
+	if strings.TrimSpace(string(count)) != "0" {
+		return nil, errors.New("exim did not confirm an empty queue")
+	}
+	return out, nil
 }
 
 func runEximCommand(ctx context.Context, runtimeMax time.Duration, args ...string) ([]byte, error) {

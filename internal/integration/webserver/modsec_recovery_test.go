@@ -206,6 +206,111 @@ func TestModSecReloadFailureIsRetryable(t *testing.T) {
 	}
 }
 
+// Lose the output of one successful configuration test. Later tests can
+// still answer, including a retry after detaching a broken include.
+func loseModSecReport(f *fakeModSecHost, at int) {
+	f.m.runner = nginxRunnerFunc(func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		out, err := f.Run(ctx, name, args...)
+		if name == f.m.dump[0] && err == nil {
+			at--
+			if at == 0 {
+				return nil, nil
+			}
+		}
+		return out, err
+	})
+}
+
+func TestModSecMissingReportLeavesWorkingIncludeAlone(t *testing.T) {
+	eachModSecServer(t, func(t *testing.T, f *fakeModSecHost) {
+		if _, err := f.m.Install(); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.Stat(f.m.Paths.Include)
+		if err != nil {
+			t.Fatal(err)
+		}
+		loseModSecReport(f, 1)
+		if res, err := f.m.Install(); err == nil || res.Status != "fail" || !strings.Contains(res.Message, "did not report") {
+			t.Errorf("missing report: %+v, %v", res, err)
+		}
+		if after, err := os.Stat(f.m.Paths.Include); err != nil || !os.SameFile(before, after) || f.reloads != 1 {
+			t.Fatalf("replaced a working include or reloaded on missing output: %v, reloads %d", err, f.reloads)
+		}
+	})
+}
+
+func TestModSecMissingReportAfterWriteIsRetryable(t *testing.T) {
+	eachModSecServer(t, func(t *testing.T, f *fakeModSecHost) {
+		if _, err := f.m.Install(); err != nil {
+			t.Fatal(err)
+		}
+		old := f.serving
+		f.m.Rules = append(f.m.Rules, "# updated\n"...)
+		loseModSecReport(f, 2)
+		if res, err := f.m.Install(); err == nil || res.Status != "fail" || errors.Is(err, ErrModSecRefused) {
+			t.Errorf("missing report must not suppress the next attempt: %+v, %v", res, err)
+		}
+		if readModSecFile(t, f.m.Paths.Rules) != old || f.reloads != 1 {
+			t.Fatal("unverified rules persisted or reloaded")
+		}
+		if res, err := f.m.Install(); err != nil || res.Status != "ok" || f.reloads != 2 || !strings.Contains(f.serving, "# updated") {
+			t.Fatalf("retry: %+v, %v, reloads %d", res, err, f.reloads)
+		}
+	})
+}
+
+func TestModSecMissingReportDoesNotRestoreBrokenInclude(t *testing.T) {
+	f := newModSecHost(t, true)
+	if _, err := f.m.Install(); err != nil {
+		t.Fatal(err)
+	}
+	f.active, f.moduleGone = false, true
+	loseModSecReport(f, 1)
+	if res, err := f.m.Install(); err == nil || res.Status != "fail" || !strings.Contains(res.Message, "did not report") {
+		t.Fatalf("missing report after removing the broken include: %+v, %v", res, err)
+	}
+	if _, err := os.Stat(f.m.Paths.Include); !os.IsNotExist(err) {
+		t.Fatal("restored the include that prevented nginx from starting")
+	}
+}
+
+func TestModSecSilentTestStillReloadsRestoredRules(t *testing.T) {
+	eachModSecServer(t, func(t *testing.T, f *fakeModSecHost) {
+		if _, err := f.m.Install(); err != nil {
+			t.Fatal(err)
+		}
+		old := f.serving
+		reloadErr := errors.New("reload failed")
+		f.reloadErrs = []error{reloadErr}
+		f.m.Rules = append(f.m.Rules, "# updated\n"...)
+		loseModSecReport(f, 3) // after the initial test and the candidate test
+		if res, err := f.m.Install(); !errors.Is(err, reloadErr) || res.Status != "fail" {
+			t.Fatalf("reload error: %+v, %v", res, err)
+		}
+		if f.reloads != 3 || f.serving != old || readModSecFile(t, f.m.Paths.Rules) != old {
+			t.Fatalf("expected a recovery reload of the old rules, got %d reloads", f.reloads)
+		}
+	})
+}
+
+func TestModSecExplicitRemovalNeedsOnlySuccessfulConfigTest(t *testing.T) {
+	eachModSecServer(t, func(t *testing.T, f *fakeModSecHost) {
+		if _, err := f.m.Install(); err != nil {
+			t.Fatal(err)
+		}
+		f.m.runner = nginxRunnerFunc(func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if name == f.m.dump[0] {
+				return nil, nil
+			}
+			return f.Run(ctx, name, args...)
+		})
+		if res, err := f.m.Remove(); err != nil || res.Status != "ok" || f.reloads != 2 || len(f.files()) != 0 {
+			t.Fatalf("remove: %+v, %v, reloads %d, files %v", res, err, f.reloads, f.files())
+		}
+	})
+}
+
 func TestModSecValidateMissingFile(t *testing.T) {
 	f := newModSecHost(t, true)
 	if _, err := f.m.Install(); err != nil {

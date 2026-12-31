@@ -60,7 +60,7 @@ func (h *nginxHandler) Validate() error {
 	out, err := systemdrun.Run(context.Background(), h.lookPath, run,
 		systemdrun.Options{Pipe: true, RuntimeMax: nginxConfigtestTimeout}, "nginx", "-t")
 	if err != nil {
-		return fmt.Errorf("nginx configtest failed: %v\n%s", err, out)
+		return fmt.Errorf("nginx configtest failed: %w%s", err, modSecDiagnostic(out))
 	}
 	return nil
 }
