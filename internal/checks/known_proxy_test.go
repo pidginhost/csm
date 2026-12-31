@@ -5,8 +5,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/emailspool"
@@ -202,5 +204,51 @@ func TestUnresolvedNetworkRefusesABlock(t *testing.T) {
 		if got := admission.CauseOf(err) == admission.CauseProxyPeer; got == known {
 			t.Errorf("network known %v: err = %v", known, err)
 		}
+	}
+}
+
+// Every step that turns a finding into a block asks the same question.
+func TestUnresolvedNetworkRefusesEveryNewBlock(t *testing.T) {
+	withHTTPRewrite(t, HTTPRewrite{State: RewriteNone})
+	withKnownProxyPrefixes(t)
+	cfg := &config.Config{}
+	cfg.Thresholds.HTTPASNCrawlReverseProxyASNs = []uint{54113}
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	config.SetActive(cfg)
+	f := httpPeerFinding("203.0.113.9")
+	for _, known := range []bool{true, false} {
+		SetASNResolver(func(string) (uint, string, bool) { return 0, "", known })
+		_, _, mintErr := AdmissionEvidence(f)
+		finalErr := ApplyBlockRequest{IP: f.SourceIP, RootFinding: f}.finalRefusal(cfg)
+		for step, err := range map[string]error{"mint": mintErr, "block": finalErr} {
+			if got := admission.CauseOf(err) == admission.CauseProxyPeer; got == known {
+				t.Errorf("network known %v: %s = %v", known, step, err)
+			}
+		}
+		_, edge, _, _ := selectCrawlConstituents([]alert.SprayConstituent{{Address: f.SourceIP, Attribution: f.Attribution}}, cfg, &WebPeerBatch{}, time.Time{})
+		if edge == known {
+			t.Errorf("network known %v: the crawl range is held = %v", known, edge)
+		}
+	}
+}
+
+// A queued block passed this question when it was made. An outage is no news
+// about its address, and ending it would lose it for good.
+func TestUnresolvedNetworkKeepsQueuedBlocks(t *testing.T) {
+	withHTTPRewrite(t, HTTPRewrite{State: RewriteNone})
+	withKnownProxyPrefixes(t)
+	SetASNLookup(nil)
+	cfg := &config.Config{}
+	cfg.Thresholds.HTTPASNCrawlReverseProxyASNs = []uint{54113}
+	root := realRoot(t, httpPeerFinding("203.0.113.9"))
+	target, err := admission.CanonicalAddress("203.0.113.9", admission.Caps{IPv6: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := admission.Candidate{Key: admission.CandidateKey{Kind: admission.KindBlockIP, Target: target}, Entry: admission.EntryScan}
+	SetASNResolver(func(string) (uint, string, bool) { return 0, "", false })
+	if BlocksAProxy(cfg, c, func() []admission.Evidence { return []admission.Evidence{root} }) {
+		t.Error("an outage ended a queued block")
 	}
 }

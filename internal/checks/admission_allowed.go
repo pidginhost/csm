@@ -69,7 +69,9 @@ func BlocksAProxy(cfg *config.Config, c admission.Candidate, roots func() []admi
 	if IsTrustedProxy(ip, cfg) {
 		return true
 	}
-	if !MayBeKnownProxy(ip, cfg) {
+	// Not MayBeKnownProxy: the mint asked that, and a lookup outage must not
+	// end queued blocks for good.
+	if !KnownProxyPeer(ip, cfg) {
 		return false
 	}
 	for _, e := range roots() {
