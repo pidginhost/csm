@@ -47,10 +47,11 @@ var openGeoIPReader = func() (reader geoip.Reader, stop func(), err error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	prefix := func(slot int) string { return fmt.Sprintf("%s-geoip%d", unit.Prefix, slot) }
 	workers, err := parseworker.NewGeoIPReader(parseworker.RemoteConfig{
 		Launch: func(slot int) workerproc.Launcher {
 			own := unit
-			own.Prefix = fmt.Sprintf("%s-geoip%d", unit.Prefix, slot)
+			own.Prefix = prefix(slot)
 			own.FileSizeLimit = parseworker.GeoIPFileSize(slot)
 			return workerproc.UnitLauncher(own)
 		},
@@ -59,7 +60,13 @@ var openGeoIPReader = func() (reader geoip.Reader, stop func(), err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return workers, func() { _ = workers.Stop() }, nil
+	return workers, func() {
+		_ = workers.Stop()
+		// A lookup can run many times a day. Each would leave a slice behind.
+		for slot := range parseworker.GeoIPSlots {
+			workerproc.RemoveSlice(prefix(slot))
+		}
+	}, nil
 }
 
 // downloadGeoIP updates the databases in dbDir, which only workers read.

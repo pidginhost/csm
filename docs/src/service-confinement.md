@@ -148,7 +148,7 @@ Each unit gets these properties:
 Notes on single properties:
 
 - The personality deny stands in for `LockPersonality=yes`, which `systemd-run` on systemd 239 rejects.
-- `LimitFSIZE=` is 64 MiB for zip listings, PHP archives and remote replies, and 500 MiB for GeoIP updates. For mail it is 1 MiB above `email_av.max_attachment_size`, and never below 64 MiB.
+- `LimitFSIZE=` is 64 MiB for zip listings, PHP archives and remote replies, 500 MiB for GeoIP updates and 0 for GeoIP lookups. For mail it is 1 MiB above `email_av.max_attachment_size`, and never below 64 MiB.
 - `OOMScoreAdjust=1000` makes parse workers preferred victims under host memory pressure.
 - `Slice=` is set to a slice of its own per unit name prefix, directly under `system.slice`. An example is `system-csm\x2dparse\x2dworker\x2dmail0.slice`.
 - `InaccessiblePaths=-` covers the account roots outside `/home` (for example `/var/www/vhosts` on Plesk) and the sibling volumes registered cPanel accounts live on, such as `/home2`. The list is read once when the daemon sets up its workers, or when `csm scan` starts one.
@@ -267,7 +267,7 @@ Before launching a worker, CSM sets its slice's runtime `CPUWeight=50` through s
 
 Slice setup shares the worker's startup timeout, and a failure prevents the launch.
 
-The slices stay after their units end. They contain no processes but retain their accounting metadata. Empty slices and their runtime settings remain until reboot.
+The slices stay after their units end. They contain no processes but retain their accounting metadata. Empty slices and their runtime settings remain until reboot. `csm firewall lookup` and `csm update-geoip` remove theirs when they end.
 
 On cgroup v2, a replacement worker waits for earlier units in its slice to disappear before taking the slice's OOM snapshot. If they outlive the startup timeout, the replacement gets no request and reports a startup failure.
 
