@@ -180,7 +180,7 @@ func observeEximSend(line string, cfg *config.Config, now time.Time) []alert.Fin
 		return nil
 	}
 	at, _ := eximlog.LineTime(line, now.Location()) // authenticatedSend validated the arrival prefix
-	country, login := sendCountry(cfg, user, ip, at)
+	country, network, login := sendCountry(cfg, user, ip, at)
 	recipients := eximlog.Recipients(line)
 	var findings []alert.Finding
 	if ip != "" && !isHighVolumeSender(user, cfg.EmailProtection.HighVolumeSenders) {
@@ -188,7 +188,15 @@ func observeEximSend(line string, cfg *config.Config, now time.Time) []alert.Fin
 		detection.respond(cfg, now)
 		findings = detection.findings
 	}
-	findings = append(findings, observeSendCountry(cfg, user, ip, country, login, at)...)
+	if network != "" {
+		networkAt := at
+		if networkAt.After(now) {
+			networkAt = now
+		}
+		findings = append(findings, observeSendNetwork(user, ip, network, networkAt)...)
+	} else {
+		findings = append(findings, observeSendCountry(cfg, user, ip, country, login, at)...)
+	}
 	findings = append(findings, observeBulkRecipients(cfg, user, recipients, at)...)
 	id, sender, _ := eximlog.Arrival(line)
 	authSends.note(id, store.MailboxEvidenceKey(user))
@@ -218,31 +226,32 @@ const webmailSendWindow = 2 * time.Hour
 
 // sendCountry places an authenticated send. Webmail submits over loopback,
 // so a loopback send takes the country of the mailbox's recent webmail
-// login, which it also returns.
-func sendCountry(cfg *config.Config, user, ip string, now time.Time) (string, *store.WebmailLogin) {
+// login, which it also returns. network names the kind of network a direct
+// send came through when it hides the country.
+func sendCountry(cfg *config.Config, user, ip string, now time.Time) (country, network string, login *store.WebmailLogin) {
 	if ip == "" {
-		return "", nil
+		return "", "", nil
 	}
 	if parsed := net.ParseIP(ip); parsed != nil && parsed.IsLoopback() {
 		db := store.Global()
 		if db == nil {
-			return "", nil
+			return "", "", nil
 		}
 		h, _ := db.GetGeoHistory(user)
 		if h.Webmail == nil || now.Before(h.Webmail.At) || now.Sub(h.Webmail.At) > webmailSendWindow {
-			return "", nil
+			return "", "", nil
 		}
 		// The login may predate a network database update or an upgrade.
-		if _, hidden := mailboxLocation(h.Webmail.IP); hidden {
-			return "", nil
+		if _, gateway := mailboxLocation(h.Webmail.IP); gateway != "" {
+			return "", "", nil
 		}
-		return h.Webmail.Country, h.Webmail
+		return h.Webmail.Country, "", h.Webmail
 	}
 	if skipSourceAddress(ip) || isInfraIPDaemon(ip, cfg.InfraIPs) {
-		return "", nil
+		return "", "", nil
 	}
-	info, _ := mailboxLocation(ip)
-	return info.Country, nil
+	info, network := mailboxLocation(ip)
+	return info.Country, network, nil
 }
 
 // observeSendCountry records an authenticated send from a country new for
@@ -300,7 +309,7 @@ func senderProfileObserve(cfg *config.Config, user, ip string, recipients []stri
 	if user == "" || isHighVolumeSender(user, cfg.EmailProtection.HighVolumeSenders) {
 		return detection
 	}
-	country, _ := sendCountry(cfg, user, ip, now)
+	country, _, _ := sendCountry(cfg, user, ip, now)
 	return senderProfileAtCountry(cfg, user, ip, country, recipients, now)
 }
 

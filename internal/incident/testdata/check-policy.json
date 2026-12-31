@@ -338,6 +338,7 @@
       "auto_response_paused",
       "challenge_route",
       "dependency_advisories",
+      "email_unlocated_network",
       "hardening_regression",
       "java_runtime_exposure",
       "kernel_reboot_pending",

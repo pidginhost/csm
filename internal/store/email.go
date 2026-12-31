@@ -14,6 +14,9 @@ type GeoHistory struct {
 	// NewSince dates the first login in a newly learned country. Countries
 	// holds the last, which may be later than a buffered SMTP submission.
 	NewSince map[string]time.Time `json:"new_since,omitempty"`
+	// Networks holds the last use of each kind of network that hides the
+	// country, by login or send.
+	Networks map[string]int64 `json:"networks,omitempty"`
 	// Webmail is the mailbox's last webmail login. Webmail reaches the mail
 	// server over loopback, so its sends carry no address of their own.
 	Webmail *WebmailLogin `json:"webmail,omitempty"`

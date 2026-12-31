@@ -58,6 +58,19 @@ func TestEmailKindsUnchangedForExistingChecks(t *testing.T) {
 	}
 }
 
+func TestEmailNetworkNoticeIsNotAnAuthFailure(t *testing.T) {
+	notice := alert.Finding{Check: "email_unlocated_network", Severity: alert.Warning, Mailbox: "user@example.com", SourceIP: "192.0.2.1"}
+	if !emailCheckSet()[notice.Check] {
+		t.Fatal("network notice is missing from Email findings")
+	}
+	failure := alert.Finding{Check: "mail_bruteforce", Severity: alert.High, Mailbox: notice.Mailbox, SourceIP: "192.0.2.2"}
+	groups := buildEmailGroups([]alert.Finding{notice, failure}, time.Time{}, time.Time{}, "")
+	if len(groups) != 1 || groups[0].Kind != "auth_failure" || groups[0].Count != 1 ||
+		len(groups[0].IPs) != 1 || groups[0].IPs[0] != failure.SourceIP {
+		t.Errorf("action groups = %+v, want the failed login alone", groups)
+	}
+}
+
 func TestHistoryScopeEmail(t *testing.T) {
 	s := newTestServerWithBbolt(t, "tok")
 	now := time.Now()

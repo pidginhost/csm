@@ -93,6 +93,7 @@ var notAddressEvidence = map[string]string{
 	"email_php_form_relay_observed": "observe mode report; aims no response",
 	"email_php_relay_abuse":         "visitor of a sending script, not necessarily the abuser",
 	"email_suspicious_geo":          "mailbox login or authenticated send from a new country",
+	"email_unlocated_network":       "mailbox login or authenticated send through a shared gateway",
 	"ftp_login":                     "authenticated customer login",
 	"ftp_login_after_bruteforce":    "no response policy; candidate for a reviewed compromise decision",
 	"mail_account_spray":            "most recent of many sources of a per-mailbox summary",
@@ -410,8 +411,8 @@ func TestAddressProducersAreClassified(t *testing.T) {
 	// client like the matching block does.
 	// Admission alerts on a block withheld for a customer login.
 	// Delayed mail spray findings can become customer advisories at dispatch.
-	if len(producers) != 84 {
-		t.Fatalf("scan found %d address producers; review the change from the pinned 84 producers", len(producers))
+	if len(producers) != 85 {
+		t.Fatalf("scan found %d address producers; review the change from the pinned 85 producers", len(producers))
 	}
 	for name, reason := range notAddressEvidence {
 		if strings.TrimSpace(reason) == "" {

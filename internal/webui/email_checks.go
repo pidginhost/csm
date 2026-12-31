@@ -72,6 +72,7 @@ var emailChecks = []emailCheck{
 
 	{"email_dkim_failure", ""},
 	{"email_spf_rejection", ""},
+	{"email_unlocated_network", ""},
 	{"email_filter_blackhole", ""},
 	{"email_filter_exfil", ""},
 	{"email_filter_forwarder", ""},

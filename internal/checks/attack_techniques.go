@@ -268,6 +268,7 @@ var attackTechniqueTable = map[string]attackMapping{
 	// A forwarder can copy or discard mail. File size warnings share this check.
 	"email_suspicious_forwarder":       noTechnique(noTechniqueAmbiguous),
 	"email_suspicious_geo":             technique("T1078"),
+	"email_unlocated_network":          noTechnique(noTechniqueAuditEvent),
 	"exim_frozen_realtime":             noTechnique(noTechniqueHostState),
 	"mail_per_account":                 noTechnique(noTechniqueAmbiguous),
 	"mail_queue":                       noTechnique(noTechniqueHostState),

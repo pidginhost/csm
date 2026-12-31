@@ -405,6 +405,7 @@ var checkRegistry = []CheckInfo{
 	{Name: "email_suspicious_forwarder", Category: CategoryEmail, Correlation: CorrelationSecurityEvent},
 	// One sign among several; email_mailbox_compromise reports them together.
 	{Name: "email_suspicious_geo", Category: CategoryEmail, Correlation: CorrelationSecurityEvent, Summary: true},
+	{Name: "email_unlocated_network", Category: CategoryEmail, Correlation: CorrelationIgnored, CorrelationReason: ReasonInformational, Summary: true},
 	{Name: "email_weak_password", Category: CategoryEmail, Correlation: CorrelationIgnored, CorrelationReason: ReasonPosture},
 	{Name: "email_password_audit_incomplete", Category: CategoryEmail, Internal: true, Correlation: CorrelationIgnored, CorrelationReason: ReasonSelfHealth},
 	{Name: "exim_frozen_realtime", Category: CategoryEmail, Correlation: CorrelationIgnored, CorrelationReason: ReasonHostScope},

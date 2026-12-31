@@ -793,6 +793,7 @@ Attribution gaps:
 | `email_spf_rejection` | ignored | posture |  |
 | `email_suspicious_forwarder` | security event |  |  |
 | `email_suspicious_geo` | security event |  |  |
+| `email_unlocated_network` | ignored | informational |  |
 | `email_weak_password` | ignored | posture |  |
 | `executable_in_config_realtime` | security event |  |  |
 | `executable_in_tmp_realtime` | security event |  |  |

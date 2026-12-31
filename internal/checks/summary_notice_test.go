@@ -23,7 +23,7 @@ func TestSummaryRegistryChecks(t *testing.T) {
 		"auto_block", "challenge_route",
 		"email_bulk_recipients", "email_forged_sender", "email_outbound_reputation",
 		"email_php_form_relay_observed", "email_php_relay_action_dry_run", "email_php_relay_rate_limit_hit",
-		"email_suspicious_geo",
+		"email_suspicious_geo", "email_unlocated_network",
 		"mail_bruteforce_suspected",
 	}
 	// Each evidence check names the check that reports the combined response.
@@ -53,7 +53,7 @@ func TestSummaryRegistryChecks(t *testing.T) {
 		}
 		switch c.CorrelationReason {
 		case checkpolicy.ReasonResponse:
-		case checkpolicy.ReasonAttackerSide:
+		case checkpolicy.ReasonAttackerSide, checkpolicy.ReasonInformational:
 			if c.Response.Block != checkpolicy.BlockNever {
 				t.Errorf("%s is summary class but can block its source", c.Name)
 			}
