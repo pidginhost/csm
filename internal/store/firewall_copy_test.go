@@ -198,6 +198,7 @@ func TestFailedCopyKeepsTheChange(t *testing.T) {
 func TestThousandChangesLeaveOneCopy(t *testing.T) {
 	dir := t.TempDir()
 	d := openTestJournal(t, dir)
+	d.db.NoSync = true // a power cut is not the subject
 	state := statetest.Sample()
 	logged := captureStderr(t, func() {
 		for i := range 1000 {

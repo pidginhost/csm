@@ -272,6 +272,7 @@ Commands:
   store export <path>   Back up bbolt + state + signatures to a tar+zstd archive
   store import <path>   Restore from a backup archive (daemon must be stopped)
   store reset-bot-verify  Drop cached bot PTR verification results (daemon must be stopped)
+  store prepare-downgrade Check the firewall rows an older version will read (daemon must be stopped)
   store reset-clock     Set a saved clock that ran ahead back to the system time (daemon must be stopped)
   export --since <when> Dump audit-log events for SIEM backfill (RFC 3339 ts or duration)
   scan <user>   Scan a single account (add --alert to send alerts)

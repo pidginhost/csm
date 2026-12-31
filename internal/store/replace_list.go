@@ -150,6 +150,13 @@ func DropReplaceList(statePath string) error {
 	return dir.Sync()
 }
 
+// ReplaceListSaved reports whether the next start has a list to finish, also
+// when that cannot be told.
+func ReplaceListSaved(statePath string) bool {
+	_, err := os.Lstat(filepath.Join(statePath, replaceListName))
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
 // open pins the directory of a permitted step: below the parent of the state
 // directory base, and reached without following a link.
 func (s ReplaceStep) open(base string) (*safepath.Dir, error) {

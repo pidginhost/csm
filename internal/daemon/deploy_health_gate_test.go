@@ -213,7 +213,7 @@ func TestUpgradeHealthGateRollsBackRunningDaemon(t *testing.T) {
 					"systemctl() { [ \"$TEST_FAILURE\" != settle ]; }",
 					"sleep() { :; }", "lsattr() { :; }", "chattr() { :; }",
 				}
-				for _, fn := range []string{"activate_assets", "rollback_assets", "rollback_upgrade", "cleanup_upgrade_backup", "version_key", "refuse_downgrade", "verify_upgrade_health", "do_upgrade"} {
+				for _, fn := range []string{"activate_assets", "rollback_assets", "rollback_upgrade", "prepare_older_version", "cleanup_upgrade_backup", "version_key", "refuse_downgrade", "verify_upgrade_health", "do_upgrade"} {
 					body = append(body, extractShellFunction(t, script, fn))
 				}
 				body = append(body, "do_upgrade")

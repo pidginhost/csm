@@ -23,6 +23,10 @@ var _ firewall.StateStore = (*FirewallDB)(nil)
 
 const firewallRowsVersion = 1
 
+// FirewallFormatToken names that format in the capabilities of a version. The
+// deploy scripts check the copies when the other version does not list it.
+var FirewallFormatToken = fmt.Sprintf("firewall.db.v%d", firewallRowsVersion)
+
 var (
 	firewallMetaBucket = []byte("state.meta")
 	firewallMetaKey    = []byte("meta")

@@ -295,3 +295,39 @@ func TestFailedRestoreLeavesNoList(t *testing.T) {
 		})
 	}
 }
+
+// While a list is left on disk, every file it needs stays where it is.
+func TestFailedRestoreKeepsFilesOfAStuckList(t *testing.T) {
+	src, dst := filepath.Join(t.TempDir(), "state"), filepath.Join(t.TempDir(), "state")
+	settledRestoreHost(t, src, restoreLedgerT0, "archive")
+	settledRestoreHost(t, dst, restoreLedgerT0.Add(time.Hour), "target")
+	archive := filepath.Join(t.TempDir(), "backup.tar.gz")
+	if err := WriteBackupArchive(archive, BackupSources{StateDir: src}); err != nil {
+		t.Fatal(err)
+	}
+	list := filepath.Join(dst, "replace_list.json")
+	var saved []byte
+	renameRestorePath = func(from, to string) error {
+		if to != filepath.Join(dst, "firewall") {
+			return os.Rename(from, to)
+		}
+		renameRestorePath = os.Rename
+		var err error
+		if saved, err = os.ReadFile(list); err != nil {
+			t.Fatal(err)
+		}
+		// Neither written over nor removed, like a list on a failing disk.
+		if err = errors.Join(os.Remove(list), os.MkdirAll(filepath.Join(list, "stuck"), 0o700)); err != nil {
+			t.Fatal(err)
+		}
+		return errors.New("injected install failure")
+	}
+	t.Cleanup(func() { renameRestorePath = os.Rename })
+	if err := RestoreBackupArchive(archive, BackupSources{StateDir: dst}); !errors.Is(err, errRestoreNotUndone) {
+		t.Fatalf("restore = %v", err)
+	}
+	if err := errors.Join(os.RemoveAll(list), os.WriteFile(list, saved, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	wantRestoreHost(t, dst, "archive")
+}

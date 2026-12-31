@@ -565,7 +565,7 @@ func restoreSteps(replacements []restoreReplacement, stateDir string) []csmstore
 
 // errRestoreNotUndone leaves the restore to the next start, with every file it
 // needs in place.
-var errRestoreNotUndone = errors.New("the restore could not be undone; the next start of CSM finishes it")
+var errRestoreNotUndone = errors.New("the restore could not be undone; the next start of CSM completes it")
 
 // undoRestore puts every begun target back. If it is killed or fails, the next
 // start goes on with putting them back, not with the restore.
@@ -587,8 +587,9 @@ func undoRestore(replacements []restoreReplacement, stateDir string, listed bool
 	if err != nil {
 		// The list that finishes the restore would delete old files after
 		// they were put back.
-		if dropErr := csmstore.DropReplaceList(stateDir); dropErr != nil {
-			return errors.Join(errRestoreNotUndone, err, dropErr)
+		err = errors.Join(err, csmstore.DropReplaceList(stateDir))
+		if csmstore.ReplaceListSaved(stateDir) {
+			return errors.Join(errRestoreNotUndone, err)
 		}
 	}
 	if rollbackErr := rollbackRestoreReplacements(replacements); rollbackErr != nil || err != nil {

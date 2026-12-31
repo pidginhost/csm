@@ -423,6 +423,30 @@ cleanup_upgrade_backup() {
 
 # Runs in do_upgrade scope: binary_backup, assets_stage, asset_backup,
 # binary_was_immutable and tmpdir are the caller's locals.
+# Versions with another firewall database format, or without one, read copies
+# of the saved blocks and allows. Fails unless those copies are proven, so the
+# caller does not start such a version on old rows. The second argument is the
+# version that knows the database.
+prepare_older_version() {
+    local target="$1" checker="$2" caps token target_token config state
+    target_token=$("$target" capabilities 2>/dev/null | sed -n '/^firewall\.db\.v/p') || true
+    if caps=$("$checker" capabilities 2>/dev/null); then
+        token=$(sed -n '/^firewall\.db\.v/p' <<< "$caps")
+        if [[ -z "$token" || "$token" = "$target_token" ]]; then return 0; fi
+        "$checker" store prepare-downgrade
+        return
+    fi
+    # It cannot run, so it changed nothing. Only a version with the database
+    # marks the file; without the mark an older version wrote all of it.
+    if [[ -n "$target_token" ]]; then return 0; fi
+    config="${CONFIG_PATH:-/etc/csm/csm.yaml}"
+    state=$(sed -n "s/^state_path:[[:space:]]*[\"']\\{0,1\\}\\([^\"'#]*[^\"'#[:space:]]\\).*/\\1/p" "$config" 2>/dev/null | head -n 1) || true
+    if grep -qs '"copy"[[:space:]]*:' "${state:-/var/lib/csm/state}/firewall/state.json"; then
+        echo "WARNING: ${checker} cannot run, so the saved firewall rows cannot be checked" >&2
+        return 1
+    fi
+}
+
 rollback_upgrade() {
     local reason="$1" rollback_status=0
     # Recovery can itself be interrupted or fail unexpectedly. Preserve the
@@ -434,6 +458,17 @@ rollback_upgrade() {
     if ! stop_services; then
         echo "WARNING: could not stop the unhealthy daemon during rollback" >&2
         rollback_status=1
+    fi
+    # The download is intact even if installing it failed.
+    local newer="${tmpdir}/${ARTIFACT_NAME}"
+    if ! prepare_older_version "$binary_backup" "$newer"; then
+        if [[ "$binary_was_immutable" = "1" ]]; then chattr +i "$BINARY_PATH" 2>/dev/null || true; fi
+        echo "The previous version was NOT started: it could lose saved blocks and allows." >&2
+        echo "CSM is stopped. The firewall rules in the kernel stay in place." >&2
+        echo "Correct the error above, then run:" >&2
+        echo "  ${newer} store prepare-downgrade" >&2
+        echo "Once it succeeds, install the previous release. Its binary is ${binary_backup}." >&2
+        die "${reason} - rollback stopped before the previous version"
     fi
     chattr -i "$BINARY_PATH" 2>/dev/null || true
     if ! cp -p "$binary_backup" "$BINARY_PATH" 2>/dev/null; then
@@ -601,6 +636,7 @@ refuse_downgrade() {
     current_key=$(version_key "$1")
     target_key=$(version_key "$2")
     if [[ -z "$current_key" ]] || [[ -z "$target_key" ]]; then
+        target_is_older=1 # not known, so the caller checks
         return 0
     fi
     # Stable version sort compares digit runs without rounding or fixed-width padding.
@@ -611,6 +647,7 @@ refuse_downgrade() {
     fi
     if [[ "${CSM_ALLOW_DOWNGRADE:-0}" = "1" ]]; then
         echo "WARNING: downgrade from ${1} to ${2} allowed by CSM_ALLOW_DOWNGRADE=1" >&2
+        target_is_older=1
         return 0
     fi
     die "refusing downgrade from ${1} to ${2}; set CSM_ALLOW_DOWNGRADE=1 to install an older release"
@@ -645,6 +682,7 @@ do_upgrade() {
         start_services
         return
     fi
+    local target_is_older=0
     refuse_downgrade "$old_version" "$new_version"
 
     local assets_stage asset_backup binary_backup
@@ -656,6 +694,10 @@ do_upgrade() {
         die "Could not back up current binary"
     fi
     stop_services
+    if [[ "$target_is_older" = "1" ]] && ! prepare_older_version "${tmpdir}/${ARTIFACT_NAME}" "$BINARY_PATH"; then
+        start_services || true
+        die "${new_version} could lose saved firewall blocks and allows; nothing was changed"
+    fi
 
     local binary_was_immutable=0
     case "$(lsattr "$BINARY_PATH" 2>/dev/null | awk '{print $1}')" in

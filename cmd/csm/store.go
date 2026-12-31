@@ -276,7 +276,7 @@ holds an exclusive file lock while the daemon runs.`)
 // runStoreCLI dispatches `csm store <subcommand>`.
 func runStoreCLI() {
 	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "csm store: missing subcommand (try `csm store compact|export|import|reset-bot-verify|reset-clock`)")
+		fmt.Fprintln(os.Stderr, "csm store: missing subcommand (try `csm store compact|export|import|prepare-downgrade|reset-bot-verify|reset-clock`)")
 		os.Exit(2)
 	}
 	switch os.Args[2] {
@@ -286,6 +286,8 @@ func runStoreCLI() {
 		runStoreExportCLI()
 	case "import":
 		runStoreImportCLI()
+	case "prepare-downgrade":
+		runStorePrepareDowngradeCLI()
 	case "reset-bot-verify":
 		runStoreResetBotVerifyCLI()
 	case "reset-clock":
@@ -363,6 +365,7 @@ Subcommands:
   compact            Reclaim unused space (daemon must be stopped)
   export <path>      Write a backup archive (daemon must be running)
   import <path>      Restore from a backup archive (daemon must be stopped)
+  prepare-downgrade  Check the firewall rows an older version will read (daemon must be stopped)
   reset-bot-verify   Drop cached PTR+forward-A results (daemon must be stopped)
   reset-clock        Set a saved clock that ran ahead back to the system time (daemon must be stopped)
 

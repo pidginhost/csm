@@ -75,6 +75,7 @@ func Capabilities() []string {
 		"status.admission.preview_entries.v1",
 		"audit.fields.attack_techniques.v1",
 		"php_shield.apache_lock.v1",
+		"firewall.db.v1", // format of the firewall database, see store.FirewallFormatToken
 	}
 	if firewall.Supported() {
 		caps = append(caps,
