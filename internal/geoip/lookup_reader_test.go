@@ -299,17 +299,39 @@ func TestSlowReaderDoesNotHoldUpEveryLine(t *testing.T) {
 	}
 }
 
-func TestReloadKeepsTheDatabaseWithoutAReader(t *testing.T) {
+// The old database may be what makes the reader fail. An update that cannot be
+// asked about yet still replaces it, or it would stay until the next download.
+func TestReloadWithoutAnAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := countryDir(t, "RO")
+		r := &lookupReader{}
+		db := Open(r, dir)
+		defer db.Close()
+		r.answer = func(context.Context, *os.File, []netip.Addr) ([]Info, error) { return nil, errors.New("worker died") }
+		db.Lookup("192.0.2.1")
+		writeCountry(t, dir, "DE")
+		if err := db.Reload(); err != nil {
+			t.Fatal(err)
+		}
+		r.answer = nil
+		time.Sleep(lookupPause)
+		if got := db.Lookup("192.0.2.1"); got.Country != "DE" {
+			t.Errorf("%+v, want the country of the new database", got)
+		}
+	})
+}
+
+func TestReloadRefusesADamagedDatabase(t *testing.T) {
 	dir := countryDir(t, "RO")
-	r := &lookupReader{}
-	db := Open(r, dir)
+	db := Open(&lookupReader{}, dir)
 	defer db.Close()
-	r.answer = func(context.Context, *os.File, []netip.Addr) ([]Info, error) { return nil, errors.New("worker died") }
-	writeCountry(t, dir, "DE")
-	if err := db.Reload(); err == nil {
-		t.Error("an unchecked database replaced a working one")
+	path := filepath.Join(dir, "GeoLite2-City.mmdb")
+	if err := errors.Join(os.WriteFile(path+".new", []byte("junk"), 0o600), os.Rename(path+".new", path)); err != nil {
+		t.Fatal(err)
 	}
-	r.answer = nil
+	if err := db.Reload(); err == nil {
+		t.Error("a damaged database replaced a working one")
+	}
 	if got := db.Lookup("192.0.2.1"); got.Country != "RO" {
 		t.Errorf("%+v", got)
 	}

@@ -121,8 +121,8 @@ var (
 
 // openFirst opens the first usable database of candidates. A configured
 // edition comes first: one that is no longer configured is no longer updated.
-// With unchecked, a database the reader cannot be asked about is used too.
-func (db *DB) openFirst(ctx context.Context, candidates []string, unchecked bool) (*os.File, error) {
+// One the reader cannot be asked about yet is used too: an update has checked it.
+func (db *DB) openFirst(ctx context.Context, candidates []string) (*os.File, error) {
 	var errs []error
 	for _, want := range []bool{true, false} {
 		for _, edition := range candidates {
@@ -140,7 +140,7 @@ func (db *DB) openFirst(ctx context.Context, candidates []string, unchecked bool
 					db.answered = true
 					db.mu.Unlock()
 				}
-				if err == nil || unchecked && !errors.Is(err, ErrRefused) {
+				if !errors.Is(err, ErrRefused) {
 					return f, nil
 				}
 				err = fmt.Errorf("%s: %w", f.Name(), err)
@@ -172,8 +172,8 @@ func Open(reader Reader, dbDir string, editions ...string) *DB {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), openTimeout)
 	defer cancel()
-	db.cityDB, _ = db.openFirst(ctx, placeEditions, true)
-	db.asnDB, _ = db.openFirst(ctx, asnEditions, true)
+	db.cityDB, _ = db.openFirst(ctx, placeEditions)
+	db.asnDB, _ = db.openFirst(ctx, asnEditions)
 	for _, f := range []*os.File{db.cityDB, db.asnDB} {
 		if f != nil {
 			fmt.Fprintf(os.Stderr, "geoip: loaded %s\n", f.Name())
@@ -211,8 +211,8 @@ func (db *DB) Reload() error {
 	// Open replacements before taking lock
 	ctx, cancel := context.WithTimeout(context.Background(), openTimeout)
 	defer cancel()
-	newCity, cityErr := db.openFirst(ctx, placeEditions, false)
-	newASN, asnErr := db.openFirst(ctx, asnEditions, false)
+	newCity, cityErr := db.openFirst(ctx, placeEditions)
+	newASN, asnErr := db.openFirst(ctx, asnEditions)
 
 	if cityErr != nil && asnErr != nil {
 		return fmt.Errorf("geoip: reload failed - city: %v, asn: %v", cityErr, asnErr)
