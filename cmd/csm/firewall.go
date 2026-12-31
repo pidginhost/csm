@@ -679,7 +679,7 @@ func fwUpdateGeoIP() {
 		os.Exit(1)
 	}
 
-	if err := updateCountryLists(cfg, geoip.Update, readCountryRanges); err != nil {
+	if err := updateCountryLists(cfg, downloadGeoIP, readCountryRanges); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}

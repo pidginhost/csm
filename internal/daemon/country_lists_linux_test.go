@@ -9,6 +9,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/geoip"
 	"github.com/pidginhost/csm/internal/geoip/geoiptest"
 	"github.com/pidginhost/csm/internal/parseworker"
 	"github.com/pidginhost/csm/internal/workerproc"
@@ -42,7 +43,9 @@ func countryListDaemon(t *testing.T) (*Daemon, *config.Config, *string) {
 	if err := os.Mkdir(filepath.Join(cfg.StatePath, "geoip"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return New(cfg, nil, nil, "/opt/csm/csm"), cfg, launched
+	d := New(cfg, nil, nil, "/opt/csm/csm")
+	d.geoipReader = geoip.InProcess{}
+	return d, cfg, launched
 }
 
 func TestDaemonUpdatesCountryLists(t *testing.T) {

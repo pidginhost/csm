@@ -299,6 +299,8 @@ type Daemon struct {
 	// remoteReader parses replies of remote services in parse worker units, one
 	// per kind of reply.
 	remoteReader *parseworker.RemoteReader
+	// geoipReader parses GeoIP content in workers; nil without them.
+	geoipReader geoip.Reader
 
 	// mailExtractor unpacks email attachments for the spool watcher in
 	// locked-down parse worker units, one per scan goroutine. Nil when email
@@ -4370,7 +4372,11 @@ func (d *Daemon) doGeoIPUpdate() {
 	if lists {
 		editions = geoip.WithCountryEdition(editions)
 	}
+	ctx, cancel := d.stopContext()
+	defer cancel()
 	results := geoip.Update(
+		ctx,
+		d.geoipReader,
 		filepath.Join(d.cfg.StatePath, "geoip"),
 		d.cfg.GeoIP.AccountID,
 		d.cfg.GeoIP.LicenseKey,

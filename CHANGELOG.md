@@ -63,6 +63,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Mail scanning no longer mistakes text that the mail server stores with a queued message for its headers.
 - PHP Shield now also blocks scripts that copy, pad or pipe a function name from the visitor before calling it.
 - CSM keeps security plugins active when it cannot confirm that PHP Shield will load them on every PHP version.
+- GeoIP downloads are now unpacked and checked without root privileges, so updates need root and systemd.
 
 ## [4.26.0] - 2026-12-30
 

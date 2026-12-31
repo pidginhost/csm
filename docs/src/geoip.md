@@ -28,6 +28,7 @@ You can also enter the credentials on the Settings page. A save warns about data
 - CSM downloads the databases on first use.
 - CSM updates them every 24 hours. The interval is configurable.
 - An update checks the database records and lookup tree even when the download date is unchanged. CSM downloads a missing or damaged database again.
+- Downloads are unpacked and checked in an unprivileged [worker](service-confinement.md#parse-worker-units), which needs root and systemd. When it cannot run, updates fail and the installed databases stay in use.
 - For detailed ISP and organization information, CSM queries RDAP. It caches successful lookups for 24 hours and failures for 10 minutes.
 
 ## Where it's used

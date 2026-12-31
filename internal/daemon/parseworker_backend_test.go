@@ -423,6 +423,9 @@ func TestInitParseWorkersUsesConfiguredMemoryLimit(t *testing.T) {
 	for slot := range remotedata.Kinds() {
 		want[fmt.Sprintf("csm-parse-worker-remote%d", slot)] = parseworker.DefaultMemoryLimit
 	}
+	for slot := range parseworker.GeoIPSlots {
+		want[fmt.Sprintf("csm-parse-worker-geoip%d", slot)] = parseworker.DefaultMemoryLimit
+	}
 	if len(limits) != len(want) {
 		t.Fatalf("units configured = %v, want %v", limits, want)
 	}

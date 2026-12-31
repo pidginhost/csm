@@ -5,12 +5,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/geoip"
 	"github.com/pidginhost/csm/internal/parseworker"
 	"github.com/pidginhost/csm/internal/remotedata"
 	"github.com/pidginhost/csm/internal/threatintel"
@@ -143,5 +145,45 @@ func TestStoppingOldWorkersLeavesNewReaderInstalled(t *testing.T) {
 	d.stopParseWorkers()
 	if got, err := remotedata.CloudflareRanges(t.Context(), strings.NewReader("192.0.2.0/24")); err != nil || len(got) != 1 {
 		t.Errorf("new reader detached: %v, %v", got, err)
+	}
+}
+
+func TestParseWorkersInstallGeoIPReader(t *testing.T) {
+	realStop, realLaunch := stopParseWorkerUnits, parseWorkerLauncher
+	stopParseWorkerUnits = func(context.Context, string) error { return nil }
+	parseWorkerLauncher = func(cfg workerproc.UnitConfig) workerproc.Launcher {
+		if cfg.Prefix == "csm-parse-worker-geoip0" && cfg.FileSizeLimit != geoip.MaxDatabaseBytes {
+			t.Errorf("the update worker may write %d bytes", cfg.FileSizeLimit)
+		}
+		return func(context.Context) (workerproc.Process, error) { return nil, errors.New("systemd-run missing") }
+	}
+	t.Cleanup(func() {
+		stopParseWorkerUnits, parseWorkerLauncher = realStop, realLaunch
+		remotedata.SetReader(nil)
+	})
+	allowParseWorkerCommand(t)
+
+	d := &Daemon{binaryPath: "/opt/csm/csm", alertCh: make(chan alert.Finding, 8)}
+	if err := d.initParseWorkers(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.stopParseWorkers)
+	if q, ok := d.QueueStatuses()["geoip_parse.requests"]; !ok || q.Status != "ok" || q.Capacity != parseworker.GeoIPSlots {
+		t.Errorf("queue row = %+v, published %v", q, ok)
+	}
+	f, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := d.geoipReader.Verify(context.Background(), f); !errors.Is(err, workerproc.ErrSpawn) {
+		t.Errorf("err = %v, want ErrSpawn", err)
+	}
+	if fs := isolationFindings(d.alertCh); len(fs) != 1 || !strings.Contains(fs[0].Message, "GeoIP") {
+		t.Errorf("findings = %+v, want one naming GeoIP", fs)
+	}
+	d.stopParseWorkers()
+	if err := d.geoipReader.Verify(context.Background(), f); err == nil || errors.Is(err, workerproc.ErrSpawn) {
+		t.Errorf("err = %v after shutdown", err)
 	}
 }
