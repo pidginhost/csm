@@ -104,8 +104,9 @@ func (m *ModSec) inspect() (modSecState, error) {
 }
 
 var (
-	errModSecNoReport  = errors.New("the web server did not report its configuration")
-	errModSecUndecided = errors.New("CSM cannot read enough of the Nginx configuration to tell whether ModSecurity is in use")
+	errModSecNoReport     = errors.New("the web server did not report its configuration")
+	errModSecUndecided    = errors.New("CSM cannot read enough of the Nginx configuration to tell whether ModSecurity is in use")
+	errModSecUsageChanged = errors.New("ModSecurity use changed during the configuration test")
 )
 
 func (m *ModSec) report(out []byte) (modSecState, error) {
@@ -126,31 +127,36 @@ func (m *ModSec) report(out []byte) (modSecState, error) {
 		return modSecState{}, errModSecNoReport
 	}
 	s.dump = s.dump[header[0]:]
-	// The parser stumbles over Lua blocks, which are legal. Nginx itself
-	// accepted the configuration, so use what could be read.
 	next := 0
-	var complete bool
-	s.directives, complete = nginxconf.ParseBlocks(s.dump, "", nil, &next, nil)
+	var reliable bool
+	s.directives, reliable = nginxconf.ParseBlocks(s.dump, "", nil, &next, nil)
 	if len(s.directives) == 0 {
 		return modSecState{}, errModSecNoReport
 	}
 	for _, d := range s.directives {
 		if d.Name == "modsecurity" && len(d.Args) == 1 && strings.EqualFold(d.Args[0], "on") {
 			s.active = true
-			break
+			return s, nil
+		}
+		// Lua's # operator can look like a comment and hide a directive
+		// even when the remaining braces balance.
+		if d.Block && strings.HasSuffix(d.Name, "_by_lua_block") {
+			reliable = false
 		}
 	}
-	// "Not in use" removes the installed rules, so it needs more than a
-	// parser that stopped early.
-	if !s.active && !complete && nginxModSecOn.MatchString(s.dump) {
+	// A possible setting is enough to prevent removal, never to install.
+	if !reliable && nginxModSecOn.MatchString(s.dump) {
 		return modSecState{}, errModSecUndecided
 	}
 	return s, nil
 }
 
 var (
-	apacheSyntax    = regexp.MustCompile(`^(?:AH[0-9]+: )?Syntax error(?: on line [0-9]+(?: of /[a-zA-Z0-9_./+-]+)?)?`)
-	nginxModSecOn   = regexp.MustCompile(`(?i)\bmodsecurity\s+["']?on\b`)
+	apacheSyntax = regexp.MustCompile(`^(?:AH[0-9]+: )?Syntax error(?: on line [0-9]+(?: of /[a-zA-Z0-9_./+-]+)?)?`)
+	// Match at a directive boundary. Nginx allows quotes around either
+	// word and comments between the name and its argument.
+	nginxModSecOn = regexp.MustCompile(`(?im)(?:^|[;{}])\s*(?:modsecurity|"modsecurity"|'modsecurity')` +
+		`\s+(?:#[^\n]*\n\s*)*(?:on|"on"|'on')(?:\s|;|$)`)
 	nginxDumpHeader = regexp.MustCompile(`(?m)^# configuration file /[^\n]+:\n`)
 	// nginx prints log format when its default error log is stderr, as
 	// Debian and Ubuntu build it.
@@ -503,7 +509,7 @@ func (m *ModSec) Install() (Result, error) {
 		return failed(res, err)
 	}
 	if !state.active {
-		if _, err = m.takeOut(prev[1:], detached); err != nil {
+		if _, err = m.takeOut(prev[1:], detached, m.confirmUnused); err != nil {
 			return failed(res, err)
 		}
 		res.Status, res.Message = "skipped", modSecUnused
@@ -537,7 +543,10 @@ func (m *ModSec) Install() (Result, error) {
 	if checkErr := m.verifyCandidate(next); checkErr != nil {
 		return failed(res, errors.Join(err, checkErr))
 	}
-	if err == nil && (!state.active || !m.loaded(state, m.Paths.Include)) {
+	if err == nil && !state.active {
+		return failed(res, errors.Join(errModSecUsageChanged, restore()))
+	}
+	if err == nil && !m.loaded(state, m.Paths.Include) {
 		err = m.notRead()
 	}
 	if err != nil {
@@ -582,9 +591,22 @@ func (m *ModSec) reloadOrRestore(restore func() error) error {
 	return err
 }
 
-// takeOut removes the rule files prev lists, reloads without them and reports
-// whether there were any.
-func (m *ModSec) takeOut(prev []managedFile, detached bool) (bool, error) {
+// The operator can change the configuration between tests. Before reloading
+// without our rules, automatic removal needs a fresh "not in use" report.
+func (m *ModSec) confirmUnused() error {
+	state, err := m.inspect()
+	if err != nil {
+		return err
+	}
+	if state.active {
+		return errModSecUsageChanged
+	}
+	return nil
+}
+
+// takeOut removes the rule files prev lists, tests the configuration without
+// them before reloading and reports whether there were any.
+func (m *ModSec) takeOut(prev []managedFile, detached bool, test func() error) (bool, error) {
 	if !detached && !slices.ContainsFunc(prev, func(f managedFile) bool { return f.exists }) {
 		return false, nil
 	}
@@ -605,7 +627,7 @@ func (m *ModSec) takeOut(prev []managedFile, detached bool) (bool, error) {
 		}
 		return putAll(prev)
 	}
-	if _, err := m.configTest(); err != nil {
+	if err := test(); err != nil {
 		return true, errors.Join(err, restore())
 	}
 	return true, m.reloadOrRestore(restore)
@@ -633,7 +655,10 @@ func (m *ModSec) Remove() (Result, error) {
 			return failed(res, err)
 		}
 	}
-	removed, err := m.takeOut(prev, detached)
+	removed, err := m.takeOut(prev, detached, func() error {
+		_, testErr := m.configTest()
+		return testErr
+	})
 	if err != nil {
 		return failed(res, err)
 	}

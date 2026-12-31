@@ -67,9 +67,10 @@ On other Apache and Nginx servers, CSM installs files of its own. It never chang
 The daemon installs the rules at startup and checks them with every WAF check:
 
 - It installs them only when the web server reports ModSecurity in use: the module is loaded in Apache, or a site has `modsecurity on` in Nginx.
-- If the test succeeds but Apache omits its module list or Nginx omits its configuration, CSM reports the missing output and retries at the next check. It does the same when a Lua block keeps it from reading an Nginx configuration that turns ModSecurity on. It keeps working rules in place.
+- On Nginx, CSM still manages the rules if it reads `modsecurity on` before a Lua block. A Lua block alone raises no warning.
+- CSM warns, keeps working rules in place and retries at the next check if Apache omits its module list, Nginx omits its configuration or Lua obscures a possible `modsecurity on` setting. It does the same if the reports disagree about whether ModSecurity is in use.
 - It tests the web server configuration, confirms that the web server reads the new file, and then reloads. If a step fails, CSM restores the previous working files and raises a `waf_status` warning. It leaves out a broken include when a dependency is missing or the server can start only without it. It tries rules the web server refused again after a day, a restart or an update.
-- When ModSecurity is no longer in use, it takes its rules out and keeps your list of disabled rules.
+- When ModSecurity is no longer in use, CSM takes its rules out and keeps your list of disabled rules. It checks again that ModSecurity is unused before reloading.
 - CSM rewrites changes made by hand to its own files. A file with the same name that CSM did not create stays, and CSM reports it. This also applies to symbolic links and the list of disabled rules.
 
 The rules follow the engine mode you set. With `SecRuleEngine DetectionOnly` they log matches without blocking requests. In Nginx, a site's own mode applies to the CSM rules on that site.
