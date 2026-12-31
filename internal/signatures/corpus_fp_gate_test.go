@@ -38,8 +38,6 @@ var yamlCorpusBaseline = map[string]int{
 	"mailer_exim_exploit": 1,
 	// A scanner plugin's engine and core comment handling.
 	"spam_comment_injector": 3,
-	// Minified plugin JavaScript naming a card field near a network call.
-	"wp_woocommerce_card_skimmer": 10,
 }
 
 func TestRepositoryYAMLRulesAgainstCleanCorpus(t *testing.T) {

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,7 +25,7 @@ var (
 	shieldPreludeListPath  = phpshield.PreludeListPath
 	shieldPreludeListOwner = 0 // the installed list belongs to root
 	shieldScriptPath       = phpshield.ScriptPath
-	shieldIniDirGlobs      = phpshield.IniDirGlobs
+	shieldIniDirGlobs      = slices.Concat(phpshield.IniDirGlobs, phpshield.ManualIniDirGlobs)
 	shieldProcRoot         = "/proc"
 )
 
@@ -38,12 +37,7 @@ var shieldOverrideMu sync.Mutex
 // plugin preludes and every installed PHP version loads that Shield.
 // Otherwise switching a plugin's setting off would stop the plugin loading.
 func shieldChainsPreludes() bool {
-	f, err := os.Open(shieldScriptPath) // #nosec G304 -- the root-owned Shield path.
-	if err != nil {
-		return false
-	}
-	defer func() { _ = f.Close() }()
-	script, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	script, err := phpshield.ReadScript(shieldScriptPath)
 	if err != nil || !bytes.Contains(script, []byte("'"+phpshield.PreludeListPath+"'")) {
 		return false
 	}
@@ -79,6 +73,10 @@ func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding)
 		if !utf8.ValidString(path) || skipResponse(cfg, &findings[i], path, &actions) {
 			continue
 		}
+		dry := ResponseDryRun(cfg)
+		if dry && !responsePreviews.mayJudge(cfg, "respond.clean_file", path, "", nil) {
+			continue
+		}
 		// A file already switched back spends no response capacity.
 		content, info, err := readShieldConfig(path)
 		if err != nil || info == nil {
@@ -95,10 +93,14 @@ func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding)
 		if len(switchOff) == 0 {
 			continue
 		}
+		if dry {
+			previewFileResponse(&findings[i], path, info, f.Check)
+			continue
+		}
 		findings[i].AutoFileResponseEvaluated = true
 		key := f.Key()
 		_, account, _ := accountRootOf(path)
-		paused := runBucketedFileResponse(cfg, shieldResponseBucket, path, info, account, false, func() error {
+		paused, attemptErr := runFileResponseAttempt(cfg, shieldResponseBucket, path, info, account, false, func() error {
 			release, err := lockShieldOverrides(cfg.StatePath)
 			if err != nil {
 				return err
@@ -109,18 +111,23 @@ func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding)
 				return err
 			}
 			// Both admission and the Shield lock can wait for another writer.
-			if skipResponse(cfg, &findings[i], path, &actions) {
-				findings[i].AutoFileResponseEvaluated = false
+			if skipResponse(cfg, &findings[i], path, &actions) || ResponseDryRun(cfg) {
 				return errFileResponseSuppressed
 			}
 			listAttempted := false
 			result, complete := neutralizeShieldOverrides(path, info, !chains, pins, func(resolved string, chain []phpshield.PreludeEntry) error {
+				if ResponseDryRun(cfg) {
+					return errFileResponseSuppressed
+				}
 				if err := recordShieldOverrideFile(cfg.StatePath, resolved); err != nil {
 					return err
 				}
 				listAttempted = true
 				return recordShieldPreludes(resolved, chain)
 			})
+			if result.suppressed {
+				return errFileResponseSuppressed
+			}
 			if result.Success && result.Action == "" {
 				return nil
 			}
@@ -159,6 +166,9 @@ func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding)
 			}
 			return errors.New(result.Error)
 		})
+		if errors.Is(attemptErr, errFileResponseSuppressed) {
+			findings[i].AutoFileResponseEvaluated = false
+		}
 		if paused != nil {
 			actions = append(actions, *paused)
 		}

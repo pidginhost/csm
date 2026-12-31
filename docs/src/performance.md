@@ -169,7 +169,7 @@ The interval only bounds task latency. WordPress keeps its own event schedule, a
 
 Leave `php_bin` empty and CSM chooses the interpreter per site. See [Which PHP interpreter the cron line uses](#which-php-interpreter-the-cron-line-uses).
 
-To let the daemon apply this fix automatically on every WP-Cron finding, set `auto_response.fix_wp_cron: true` (default `false`; requires `auto_response.enabled: true`). It is opt-in because it edits customer `wp-config.php` files and crontabs.
+To let the daemon apply this fix automatically on every WP-Cron finding, set `auto_response.fix_wp_cron: true` (default `false`; requires `auto_response.enabled: true` and `auto_response.dry_run: false`). It is opt-in because it edits customer `wp-config.php` files and crontabs.
 
 ### MySQL telemetry auth
 
@@ -235,7 +235,7 @@ The command also runs under `flock -n` with a per-docroot lock file in the accou
 
 ### Cron lines installed by older releases
 
-When both `auto_response.enabled` and `auto_response.fix_wp_cron` are enabled, CSM upgrades managed crontab lines installed by older releases to this format on daemon start. Their PHP interpreter changes only when an override is configured or the site's PHP version can be resolved unambiguously. Otherwise they keep their existing interpreter.
+When `auto_response.enabled` and `auto_response.fix_wp_cron` are on and `auto_response.dry_run` is `false`, CSM upgrades managed crontab lines installed by older releases to this format on daemon start. Their PHP interpreter changes only when an override is configured or the site's PHP version can be resolved unambiguously. Otherwise they keep their existing interpreter.
 
 Only lines under the `# CSM WP-Cron` marker are touched. Customer-authored cron entries are never rewritten.
 

@@ -61,6 +61,29 @@ test('temporary whitelist confirmation formats duration seconds', async () => {
     assert.ok(log.toasts.some(t => /temp-whitelisted for 2h\./.test(t.message)), JSON.stringify(log.toasts));
 });
 
+for (const [button, route] of [['.clear-ip-btn', 'clear-ip'], ['.temp-wl-btn', 'temp-whitelist-ip'], ['.perm-wl-btn', 'whitelist-ip']]) {
+    test(route + ' shows a pending audit once', async () => {
+        const { page, log } = await threatPage([], { url: 'https://csm.example.test/threat?ip=203.0.113.9' });
+        page.respond('/api/v1/threat/ip?ip=203.0.113.9', 200, { ip: '203.0.113.9', verdict: 'suspicious', unified_score: 40 });
+        page.respond('/api/v1/threat/events?ip=203.0.113.9', 200, items([]));
+        await settle();
+        page.window.CSM.prompt = () => Promise.resolve('2');
+        const post = page.window.CSM.post;
+        let opts;
+        page.window.CSM.post = (url, body, options) => { opts = options; return post(url, body, options); };
+        page.document.querySelector(button).click();
+        await settle();
+        const warning = 'applied; its audit record is still pending';
+        page.respond('/api/v1/threat/' + route, 200, { ok: true, duration_seconds: 7200, actions: ['unblocked'], warning });
+        await settle();
+        assert.equal(log.toasts.length, 1);
+        assert.equal(log.toasts[0].kind, 'warning');
+        assert.match(log.toasts[0].message, /Actions: unblocked/);
+        assert.ok(log.toasts[0].message.includes(warning));
+        assert.ok(opts && (opts.timeoutMs === 0 || opts.timeoutMs >= 60000), 'cPHulk can take 30s after the change');
+    });
+}
+
 async function lookup(intel) {
     const { page } = await threatPage([], { url: 'https://csm.example.test/threat?ip=203.0.113.9' });
     page.respond('/api/v1/threat/ip?ip=203.0.113.9', 200, Object.assign({
@@ -153,6 +176,26 @@ test('bulk timed block shows refused permanent blocks', async () => {
 });
 
 const BUTTONS = { block: 'bulk-block-btn', block_permanent: 'bulk-block-perm-btn', whitelist: 'bulk-whitelist-btn' };
+
+for (const button of ['bulk-block-btn', 'bulk-whitelist-btn']) {
+    test(button + ' waits for slow audits and shows a rollback warning', async () => {
+        const { page, log } = await threatPage([attacker('192.0.2.10')]);
+        const post = page.window.CSM.post;
+        let opts;
+        page.window.CSM.post = (url, body, options) => { opts = options; return post(url, body, options); };
+        selectAll(page);
+        page.document.getElementById(button).click();
+        await settle();
+        const reason = '192.0.2.10: address changed';
+        const warning = 'applied; some audit records are still pending';
+        page.respond('/api/v1/threat/bulk-action', 422, { error: 'No address action completed: ' + reason, count: 0, warnings: [reason, warning] });
+        await settle();
+        assert.equal(log.toasts.length, 1);
+        assert.equal(log.toasts[0].kind, 'error');
+        assert.ok(log.toasts[0].message.includes(reason) && log.toasts[0].message.includes(warning));
+        assert.ok(opts && (opts.timeoutMs === 0 || opts.timeoutMs >= 300000));
+    });
+}
 
 test('bulk whitelist displays partial failures', async () => {
     const { page, log } = await threatPage([attacker('192.0.2.20'), attacker('192.0.2.21')]);

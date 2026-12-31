@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/queuehealth"
 	"github.com/pidginhost/csm/internal/reporting"
 )
@@ -113,7 +114,7 @@ func (c *centralActionConsumer) process(work queuehealth.Work[centralQueuedActio
 		}
 	}()
 	err := c.perform(work.Value)
-	if err != nil && !isCentralBlockRefusal(err) {
+	if err != nil && !isCentralBlockRefusal(err) && !errors.Is(err, firewall.ErrActionAuditPending) {
 		work.Ticket.Reject(time.Now())
 	} else {
 		work.Ticket.Finish(time.Now())

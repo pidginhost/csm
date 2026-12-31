@@ -27,10 +27,6 @@ func (e *Engine) ReportProtection(addr net.IP) (protected, known bool) {
 		return false, false
 	}
 	now := e.expiryNow()
-	if e.lifecycle != nil {
-		state, _, err := e.lifecycle.Store.ReadFirewallState()
-		return err == nil && state.AllowsAddress(addr, now), err == nil
-	}
 	if e.stateCache != nil {
 		info, err := os.Stat(filepath.Join(e.statePath, "state.json"))
 		if err == nil && e.stateCacheKey.matches(info) {

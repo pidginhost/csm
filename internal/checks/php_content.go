@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -231,47 +232,30 @@ func hasBacktickSuperglobal(code string) bool {
 // more.
 const phpNestedScanBudget = 32 << 20
 
-func hasCallbackExecName(code string) bool {
+func hasCallbackExecName(code, lower string) bool {
 	scanned, noRequestAhead := 0, false
-	for i := 0; i < len(code); i++ {
-		if isPHPQuote(code[i]) {
-			i = skipPHPString(code, i)
+	for i := 0; i < len(lower); {
+		if !isPHPNameByte(lower[i]) {
+			i++
 			continue
 		}
-
 		nameStart := i
-		if code[i] == '\\' {
-			if i+1 >= len(code) || !isPHPIdentifierStart(code[i+1]) || !canStartGlobalPHPFunction(code, i) {
-				continue
-			}
-			nameStart = i + 1
-		} else if !isPHPIdentifierStart(code[i]) || !canStartPHPFunctionName(code, i) {
+		for i < len(lower) && isPHPNameByte(lower[i]) {
+			i++
+		}
+		if _, ok := callbackFirstArgFuncs[lower[nameStart:i]]; !ok || !StartsPHPFunctionCall(lower, nameStart) {
 			continue
 		}
-
-		nameEnd := nameStart + 1
-		for nameEnd < len(code) && isPHPIdentifierPart(code[nameEnd]) {
-			nameEnd++
-		}
-		name := strings.ToLower(code[nameStart:nameEnd])
-		if _, ok := callbackFirstArgFuncs[name]; !ok {
-			i = nameEnd - 1
-			continue
-		}
-
-		openParen := skipPHPWhitespace(code, nameEnd)
+		openParen := skipPHPWhitespace(code, i)
 		if openParen >= len(code) || code[openParen] != '(' {
-			i = nameEnd - 1
 			continue
 		}
 		firstArg := skipPHPWhitespace(code, openParen+1)
 		if firstArg >= len(code) || !isPHPQuote(code[firstArg]) {
-			i = nameEnd - 1
 			continue
 		}
 		callbackName, ok := readPHPFunctionString(code, firstArg)
 		if !ok {
-			i = nameEnd - 1
 			continue
 		}
 		if _, dangerous := callbackExecNames[callbackName]; dangerous {
@@ -288,7 +272,6 @@ func hasCallbackExecName(code string) bool {
 			noRequestAhead = closeParen == len(code)
 			scanned += closeParen - openParen
 		}
-		i = nameEnd - 1
 	}
 	return false
 }
@@ -874,6 +857,7 @@ func phpMayRedirectUnqualifiedBuiltin(code string) bool {
 	classDepth := 0
 	var braceStack []bool
 	pendingClassScope := false
+	importing := false
 	i := 0
 	for i < len(code) {
 		c := code[i]
@@ -915,6 +899,7 @@ func phpMayRedirectUnqualifiedBuiltin(code string) bool {
 			continue
 		case ';':
 			pendingClassScope = false
+			importing = false
 		}
 		if !isPHPIdentifierStart(c) {
 			prev = c
@@ -926,6 +911,11 @@ func phpMayRedirectUnqualifiedBuiltin(code string) bool {
 			i++
 		}
 		word := strings.ToLower(code[start:i])
+		// Track simple and grouped imports in this pass. Searching to the
+		// next semicolon at every "use" is quadratic in incomplete code.
+		if importing && word == "function" {
+			return true
+		}
 		guarded := isPHPIdentifierPart(prev) || prev == '$' || prev == '>' || prev == ':' || prev == '\\'
 		prev = code[i-1]
 		if guarded {
@@ -948,9 +938,7 @@ func phpMayRedirectUnqualifiedBuiltin(code string) bool {
 			if j < len(code) && code[j] == '(' {
 				continue // closure capture
 			}
-			if phpUseStatementImportsFunction(code, j) {
-				return true
-			}
+			importing = true
 		}
 	}
 	return false
@@ -970,31 +958,6 @@ func phpFunctionDeclarationShadowsNonStringBuiltin(code string, from int) bool {
 	}
 	_, shadows := phpNonStringReturnBuiltins[strings.ToLower(code[start:i])]
 	return shadows
-}
-
-// phpUseStatementImportsFunction scans one use statement (until the first
-// semicolon) for the function keyword, covering both use function a\b and
-// use a\{function b} forms.
-func phpUseStatementImportsFunction(code string, from int) bool {
-	i := from
-	for i < len(code) && code[i] != ';' {
-		if isPHPQuote(code[i]) {
-			i = skipPHPString(code, i) + 1
-			continue
-		}
-		if !isPHPIdentifierStart(code[i]) {
-			i++
-			continue
-		}
-		start := i
-		for i < len(code) && isPHPIdentifierPart(code[i]) {
-			i++
-		}
-		if strings.ToLower(code[start:i]) == "function" {
-			return true
-		}
-	}
-	return false
 }
 
 // hasPregReplaceEvalWithRequest reports a preg_replace() call whose pattern
@@ -2087,7 +2050,7 @@ func canStartGlobalPHPFunction(code string, slash int) bool {
 		return true
 	}
 	prev := code[slash-1]
-	return !isPHPIdentifierPart(prev) && prev != '$' && prev != '>' && prev != ':' && prev != '\\'
+	return !isPHPNameByte(prev) && prev != '$' && prev != '>' && prev != ':' && prev != '\\'
 }
 
 func canStartPHPFunctionName(code string, start int) bool {
@@ -2095,7 +2058,7 @@ func canStartPHPFunctionName(code string, start int) bool {
 		return true
 	}
 	prev := code[start-1]
-	return !isPHPIdentifierPart(prev) && prev != '$' && prev != '>' && prev != ':' && prev != '\\'
+	return !isPHPNameByte(prev) && prev != '$' && prev != '>' && prev != ':' && prev != '\\'
 }
 
 // CheckPHPContent scans new/suspicious PHP files for obfuscation patterns,
@@ -2691,10 +2654,20 @@ func analyzePHPWindows(path string, head, tail []byte, tailOffset int64, readOK 
 		// executable tail code we did read.
 		return mergePHPAnalysisResults(
 			analyzePHPCode(path, phpCodeOnly(string(head)), readOK),
-			analyzePHPCode(path, phpCodeOnly("<?php\n"+string(tail)), readOK),
+			unprovenPHPTail(analyzePHPCode(path, phpCodeOnly("<?php\n"+string(tail)), readOK)),
 		)
 	}
 	return analyzePHPCode(path, phpCodeOnlyWindows(head, tail), readOK)
+}
+
+// unprovenPHPTail keeps what the end of a large file shows as a reason to look
+// at it. The skipped bytes may open the string that this text stands in, or
+// check the input, so it proves nothing.
+func unprovenPHPTail(result phpAnalysisResult) phpAnalysisResult {
+	for i, indicator := range result.indicators {
+		result.indicators[i] = strings.TrimPrefix(indicator, indicatorProvenShell)
+	}
+	return result
 }
 
 func mergePHPAnalysisResults(results ...phpAnalysisResult) phpAnalysisResult {
@@ -2791,7 +2764,8 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	// decompressors.
 	commentStripped := stripPHPCommentsFromCode(content)
 	structure := exposePHPInterpolations(stripPHPStringsKeeping(commentStripped, isPHPRequestBodyLiteral), commentStripped)
-	codeLower := strings.ToLower(structure)
+	// Callback offsets in this mask also address the original source.
+	codeLower := lowerASCII(structure)
 	for _, m := range nestedEvalDecodeRe.FindAllStringSubmatch(codeLower, -1) {
 		if len(m) < 3 {
 			continue
@@ -2841,14 +2815,30 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	// Backtick shell execution with request input -- `...$_GET...`.
 	// Match only executable backtick spans, not quoted examples.
 	if hasBacktickSuperglobal(commentStripped) {
-		indicators = append(indicators, "backtick shell execution with request input")
+		indicators = append(indicators, indicatorRequestShell)
+	}
+
+	// Request input that names the function it is passed to, and a variable
+	// with request input in backticks. A fixed list of callbacks, a method
+	// name and a fixed command do not count.
+	if request := JudgePHPRequestCode(commentStripped, structure); request.Found() {
+		proof := ""
+		if request.Proven {
+			proof = indicatorProvenShell
+		}
+		if request.Call {
+			indicators = append(indicators, proof+indicatorRequestCall)
+		}
+		if request.Shell {
+			indicators = append(indicators, proof+indicatorRequestShell)
+		}
 	}
 
 	// Callback-position exec: an exec/decoder function name passed as a
 	// string callback (array_map("system", ...), register_shutdown_function(
 	// "passthru", ...)). Runs on the comment-stripped source so the literal
 	// callback name is preserved.
-	if hasCallbackExecName(commentStripped) {
+	if hasCallbackExecName(commentStripped, codeLower) {
 		indicators = append(indicators, "exec/decoder function name passed as a callback")
 	}
 
@@ -2890,29 +2880,13 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	// as hex literals ("\x50\x4b\x03\x04" etc.) and makes a single benign
 	// call_user_func(self::$temp) call to invoke a temp-file factory.
 	// Match the obfuscation on the callable target argument itself.
-	if strings.Contains(contentLower, "call_user_func") {
-		foundCallUserFuncObfuscation := false
-		for _, line := range strings.Split(content, "\n") {
-			if !strings.Contains(strings.ToLower(line), "call_user_func") {
-				continue
-			}
-			for _, targetArg := range phpCallUserFuncTargetArgs(line) {
-				// PHP 7+ accepts both "\xNN" hex and "\u{NN}" unicode-codepoint
-				// escapes inside double-quoted strings. Treat them as
-				// equivalent obfuscation forms so an attacker cannot bypass
-				// the detector by swapping syntax.
-				lineHex := countOccurrences(targetArg, `"\x`) + countOccurrences(targetArg, `"\u{`)
-				lineConcat := countOccurrences(targetArg, `" . "`) + countOccurrences(targetArg, `"."`)
-				// Typical shortest obfuscated name is 3-4 bytes ("exec", "curl",
-				// "eval"); require >=3 escapes AND >=2 concatenations on the
-				// call target argument.
-				if lineHex >= 3 && lineConcat >= 2 {
-					indicators = append(indicators, "call_user_func with obfuscated function names")
-					foundCallUserFuncObfuscation = true
-					break
-				}
-			}
-			if foundCallUserFuncObfuscation {
+	if strings.Contains(codeLower, "call_user_func") && (strings.Contains(commentStripped, `"\x`) || strings.Contains(commentStripped, `"\u{`)) {
+		for _, target := range phpCallUserFuncTargetArgs(commentStripped) {
+			// PHP accepts both hex and Unicode escapes in double quotes.
+			escapes := countOccurrences(target, `"\x`) + countOccurrences(target, `"\u{`)
+			concat := countOccurrences(target, `" . "`) + countOccurrences(target, `"."`)
+			if escapes >= 3 && concat >= 2 {
+				indicators = append(indicators, "call_user_func with obfuscated function names")
 				break
 			}
 		}
@@ -3090,8 +3064,9 @@ func phpAnalysisFromIndicators(indicators []string, readOK bool) phpAnalysisResu
 	// pastebin URLs in support docstrings and release notes). Require
 	// two converging indicators before the severity crosses the
 	// destructive-action threshold; single hits surface as High and stay
-	// in the operator queue.
-	if len(indicators) >= 2 {
+	// in the operator queue. A traced flow that lets the request pick the
+	// code to run is proof by itself.
+	if len(indicators) >= 2 || slices.ContainsFunc(indicators, phpIndicatorProves) {
 		return phpAnalysisResult{
 			severity:   alert.Critical,
 			check:      "obfuscated_php",
@@ -3115,8 +3090,15 @@ func phpAnalysisFromIndicators(indicators []string, readOK bool) phpAnalysisResu
 const (
 	indicatorPasteURL     = "remote payload URL: "
 	indicatorHexStrings   = "heavy hex-encoded strings with concatenation"
+	indicatorRequestCall  = "function named by request input and called with request input"
+	indicatorRequestShell = "backtick shell execution with request input"
+	indicatorProvenShell  = "confirmed web shell: "
 	indicatorCommandRelay = "base64 encode+decode with execution on same line (command relay)"
 )
+
+func phpIndicatorProves(indicator string) bool {
+	return strings.HasPrefix(indicator, indicatorProvenShell)
+}
 
 // phpIndicatorExecutes reports whether an indicator names code that runs
 // something. An address or odd strings alone do not.
@@ -3285,7 +3267,7 @@ func phpAssignmentOperator(code string, pos int) (int, bool, bool, bool) {
 	}
 	if pos+2 < len(code) {
 		op := code[pos : pos+3]
-		if op == "??=" || op == "<<=" || op == ">>=" {
+		if op == "??=" || op == "<<=" || op == ">>=" || op == "**=" {
 			return 3, false, false, true
 		}
 	}
@@ -3359,103 +3341,45 @@ func countPHPConcatOperators(expr string) int {
 }
 
 // phpCallUserFuncTargetArgs returns the callable of each call_user_func call.
-// Once nested calls spend the scan budget, the whole line stands for the
-// callables in it.
-func phpCallUserFuncTargetArgs(line string) []string {
-	lower := strings.ToLower(line)
+// Find calls in executable code, but take their arguments from the original
+// bytes. A string or comment can span lines and PHP need not be UTF-8.
+func phpCallUserFuncTargetArgs(code string) []string {
+	const name = "call_user_func"
+	lower := lowerASCII(exposePHPInterpolations(stripPHPStringsFromCode(code), code))
 	var args []string
 	scanned := 0
-	for _, name := range []string{"call_user_func_array", "call_user_func"} {
-		searchFrom := 0
-		for {
-			pos := strings.Index(lower[searchFrom:], name)
-			if pos < 0 {
-				break
-			}
-			pos += searchFrom
-			next := pos + len(name)
-			searchFrom = next
-			if !isPHPFuncNameBoundary(line, pos, next) {
-				continue
-			}
-			i := skipPHPSpaceString(line, next)
-			if i >= len(line) || line[i] != '(' {
-				continue
-			}
-			if scanned >= phpNestedScanBudget {
-				return append(args, line)
-			}
-			arg, ok := firstPHPCallArgument(line, i+1)
-			if ok {
-				args = append(args, arg)
-				scanned += len(arg)
-			} else {
-				scanned += len(line) - i
-			}
+	for from := 0; ; {
+		pos := strings.Index(lower[from:], name)
+		if pos < 0 {
+			return args
+		}
+		pos += from
+		from = pos + len(name)
+		if strings.HasPrefix(lower[from:], "_array") {
+			from += len("_array")
+		}
+		open := skipPHPWhitespace(code, from)
+		if open >= len(code) || code[open] != '(' || pos > 0 && isPHPNameByte(lower[pos-1]) || !StartsPHPFunctionCall(lower, pos) {
+			continue
+		}
+		if scanned >= phpNestedScanBudget {
+			// Include this entire line and all remaining calls.
+			return append(args, code[strings.LastIndexByte(code[:pos], '\n')+1:])
+		}
+		if arg, ok := firstPHPCallArgument(code, open+1); ok {
+			args = append(args, arg)
+			scanned += len(arg)
+		} else {
+			scanned += len(code) - open
 		}
 	}
-	return args
-}
-
-func isPHPFuncNameBoundary(s string, start, end int) bool {
-	if start > 0 {
-		prev := s[start-1]
-		if isIdentCont(prev) || prev == '>' || prev == ':' {
-			return false
-		}
-	}
-	return end >= len(s) || !isIdentCont(s[end])
-}
-
-func skipPHPSpaceString(s string, i int) int {
-	for i < len(s) && isPHPSpace(s[i]) {
-		i++
-	}
-	return i
 }
 
 func firstPHPCallArgument(s string, start int) (string, bool) {
-	start = skipPHPSpaceString(s, start)
-	i := start
-	depth := 0
-	var quote byte
-	escaped := false
-	for i < len(s) {
-		c := s[i]
-		if quote != 0 {
-			if escaped {
-				escaped = false
-				i++
-				continue
-			}
-			if c == '\\' {
-				escaped = true
-				i++
-				continue
-			}
-			if c == quote {
-				quote = 0
-			}
-			i++
-			continue
-		}
-
-		switch c {
-		case '"', '\'':
-			quote = c
-		case '(', '[', '{':
-			depth++
-		case ')':
-			if depth == 0 {
-				return s[start:i], true
-			}
-			depth--
-		case ',':
-			if depth == 0 {
-				return s[start:i], true
-			}
-		}
-		i++
+	start = skipPHPWhitespace(s, start)
+	end := phpExpressionEnd(s, start)
+	if end < len(s) && (s[end] == ',' || s[end] == ')') {
+		return s[start:end], true
 	}
 	return "", false
 }

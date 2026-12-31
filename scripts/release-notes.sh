@@ -109,9 +109,11 @@ if [ "$#" -eq 5 ]; then
 	RESULTS="$(cat "$5") Details: [test-summary.txt](https://github.com/$SLUG/releases/download/$TAG/test-summary.txt)"
 fi
 
+ADVISORIES="Security advisories for CSM: [index](https://github.com/$SLUG/blob/main/docs/src/security-advisories.md)"
+
 HIGHLIGHTS="$(block Highlights)"
 if [ -z "$HIGHLIGHTS" ]; then
-	printf '%s\n' "$SECTION"
+	printf '%s\n\n%s\n' "$SECTION" "$ADVISORIES"
 	[ -z "$RESULTS" ] || printf '\n%s\n' "$RESULTS"
 	exit 0
 fi
@@ -122,6 +124,8 @@ SECURITY="$(block Security)"
 if [ -n "$SECURITY" ]; then
 	printf '\n%s\n' "$SECURITY"
 fi
+
+printf '\n%s\n' "$ADVISORIES"
 
 [ -z "$RESULTS" ] || printf '\n%s\n' "$RESULTS"
 

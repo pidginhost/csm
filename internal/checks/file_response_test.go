@@ -19,7 +19,7 @@ import (
 func fileResponseFixture(t *testing.T, settings string) (*config.Config, string) {
 	t.Helper()
 	root := t.TempDir()
-	cfg, err := config.LoadBytes([]byte("state_path: " + root + "/state\nauto_response:\n  enabled: true\n  quarantine_files: true\n  clean_htaccess: true\n" + settings))
+	cfg, err := config.LoadBytes([]byte("state_path: " + root + "/state\nauto_response:\n  enabled: true\n  quarantine_files: true\n  clean_htaccess: true\n  dry_run: false\n" + settings))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,11 +341,13 @@ func TestAutoFileResponseSlowActionDoesNotBlockAnotherReservation(t *testing.T) 
 	finished := make(chan struct{}, 2)
 	go func() {
 		defer func() { finished <- struct{}{} }()
-		runAutoFileResponse(cfg, first.FilePath, firstInfo, func() error {
+		if _, runErr := runAutoFileResponse(cfg, first.FilePath, firstInfo, func() error {
 			close(firstEntered)
 			<-releaseFirst
 			return nil
-		})
+		}); runErr != nil {
+			t.Error(runErr)
+		}
 	}()
 	select {
 	case <-firstEntered:
@@ -354,10 +356,12 @@ func TestAutoFileResponseSlowActionDoesNotBlockAnotherReservation(t *testing.T) 
 	}
 	go func() {
 		defer func() { finished <- struct{}{} }()
-		runAutoFileResponse(cfg, second.FilePath, secondInfo, func() error {
+		if _, runErr := runAutoFileResponse(cfg, second.FilePath, secondInfo, func() error {
 			close(secondEntered)
 			return nil
-		})
+		}); runErr != nil {
+			t.Error(runErr)
+		}
 	}()
 
 	// Both actions must start before the first can finish. Disk latency
@@ -402,21 +406,26 @@ func TestAutoFileResponsePendingAttemptHoldsFailureCapacity(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		runAutoFileResponse(cfg, first.FilePath, firstInfo, func() error {
+		if _, runErr := runAutoFileResponse(cfg, first.FilePath, firstInfo, func() error {
 			close(firstEntered)
 			<-releaseFirst
 			return nil
-		})
+		}); runErr != nil {
+			t.Error(runErr)
+		}
 	}()
 	<-firstEntered
 
 	secondApplied := false
-	paused := runAutoFileResponse(cfg, second.FilePath, secondInfo, func() error {
+	paused, err := runAutoFileResponse(cfg, second.FilePath, secondInfo, func() error {
 		secondApplied = true
 		return nil
 	})
 	close(releaseFirst)
 	<-finished
+	if err != nil {
+		t.Fatal(err)
+	}
 	if secondApplied {
 		t.Fatal("a concurrent pending attempt exceeded the failure ceiling")
 	}
@@ -551,6 +560,7 @@ func TestAutoFileResponseBudgetSurvivesProcessRestart(t *testing.T) {
 	if statePath := os.Getenv("CSM_FILE_RESPONSE_TEST_STATE"); statePath != "" {
 		cfg := &config.Config{StatePath: statePath}
 		cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+		cfg.AutoResponse.DryRun = new(false)
 		cfg.AutoResponse.MaxFileActionsPerHour = 1
 		path := os.Getenv("CSM_FILE_RESPONSE_TEST_FILE")
 		actions := AutoQuarantineFiles(cfg, []alert.Finding{{Check: "backdoor_binary", Severity: alert.Critical, FilePath: path}})

@@ -95,14 +95,18 @@ func subnetIntervalElements(entries []SubnetEntry, ipv6 bool, now, lease time.Ti
 
 // Rebuild the union in one transaction. Deleting the original boundaries of
 // an overlapping entry could otherwise remove a different source's protection.
-func (e *Engine) replaceBlockedSubnetSets(entries []SubnetEntry) error {
+func (e *Engine) replaceBlockedSubnetSets(entries []SubnetEntry, act *journalAction) error {
+	now := e.expiryNow()
+	if err := act.checkUndoExpiryLocked(now); err != nil {
+		return err
+	}
 	// A non-lasting connection only dials at Flush and cannot fail here. A
 	// separate batch also makes any queue error discard the entire update.
 	conn, _ := nftables.New(nftables.WithSockOptions(applyNFTSocketBuffer), nftables.WithNetNSFd(e.conn.NetNS), nftables.WithTestDial(e.conn.TestDial))
-	if err := e.queueBlockedSubnetSets(conn, entries, e.expiryNow(), blockFamilies{v4: true, v6: true}); err != nil {
+	if err := e.queueBlockedSubnetSets(conn, entries, now, blockFamilies{v4: true, v6: true}); err != nil {
 		return err
 	}
-	if err := conn.Flush(); err != nil {
+	if err := act.flushed(conn.Flush()); err != nil {
 		return fmt.Errorf("replacing subnet sets: %w", err)
 	}
 	return nil
@@ -222,19 +226,20 @@ func rangeInside(r addrRange, prefixes []netip.Prefix) bool {
 	}
 }
 
-func (e *Engine) updateSubnetMutation(prior, next FirewallState, req ActionRequest, budget *ScanAdmission) error {
-	if e.lifecycle != nil {
-		return e.runDurableLocked(req, budget, next)
+func (e *Engine) updateSubnetMutation(prior, next FirewallState, req ActionRequest) (resultErr error) {
+	act, beginErr := e.beginActionLocked(req, "", prior, next)
+	if beginErr != nil {
+		return beginErr
 	}
-
+	defer act.finishFailure(&resultErr)
 	if err := e.persistFirewallIntent(prior, next); err != nil {
 		return fmt.Errorf("persisting subnet change: %w", err)
 	}
-	if err := e.replaceBlockedSubnetSets(next.BlockedNet); err != nil {
-		if restoreErr := e.saveState(&prior); restoreErr != nil {
+	if err := e.replaceBlockedSubnetSets(next.BlockedNet, act); err != nil {
+		if restoreErr := act.restored(e.saveState(&prior)); restoreErr != nil {
 			return fmt.Errorf("%w (state restore failed: %v)", err, restoreErr)
 		}
 		return err
 	}
-	return nil
+	return act.finish(nil)
 }

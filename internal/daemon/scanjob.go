@@ -822,6 +822,10 @@ func (m *ScanJobManager) annotateAutomaticQuarantine(req scanJobRequest, f alert
 	findings := []alert.Finding{f}
 	actions := checks.AutoQuarantineFiles(cfg, findings)
 	f = findings[0]
+	if len(actions) == 0 && cfg != nil && cfg.AutoResponse.Enabled && cfg.AutoResponse.QuarantineFiles && checks.ResponseDryRun(cfg) {
+		f.RemediationDetail = "Automatic response is in dry run, so nothing was changed"
+		return f
+	}
 	var details []string
 	for _, action := range actions {
 		// The rules can also fail while quarantine waits for admission.

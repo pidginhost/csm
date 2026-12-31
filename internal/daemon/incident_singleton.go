@@ -44,6 +44,25 @@ func SetIncidentSprayBlocker(fn func(ip, reason string, timeout time.Duration, f
 	incidentSprayBlocker = fn
 }
 
+func incidentBlockAnswer(action, ip string, live bool, err error) incident.BlockAnswer {
+	if errors.Is(err, checks.ErrBlockTakenByAdmission) {
+		return incident.BlockPending
+	}
+	if errors.Is(err, firewall.ErrActionAuditPending) {
+		// A replay may owe an audit without adding new containment.
+		csmlog.Warn(action, "ip", ip, "warning", err)
+	} else if err != nil {
+		if !isProtectedIPRefusal(err) && !errors.Is(err, checks.ErrAutoBlockDisabled) {
+			csmlog.Warn(action+" failed", "ip", ip, "err", err)
+		}
+		return incident.BlockDeclined
+	}
+	if !live {
+		return incident.BlockDeclined
+	}
+	return incident.BlockLive
+}
+
 // incidentAutoCloseInterval is how often the daemon scans Open / Contained
 // incidents for staleness. One hour is fast enough that 24h-idle incidents
 // close within ~25h worst-case, but slow enough that the per-kind walk
@@ -116,23 +135,7 @@ func IncidentCorrelator() *incident.Correlator {
 					// ttl comes from the correlator's escalation ladder, which
 					// never asks for a permanent block.
 					live, err := blocker(ip, sprayBlockReasonPrefix+reason, ttl, findingID, root, admission.EntryIncidentSpray)
-					if errors.Is(err, checks.ErrBlockTakenByAdmission) {
-						return incident.BlockPending
-					}
-					if err != nil {
-						if live && errors.Is(err, firewall.ErrActionAuditPending) {
-							csmlog.Warn("credential_spray block audit delivery pending", "ip", ip, "err", err)
-							return incident.BlockLive
-						}
-						if !isProtectedIPRefusal(err) && !errors.Is(err, checks.ErrAutoBlockDisabled) {
-							csmlog.Warn("credential_spray block failed", "ip", ip, "err", err)
-						}
-						return incident.BlockDeclined
-					}
-					if !live {
-						return incident.BlockDeclined
-					}
-					return incident.BlockLive
+					return incidentBlockAnswer("credential_spray block", ip, live, err)
 				}
 			}
 			// Generic incident-driven auto-block. Reuses the same firewall
@@ -157,28 +160,7 @@ func IncidentCorrelator() *incident.Correlator {
 						return incident.BlockDeclined
 					}
 					live, err := blocker(ip, incidentReasonPrefix+reason, ttl, findingID, root, admission.EntryIncident)
-					if errors.Is(err, checks.ErrBlockTakenByAdmission) {
-						return incident.BlockPending
-					}
-					if err != nil {
-						if live && errors.Is(err, firewall.ErrActionAuditPending) {
-							csmlog.Warn("incident auto-block audit delivery pending", "ip", ip, "err", err)
-							return incident.BlockLive
-						}
-						// Own-interface / infra IPs are intentionally never
-						// blockable; the incident still opened, so the operator is
-						// alerted to activity attributed to a protected address
-						// (e.g. a compromised site pivoting through the server IP)
-						// without the noise of a failed-block warning.
-						if !isProtectedIPRefusal(err) && !errors.Is(err, checks.ErrAutoBlockDisabled) {
-							csmlog.Warn("incident auto-block failed", "ip", ip, "err", err)
-						}
-						return incident.BlockDeclined
-					}
-					if !live {
-						return incident.BlockDeclined
-					}
-					return incident.BlockLive
+					return incidentBlockAnswer("incident auto-block", ip, live, err)
 				}
 			}
 			// Whitelist accessor: reputation.whitelist from the live config

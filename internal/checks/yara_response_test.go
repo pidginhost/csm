@@ -32,7 +32,7 @@ func testYARAFinding(t *testing.T, m yara.Match, path string, data []byte, diges
 	if err != nil {
 		t.Fatal(err)
 	}
-	BindYARAResponse(&f, info, data)
+	BindYARAResponse(&f, info, data, m.RuleName, NewYARAEvidence(yara.Active()))
 	return f
 }
 
@@ -41,6 +41,7 @@ func yaraResponseConfig(t *testing.T) *config.Config {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	return cfg
 }
 
@@ -378,10 +379,9 @@ func TestStrongestYARAMatch(t *testing.T) {
 	}
 }
 
-// File quarantine uses its own policy even when firewall changes are a dry
-// run. Inline and scheduled matches share the same per-account reservation.
+// Inline and scheduled matches share the same per-account reservation.
 func TestYARAResponseSharesAccountBudget(t *testing.T) {
-	cfg, homes := fileResponseFixture(t, "  dry_run: true\n  max_file_actions_per_hour: 10\n  max_file_actions_per_account_per_hour: 1\n")
+	cfg, homes := fileResponseFixture(t, "  max_file_actions_per_hour: 10\n  max_file_actions_per_account_per_hour: 1\n")
 	data := yaraScript(t, 2048)
 	finding := func(account, name string) alert.Finding {
 		path := responseFile(t, homes, account, name, data).FilePath

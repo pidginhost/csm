@@ -23,6 +23,7 @@ func (e *Engine) LiftBlockIfUnchanged(expected BlockedEntry, reason string) erro
 		return err
 	}
 	expected.IP = ip
+	op := &journalOp{}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.blockBatchesHeld {
@@ -32,18 +33,18 @@ func (e *Engine) LiftBlockIfUnchanged(expected BlockedEntry, reason string) erro
 	// Neither view proves that this is still the only row for the address.
 	state, readable := e.loadStateFileRawLocked()
 	if !readable {
-		return errors.Join(errors.New("firewall state unreadable"), e.stateReadErr, e.stateAsideErr)
+		return errors.Join(errors.New("firewall state unreadable"), e.stateAsideErr)
 	}
 	state = copyFirewallState(state)
 	e.overlayUnverifiedBlockActionsLocked(&state)
 	if err := e.checkLiftRowLocked(state, expected); err != nil {
 		return err
 	}
-	req := ActionRequest{Operation: "lift", Target: ip, Reason: reason, Source: SourceAutoResponse, Automatic: true}
+	req := ActionRequest{Operation: "lift", Target: ip, Reason: reason, Source: SourceAutoResponse, Automatic: true, op: op}
 	if err := e.removeBlockedIPLocked(req, &state); err != nil {
 		return err
 	}
-	e.legacyFileAuditLocked("lift", ip, reason, SourceAutoResponse, 0)
+	e.legacyFileAuditLocked(req.op, "lift", ip, reason, SourceAutoResponse, 0)
 	return nil
 }
 
@@ -95,9 +96,6 @@ func (e *Engine) LiftBlockActions(actions []BlockAction, reason string) ([]bool,
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.lifecycle != nil {
-		return nil, errDurableBlockRows
-	}
 	canonical, unread, err := e.canonicalBlockActions(actions, "lifting")
 	if err != nil {
 		return nil, err
@@ -231,7 +229,7 @@ func (e *Engine) removeLiftRowsLocked(state *FirewallState, named map[BlockActio
 			if m.Net.IsValid() {
 				target = m.Net.String()
 			}
-			e.legacyFileAuditLocked("lift", target, reason, SourceAutoResponse, 0)
+			e.legacyFileAuditLocked(nil, "lift", target, reason, SourceAutoResponse, 0)
 			delete(removed, m)
 		}
 	}

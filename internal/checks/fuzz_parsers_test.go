@@ -420,6 +420,7 @@ func FuzzParseValiasEntries(f *testing.F) {
 		"@: x\nbob@: y\n",
 		"bob@example.test:\n \"|/tmp/run\"\n# c\n x@example.test\n",
 		"\"b\\x6fb\" \"|/tmp/run\"\x00\n.sh\n",
+		"# list\nx@y.example, \"a\n:include:/x\n:fail: x\n",
 		"",
 	} {
 		f.Add(seed)
@@ -430,6 +431,19 @@ func FuzzParseValiasEntries(f *testing.F) {
 			if e.LocalPart == "" || e.Domain == "" || e.Dest == "" {
 				t.Fatalf("entry with empty field: %+v", e)
 			}
+		}
+		first := ""
+		parseIncludedList("evil@drop.example\n"+input, func(dest string) bool {
+			if dest == "" {
+				t.Fatal("empty destination")
+			}
+			if first == "" {
+				first = dest
+			}
+			return true
+		})
+		if first != "evil@drop.example" {
+			t.Fatalf("first destination = %q", first)
 		}
 	})
 }
@@ -1131,6 +1145,7 @@ func FuzzParseEximFilter(f *testing.F) {
 	f.Add("# comment only\n")        // comment, no tokens
 	f.Add("if a#b is not then then unseen deliver \"x\\\\N@\\\\Ny.example\\0\" endif")
 	f.Add("mail to if subject \"\\ \n x\" return message fail text if")
+	f.Add("mail to \"#a, x@y.example\" extra_headers \"A: b\\nBcc:\\n x@y.example\" expand file $home/m text \"$message_body\"")
 	f.Fuzz(func(t *testing.T, content string) {
 		rules, err := parseEximFilter(content)
 		if err != nil && len(rules) != 0 {

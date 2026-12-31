@@ -49,6 +49,14 @@ func blockSuffix(res blockop.Result) string {
 	return ""
 }
 
+// auditSuffix warns that a change is live but not logged yet.
+func auditSuffix(pending firewall.PendingAudit, warning string) string {
+	if pending {
+		return " (warning: " + warning + ")"
+	}
+	return ""
+}
+
 func (c *ControlListener) handleFirewallBlock(argsRaw json.RawMessage) (any, error) {
 	var args control.FirewallIPArgs
 	if len(argsRaw) > 0 {
@@ -106,10 +114,11 @@ func (c *ControlListener) handleFirewallAllow(argsRaw json.RawMessage) (any, err
 	if reason == "" {
 		reason = "Allowed via CLI"
 	}
-	if err := c.d.fwEngine.AllowIP(args.IP, reason, firewall.SourceCLI); err != nil {
+	var pending firewall.PendingAudit
+	if err := pending.Settle(c.d.fwEngine.AllowIP(args.IP, reason, firewall.SourceCLI)); err != nil {
 		return nil, fmt.Errorf("allow %s: %w", args.IP, err)
 	}
-	msg := fmt.Sprintf("Allowed %s - %s", args.IP, reason)
+	msg := fmt.Sprintf("Allowed %s - %s", args.IP, reason) + auditSuffix(pending, blockop.AuditPendingWarning)
 	if cidr, covered := c.d.fwEngine.BlockedSubnetCovering(args.IP); covered {
 		msg += fmt.Sprintf(" (WARNING: still dropped by blocked subnet %s; unblock the subnet for this allow to take effect)", cidr)
 	}
@@ -129,10 +138,11 @@ func (c *ControlListener) handleFirewallRemoveAllow(argsRaw json.RawMessage) (an
 	if c.d.fwEngine == nil {
 		return nil, fmt.Errorf("firewall disabled in csm.yaml")
 	}
-	if err := c.d.fwEngine.RemoveAllowIP(args.IP); err != nil {
+	var pending firewall.PendingAudit
+	if err := pending.Settle(c.d.fwEngine.RemoveAllowIP(args.IP)); err != nil {
 		return nil, fmt.Errorf("remove-allow %s: %w", args.IP, err)
 	}
-	return control.FirewallAckResult{Message: fmt.Sprintf("Removed %s from allow list", args.IP)}, nil
+	return control.FirewallAckResult{Message: fmt.Sprintf("Removed %s from allow list", args.IP) + auditSuffix(pending, blockop.AuditPendingWarning)}, nil
 }
 
 func (c *ControlListener) handleFirewallAllowPort(argsRaw json.RawMessage) (any, error) {
@@ -162,11 +172,12 @@ func (c *ControlListener) handleFirewallAllowPort(argsRaw json.RawMessage) (any,
 	if reason == "" {
 		reason = "Port-allowed via CLI"
 	}
-	if err := c.d.fwEngine.AllowIPPort(args.IP, args.Port, proto, reason, firewall.SourceCLI); err != nil {
+	var pending firewall.PendingAudit
+	if err := pending.Settle(c.d.fwEngine.AllowIPPort(args.IP, args.Port, proto, reason, firewall.SourceCLI)); err != nil {
 		return nil, fmt.Errorf("allow-port %s %s:%d: %w", args.IP, proto, args.Port, err)
 	}
 	return control.FirewallAckResult{
-		Message: fmt.Sprintf("Saved allow for %s on %s:%d - %s; takes effect after firewall reload", args.IP, proto, args.Port, reason),
+		Message: fmt.Sprintf("Saved allow for %s on %s:%d - %s; takes effect after firewall reload", args.IP, proto, args.Port, reason) + auditSuffix(pending, blockop.AuditPendingWarning),
 	}, nil
 }
 
@@ -193,11 +204,12 @@ func (c *ControlListener) handleFirewallRemovePort(argsRaw json.RawMessage) (any
 	if c.d.fwEngine == nil {
 		return nil, fmt.Errorf("firewall disabled in csm.yaml")
 	}
-	if err := c.d.fwEngine.RemoveAllowIPPort(args.IP, args.Port, proto); err != nil {
+	var pending firewall.PendingAudit
+	if err := pending.Settle(c.d.fwEngine.RemoveAllowIPPort(args.IP, args.Port, proto)); err != nil {
 		return nil, fmt.Errorf("remove-port %s %s:%d: %w", args.IP, proto, args.Port, err)
 	}
 	return control.FirewallAckResult{
-		Message: fmt.Sprintf("Saved port-allow removal for %s on %s:%d; takes effect after firewall reload", args.IP, proto, args.Port),
+		Message: fmt.Sprintf("Saved port-allow removal for %s on %s:%d; takes effect after firewall reload", args.IP, proto, args.Port) + auditSuffix(pending, blockop.AuditPendingWarning),
 	}, nil
 }
 
@@ -262,10 +274,11 @@ func (c *ControlListener) handleFirewallTempAllow(argsRaw json.RawMessage) (any,
 	if reason == "" {
 		reason = "Temp-allowed via CLI"
 	}
-	if err := c.d.fwEngine.TempAllowIP(args.IP, reason, firewall.SourceCLI, timeout); err != nil {
+	var pending firewall.PendingAudit
+	if err := pending.Settle(c.d.fwEngine.TempAllowIP(args.IP, reason, firewall.SourceCLI, timeout)); err != nil {
 		return nil, fmt.Errorf("tempallow %s: %w", args.IP, err)
 	}
 	return control.FirewallAckResult{
-		Message: fmt.Sprintf("Temp-allowed %s for %s - %s", args.IP, timeout, reason),
+		Message: fmt.Sprintf("Temp-allowed %s for %s - %s", args.IP, timeout, reason) + auditSuffix(pending, blockop.AuditPendingWarning),
 	}, nil
 }

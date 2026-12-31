@@ -61,9 +61,6 @@ func TestRemoveBlockActionRows(t *testing.T) {
 	if removed, err = e.RemoveBlockActionRows([]string{"act_failed", "act_retired"}); err != nil || removed != 0 || writes != 1 {
 		t.Fatalf("repeat = %d, %v with %d writes; want nothing", removed, err, writes)
 	}
-	if _, err = (&Engine{statePath: t.TempDir(), cfg: &FirewallConfig{}, lifecycle: &Lifecycle{}}).RemoveBlockActionRows([]string{"act_failed"}); err == nil {
-		t.Fatal("removing rows of a durable state succeeded")
-	}
 }
 
 // A failed write removes nothing: the rows stay held back, unreported, and

@@ -205,28 +205,20 @@ func (s *Server) apiThreatWhitelistIP(w http.ResponseWriter, r *http.Request) {
 	// matched nothing and still answered 200.
 	req.IP = parsedIP.String()
 
-	actions, releaseErr := s.releaseIP(req.IP, ipRelease{allow: releaseAllow, reason: "CSM whitelist: customer IP"})
+	actions, pending, releaseErr := s.releaseIP(req.IP, ipRelease{allow: releaseAllow, reason: "CSM whitelist: customer IP"})
 
-	warning := ""
-	if s.blocker != nil {
-		warning = s.coveringSubnetWarning(req.IP)
-	}
+	res := blockop.Result{IP: req.IP, AuditPending: pending, CoveringSubnet: blockop.CoveringSubnet(s.blocker, req.IP)}
 	detail := "permanent whitelist"
-	if warning != "" {
-		detail += "; " + warning
+	if res.CoveringSubnet != "" {
+		detail += "; " + blockop.SubnetWarning(res.CoveringSubnet)
 	}
 	s.auditLog(r, "whitelist_ip", req.IP, detail)
 	if releaseErr != nil {
-		writeJSONError(w, "IP action incomplete: "+releaseErr.Error(), http.StatusInternalServerError)
+		writeFirewallActionError(w, "IP action incomplete: "+releaseErr.Error(), pending)
 		return
 	}
-	resp := map[string]interface{}{
-		"ip":      req.IP,
-		"actions": actions,
-	}
-	if warning != "" {
-		resp["warning"] = warning
-	}
+	resp := operatorActionReply(res)
+	resp["actions"] = actions
 	writeOK(w, resp)
 }
 
@@ -274,10 +266,11 @@ func (s *Server) apiThreatUnwhitelistIP(w http.ResponseWriter, r *http.Request) 
 		}
 		tdb.RemoveWhitelist(req.IP)
 	}
+	var pending firewall.PendingAudit
 	// Also remove from firewall allow list
 	if s.blocker != nil {
 		if remover, ok := s.blocker.(allowRemover); ok {
-			if err := remover.RemoveAllowIP(req.IP); err != nil {
+			if err := pending.Settle(remover.RemoveAllowIP(req.IP)); err != nil {
 				unlock()
 				s.auditLog(r, "unwhitelist_ip_failed", req.IP, err.Error())
 				writeJSONError(w, "Remove firewall allow rule: "+err.Error(), http.StatusInternalServerError)
@@ -288,7 +281,7 @@ func (s *Server) apiThreatUnwhitelistIP(w http.ResponseWriter, r *http.Request) 
 
 	unlock()
 	s.auditLog(r, "unwhitelist_ip", req.IP, "removed from runtime whitelist and firewall allow list")
-	writeOK(w, map[string]interface{}{"ip": req.IP})
+	writeOK(w, withAuditWarning(map[string]interface{}{"ip": req.IP}, pending))
 }
 
 // manualBlockTTL is the lifetime of the Web UI "Block (24h)" action. The
@@ -411,15 +404,16 @@ const (
 
 // releaseIP lets one address go as releaseIPLocked does and then flushes its
 // cPHulk login history, outside the action lock.
-func (s *Server) releaseIP(ip string, rel ipRelease) ([]string, error) {
+func (s *Server) releaseIP(ip string, rel ipRelease) ([]string, firewall.PendingAudit, error) {
 	unlock := s.lockThreatActions()
 	defer unlock()
-	actions, _, err := s.releaseIPLocked(ip, rel)
+	var pending firewall.PendingAudit
+	actions, _, err := s.releaseIPLocked(ip, rel, &pending)
 	unlock()
 	if flushCphulk(ip) == nil {
 		actions = append(actions, "flushed cPanel login history")
 	}
-	return actions, err
+	return actions, pending, err
 }
 
 // releaseIPLocked is the shared tail of whitelist, temporary whitelist, clear
@@ -431,18 +425,18 @@ func (s *Server) releaseIP(ip string, rel ipRelease) ([]string, error) {
 // cleanup error from a failed release. Only completed releases get undo.
 // The caller holds the operator lock and flushes cPHulk's login history
 // after releasing it.
-func (s *Server) releaseIPLocked(ip string, rel ipRelease) ([]string, bool, error) {
+func (s *Server) releaseIPLocked(ip string, rel ipRelease, pending *firewall.PendingAudit) ([]string, bool, error) {
 	var actions []string
 	var failures []error
 	hours := int(rel.ttl / time.Hour)
 	err := checks.ForgetNetblockHistory(s.cfg.StatePath, ip, func() bool {
 		if rel.bulk != nil {
-			if err := s.bulkWhitelistIP(ip, rel.bulk); err != nil {
+			if err := s.bulkWhitelistIP(ip, rel.bulk, pending); err != nil {
 				failures = append(failures, err)
 				return false
 			}
 		} else if s.blocker != nil {
-			if err := s.blocker.UnblockIP(ip); err == nil {
+			if err := pending.Settle(s.blocker.UnblockIP(ip)); err == nil {
 				actions = append(actions, "unblocked from firewall")
 			} else {
 				failures = append(failures, fmt.Errorf("unblock firewall: %w", err))
@@ -450,7 +444,7 @@ func (s *Server) releaseIPLocked(ip string, rel ipRelease) ([]string, bool, erro
 			switch rel.allow {
 			case releaseAllow:
 				if allower, ok := s.blocker.(ipAllower); ok {
-					if err := allower.AllowIP(ip, rel.reason, firewall.SourceWhitelist); err == nil {
+					if err := pending.Settle(allower.AllowIP(ip, rel.reason, firewall.SourceWhitelist)); err == nil {
 						actions = append(actions, "added to firewall allow list")
 					} else {
 						failures = append(failures, fmt.Errorf("allow in firewall: %w", err))
@@ -458,7 +452,7 @@ func (s *Server) releaseIPLocked(ip string, rel ipRelease) ([]string, bool, erro
 				}
 			case releaseTempAllow:
 				if allower, ok := s.blocker.(ipTempAllower); ok {
-					if err := allower.TempAllowIP(ip, rel.reason, firewall.SourceWhitelist, rel.ttl); err == nil {
+					if err := pending.Settle(allower.TempAllowIP(ip, rel.reason, firewall.SourceWhitelist, rel.ttl)); err == nil {
 						actions = append(actions, fmt.Sprintf("temp allowed in firewall for %dh", hours))
 					} else {
 						failures = append(failures, fmt.Errorf("temporarily allow in firewall: %w", err))
@@ -521,17 +515,17 @@ func (s *Server) apiThreatClearIP(w http.ResponseWriter, r *http.Request) {
 	// matched nothing and still answered 200.
 	req.IP = parsedIP.String()
 
-	actions, releaseErr := s.releaseIP(req.IP, ipRelease{})
+	actions, pending, releaseErr := s.releaseIP(req.IP, ipRelease{})
 
 	s.auditLog(r, "clear_ip", req.IP, "unblock & clear")
 	if releaseErr != nil {
-		writeJSONError(w, "IP action incomplete: "+releaseErr.Error(), http.StatusInternalServerError)
+		writeFirewallActionError(w, "IP action incomplete: "+releaseErr.Error(), pending)
 		return
 	}
-	writeOK(w, map[string]interface{}{
+	writeOK(w, withAuditWarning(map[string]interface{}{
 		"ip":      req.IP,
 		"actions": actions,
-	})
+	}, pending))
 }
 
 // POST /api/v1/threat/temp-whitelist-ip - whitelist for a specified duration.
@@ -566,18 +560,18 @@ func (s *Server) apiThreatTempWhitelistIP(w http.ResponseWriter, r *http.Request
 	}
 
 	ttl := time.Duration(req.Hours) * time.Hour
-	actions, releaseErr := s.releaseIP(req.IP, ipRelease{allow: releaseTempAllow, ttl: ttl, reason: "CSM temp whitelist"})
+	actions, pending, releaseErr := s.releaseIP(req.IP, ipRelease{allow: releaseTempAllow, ttl: ttl, reason: "CSM temp whitelist"})
 
 	s.auditLog(r, "temp_whitelist_ip", req.IP, fmt.Sprintf("%dh temp whitelist", req.Hours))
 	if releaseErr != nil {
-		writeJSONError(w, "IP action incomplete: "+releaseErr.Error(), http.StatusInternalServerError)
+		writeFirewallActionError(w, "IP action incomplete: "+releaseErr.Error(), pending)
 		return
 	}
-	writeOK(w, map[string]interface{}{
+	writeOK(w, withAuditWarning(map[string]interface{}{
 		"ip":               req.IP,
 		"duration_seconds": ttl.Seconds(),
 		"actions":          actions,
-	})
+	}, pending))
 }
 
 // whitelistPriorState holds what an address had before a whitelist, for its
@@ -602,11 +596,11 @@ func (prior *whitelistPriorState) allowChange(ip string) (before *firewall.Allow
 	return before, after
 }
 
-func (s *Server) bulkWhitelistIP(ip string, prior *whitelistPriorState) error {
+func (s *Server) bulkWhitelistIP(ip string, prior *whitelistPriorState, pending *firewall.PendingAudit) error {
 	if err := checkThreat(ip, prior.threats); err != nil {
 		return err
 	}
-	if err := s.applyBulkAllow(ip, prior); err != nil {
+	if err := s.applyBulkAllow(ip, prior, pending); err != nil {
 		return fmt.Errorf("allow in firewall: %w", err)
 	}
 	tdb := checks.GetThreatDB()
@@ -633,11 +627,11 @@ func (s *Server) bulkWhitelistIP(ip string, prior *whitelistPriorState) error {
 	// decision takes precedence even if the evidence write failed.
 	before, after := prior.allowChange(ip)
 	payload := undoPayloadIPs{BlockSnapshot: true, ExpectedAllows: map[string][]firewall.AllowedEntry{ip: after}}
-	if undoErr := s.restoreWhitelistAllow(ip, payload, before); undoErr != nil {
+	if undoErr := pending.Settle(s.restoreWhitelistAllow(ip, payload, before)); undoErr != nil {
 		return fmt.Errorf("%w (restoring allow: %w)", err, undoErr)
 	}
 	if block := unexpiredBlock(prior.blocks, ip); block != nil {
-		if undoErr := s.restoreBlock(ip, nil, block); undoErr != nil {
+		if undoErr := pending.Settle(s.restoreBlock(ip, nil, block)); undoErr != nil {
 			return fmt.Errorf("%w (restoring block: %w)", err, undoErr)
 		}
 	}
@@ -647,14 +641,14 @@ func (s *Server) bulkWhitelistIP(ip string, prior *whitelistPriorState) error {
 // The daemon can change an address while earlier members of the batch are
 // being handled. Use the same conditional mutations as undo so the snapshot
 // we save is exactly the state we replaced.
-func (s *Server) applyBulkAllow(ip string, prior *whitelistPriorState) error {
+func (s *Server) applyBulkAllow(ip string, prior *whitelistPriorState, pending *firewall.PendingAudit) error {
 	if s.blocker == nil {
 		return nil
 	}
 	before := blockPointer(prior.blocks, ip)
 	guarded, ok := s.blocker.(allowRestorer)
 	if before != nil || !ok {
-		if err := s.restoreBlock(ip, before, nil); err != nil {
+		if err := pending.Settle(s.restoreBlock(ip, before, nil)); err != nil {
 			return err
 		}
 	}
@@ -665,9 +659,9 @@ func (s *Server) applyBulkAllow(ip string, prior *whitelistPriorState) error {
 	} else if allower, available := s.blocker.(ipAllower); available {
 		err = allower.AllowIP(ip, bulkWhitelistReason, firewall.SourceWhitelist)
 	}
-	if err != nil {
+	if err = pending.Settle(err); err != nil {
 		if block := unexpiredBlock(prior.blocks, ip); block != nil {
-			if restoreErr := s.restoreBlock(ip, nil, block); restoreErr != nil {
+			if restoreErr := pending.Settle(s.restoreBlock(ip, nil, block)); restoreErr != nil {
 				return fmt.Errorf("%w (restoring block: %w)", err, restoreErr)
 			}
 		}
@@ -805,22 +799,27 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 	succeeded := make([]string, 0, len(req.IPs))
 	var removedThreats []undoThreatRow
 	var undoFailures []error
+	var pending firewall.PendingAudit
+	var snapshotErr error
 	expectedThreats := make(map[string]time.Time)
 	for _, ipStr := range ips {
 		switch {
 		case blockAction:
 			// Mirror the single-IP block flow.
 			// Operator-initiated bulk block: bypass auto_response.dry_run gate.
-			before, after, err := s.blockIPForUndo(ipStr, blockReason, blockTTL)
+			snapshot, err := s.blockIPForUndo(ipStr, blockReason, blockTTL, &pending)
 			if err != nil {
 				warnings = append(warnings, ipStr+": "+err.Error())
 				continue
 			}
-			if before != nil {
-				priorBlocks[ipStr] = *before
+			if snapshot.readErr != nil && snapshotErr == nil {
+				snapshotErr = fmt.Errorf("read firewall state for %s: %w", ipStr, snapshot.readErr)
 			}
-			if after != nil {
-				expectedBlocks[ipStr] = *after
+			if snapshot.before != nil {
+				priorBlocks[ipStr] = *snapshot.before
+			}
+			if snapshot.after != nil {
+				expectedBlocks[ipStr] = *snapshot.after
 			}
 			if err := invalidateIPUndo(ipStr); err != nil {
 				undoFailures = append(undoFailures, err)
@@ -854,7 +853,7 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 			// restore it exactly, preserving source/expiry, instead of
 			// leaving a whitelisted attacker with no threat record.
 			row, hadThreat := captureUndoThreatRow(ipStr, false)
-			_, applied, err := s.releaseIPLocked(ipStr, ipRelease{allow: releaseAllow, bulk: &priorState})
+			_, applied, err := s.releaseIPLocked(ipStr, ipRelease{allow: releaseAllow, bulk: &priorState}, &pending)
 			if err != nil {
 				warnings = append(warnings, ipStr+": "+err.Error())
 			}
@@ -888,7 +887,11 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var undoToken string
-	if count > 0 {
+	// The token covers the whole batch. Without every snapshot an undo
+	// could mistake a later firewall decision for the one we just made.
+	if snapshotErr != nil {
+		warnings = append(warnings, "undo unavailable: "+snapshotErr.Error())
+	} else if count > 0 {
 		inverse := undoInverseThreatBlock
 		summary := fmt.Sprintf("Blocked %d IPs", count)
 		action := "threat_bulk_block"
@@ -937,6 +940,11 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 		"count":     count,
 		"permanent": permanent,
 		"warnings":  warnings,
+	}
+	// Only the address failures belong in the error. A rollback can have
+	// applied even when no requested action completed.
+	if pending {
+		fields["warnings"] = append(warnings, blockop.BatchAuditPendingWarning)
 	}
 	if count == 0 {
 		// No address completed: an error, with each address's reason.

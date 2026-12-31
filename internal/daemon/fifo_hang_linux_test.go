@@ -117,6 +117,7 @@ func TestReportedFileSwappedForFIFODoesNotStallDispatch(t *testing.T) {
 			t.Run(check+"/"+name, func(t *testing.T) {
 				h := newHtaccessCleanHost(t)
 				h.d.cfg.AutoResponse.QuarantineFiles = true
+				h.d.cfg.AutoResponse.DryRun = new(false)
 				path := filepath.Join(filepath.Dir(h.path), name)
 				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 					t.Fatal(err)

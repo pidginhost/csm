@@ -39,6 +39,17 @@ func TestPHPContentAnalysisCostIsBounded(t *testing.T) {
 		"\"${/*",
 		"\"${#\n#",
 		"<<<A\n${",
+		"$_GET[a](",
+		"$a=$_GET[",
+		"$a=$a?$a:",
+		"$a=(((",
+		"($a)(",
+		"$a[$a",
+		"$a.=$_GET[1].",
+		"foreach($_GET as $a)$a(",
+		"function(){$a=",
+		"`{$a[`$a",
+		"array_map($a?",
 	} {
 		src := gates + strings.Repeat(shape, phpContentFloodSize()/len(shape))
 		start := time.Now()

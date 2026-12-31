@@ -532,6 +532,12 @@ function afterIPAction(ip) {
     if (lookupIP === ip) loadIPLookup(ip);
 }
 
+function toastIPAction(done, data) {
+    var msg = done + '\n\nActions: ' + (data.actions || []).join(', ');
+    if (data.warning) CSM.toast(msg + '\n\n' + data.warning, 'warning');
+    else CSM.toast(msg, 'success');
+}
+
 // blockIP blocks for 24 hours by default. A permanent block is a separate,
 // explicitly confirmed operator action: it never expires in the firewall and
 // keeps the IP in the threat database for good.
@@ -544,19 +550,19 @@ function blockIP(ip, permanent) {
     return CSM.confirm(question, { danger: true, okLabel: 'Block' }).then(function() {
         return CSM.post(url,{ip:ip}).then(function(data){
             if(data.error){CSM.toast('Error: '+data.error,'error');return;}
-            var msg=done+'\n\nActions: '+(data.actions||[]).join(', ');
-            if(data.warning)CSM.toast(msg+'\n\n'+data.warning,'warning');
-            else CSM.toast(msg,'success');
+            toastIPAction(done, data);
             afterIPAction(ip);
         }).catch(function(e){CSM.toast(CSM.errorText(e),'error')});
     }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
 }
 
+// Clear and whitelist wait for cPHulk after changing the firewall.
+// The default timeout can lose the result before cPHulk finishes.
 function clearIP(ip) {
     CSM.confirm('Unblock & Clear '+ip+'?\n\nThis will unblock and remove from all databases, but will NOT whitelist.\nThe IP can be re-blocked if it triggers detections again.\n\nUse this for dynamic IP customers.').then(function() {
-        CSM.post('/api/v1/threat/clear-ip',{ip:ip}).then(function(data){
+        CSM.post('/api/v1/threat/clear-ip',{ip:ip}, { timeoutMs: 0 }).then(function(data){
             if(data.error){CSM.toast('Error: '+data.error,'error');return;}
-            CSM.toast('IP '+ip+' cleared.\n\nActions: '+(data.actions||[]).join(', '),'success');
+            toastIPAction('IP '+ip+' cleared.', data);
             afterIPAction(ip);
         }).catch(function(e){CSM.toast(CSM.errorText(e),'error')});
     }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
@@ -566,9 +572,9 @@ function tempWhitelistIP(ip) {
     CSM.prompt('Temp whitelist '+ip+' for how many hours?','24').then(function(hours) {
         hours=Number.parseInt(hours,10);
         if(Number.isNaN(hours)||hours<1){CSM.toast('Invalid number of hours','warning');return;}
-        CSM.post('/api/v1/threat/temp-whitelist-ip',{ip:ip,hours:hours}).then(function(data){
+        CSM.post('/api/v1/threat/temp-whitelist-ip',{ip:ip,hours:hours}, { timeoutMs: 0 }).then(function(data){
             if(data.error){CSM.toast('Error: '+data.error,'error');return;}
-            CSM.toast('IP '+ip+' temp-whitelisted for '+CSM.formatDuration(data.duration_seconds)+'.\n\nActions: '+(data.actions||[]).join(', '),'success');
+            toastIPAction('IP '+ip+' temp-whitelisted for '+CSM.formatDuration(data.duration_seconds)+'.', data);
             afterIPAction(ip);
         }).catch(function(e){CSM.toast(CSM.errorText(e),'error')});
     }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
@@ -576,11 +582,9 @@ function tempWhitelistIP(ip) {
 
 function whitelistIP(ip) {
     CSM.confirm('Permanently whitelist '+ip+'?\n\nUse this only for static IPs (offices, dedicated servers).\nFor dynamic IPs, use "Temp Whitelist" instead.\n\nThis will:\n- Unblock from firewall\n- Add to permanent allow list\n- Remove from all threat databases\n- Never flag this IP again', { danger: true, okLabel: 'Whitelist' }).then(function() {
-        CSM.post('/api/v1/threat/whitelist-ip',{ip:ip}).then(function(data){
+        CSM.post('/api/v1/threat/whitelist-ip',{ip:ip}, { timeoutMs: 0 }).then(function(data){
             if(data.error){CSM.toast('Error: '+data.error,'error');return;}
-            var msg='IP '+ip+' permanently whitelisted.\n\nActions: '+(data.actions||[]).join(', ');
-            if(data.warning)CSM.toast(msg+'\n\n'+data.warning,'warning');
-            else CSM.toast(msg,'success');
+            toastIPAction('IP '+ip+' permanently whitelisted.', data);
             afterIPAction(ip);
         }).catch(function(e){CSM.toast(CSM.errorText(e),'error')});
     }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
@@ -622,6 +626,13 @@ function updateBulkButtons() {
     attackerBulk().refresh();
 }
 
+function showBulkFailure(err) {
+    // The address errors also appear in the summary, but only the list
+    // includes warnings about changes made while restoring earlier rules.
+    var warnings = err.body && err.body.warnings;
+    CSM.toast(warnings && warnings.length ? warnings.join('\n') : CSM.errorText(err), 'error');
+}
+
 // Bulk block. The permanent variant is its own button and its own confirm so
 // a 24h block is never turned into a permanent one by a stray click.
 function bulkBlock(permanent) {
@@ -636,14 +647,14 @@ function bulkBlock(permanent) {
         'Block ' + ips.length + ' IP(s) for 24 hours?\n\nThis will block them in the firewall and add them to the threat database for the same 24 hours. Permanent and longer blocks are skipped; unblock them explicitly before changing their lifetime.';
     var label = permanent ? 'Permanently blocked ' : 'Blocked ';
     return CSM.confirm(question, { danger: true, okLabel: 'Block' }).then(function() {
-        return CSM.post('/api/v1/threat/bulk-action', { ips: ips, action: permanent ? 'block_permanent' : 'block' }).then(function(data) {
+        return CSM.post('/api/v1/threat/bulk-action', { ips: ips, action: permanent ? 'block_permanent' : 'block' }, { timeoutMs: 0 }).then(function(data) {
             if (data.error) { CSM.toast('Error: ' + data.error, 'error'); return; }
             if (data.count > 0) CSM.toast(data.count + ' IP(s) blocked successfully', 'success');
             if (data.warnings && data.warnings.length) CSM.toast(data.warnings.join('\n'), 'warning');
             if (data.undo_token) CSM.undo.offer({ token: data.undo_token, label: label + data.count + ' IP(s)' });
             loadThreatStats();
             loadTopAttackers();
-        }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
+        }).catch(showBulkFailure);
     }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
 }
 
@@ -664,14 +675,14 @@ document.getElementById('bulk-whitelist-btn').addEventListener('click', function
         return;
     }
     CSM.confirm('Permanently whitelist ' + ips.length + ' IP(s)?\n\nThis will unblock from firewall, add to allow list, and remove from all threat databases.', { danger: true, okLabel: 'Whitelist' }).then(function() {
-        CSM.post('/api/v1/threat/bulk-action', { ips: ips, action: 'whitelist' }).then(function(data) {
+        CSM.post('/api/v1/threat/bulk-action', { ips: ips, action: 'whitelist' }, { timeoutMs: 0 }).then(function(data) {
             if (data.error) { CSM.toast('Error: ' + data.error, 'error'); return; }
             CSM.toast(data.count + ' IP(s) whitelisted successfully', 'success');
             if (data.warnings && data.warnings.length) CSM.toast(data.warnings.join('\n'), 'warning');
             if (data.undo_token) CSM.undo.offer({ token: data.undo_token, label: 'Whitelisted ' + data.count + ' IP(s)' });
             loadThreatStats();
             loadTopAttackers();
-        }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
+        }).catch(showBulkFailure);
     }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
 });
 

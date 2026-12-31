@@ -83,7 +83,11 @@ CSM.delete = function(url, body) {
 // errorText is the text of a caught failure. String(err) starts with
 // "Error: ", which reads as "Error: Error: ..." after a page's own prefix.
 CSM.errorText = function(err) {
-    if (err && typeof err.message === 'string' && err.message) return err.message;
+    if (err && typeof err.message === 'string' && err.message) {
+        // A later failure can carry a warning about an earlier, completed step.
+        if (err.body && err.body.warning) return err.message + '; ' + err.body.warning;
+        return err.message;
+    }
     if (typeof err === 'string' && err) return err;
     return 'request failed';
 };

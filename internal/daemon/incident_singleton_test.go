@@ -557,7 +557,8 @@ func TestIncidentCorrelatorKeepsVerifiedContainmentWhenAuditPending(t *testing.T
 					t.Fatal("triggering incident missing")
 				}
 				out := finishLog()
-				if !strings.Contains(out, result.err.Error()) || result.want && strings.Contains(out, "block failed") {
+				if strings.Count(out, result.err.Error()) != 1 || errors.Is(result.err, firewall.ErrActionAuditPending) &&
+					(strings.Contains(out, "block failed") || strings.Count(out, "audit delivery pending") != 1) {
 					t.Fatalf("outcome degradation was not reported accurately: %q", out)
 				}
 			})

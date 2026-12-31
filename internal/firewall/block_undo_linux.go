@@ -2,13 +2,17 @@
 
 package firewall
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // BlockIPForUndo captures both sides of a Web UI bulk block under the
 // mutation lock. A later CLI decision must never become part of this undo.
 func (e *Engine) BlockIPForUndo(ip, reason string, ttl time.Duration) (before, after *BlockedEntry, resultErr error) {
+	op := &journalOp{}
 	defer func() {
-		if e.shouldLegacyOutcome(resultErr) {
+		if !op.done() {
 			recordBlockOutcome(ip, reason, SourceWebUI, ttl, BlockOutcomeLive, resultErr, true, "")
 		}
 	}()
@@ -20,41 +24,39 @@ func (e *Engine) BlockIPForUndo(ip, reason string, ttl time.Duration) (before, a
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	state := e.loadStateFile()
-	if e.stateReadErr != nil {
-		return nil, nil, e.stateReadErr
-	}
 	if entry, exists := blockedStateEntry(state, ip); exists {
 		before = &entry
 	}
 	_, err = e.blockIPRequestLocked(ip, reason, ttl, false, false,
-		ActionRequest{Operation: "block", Target: ip, Reason: reason, Source: SourceWebUI, TTL: ttl}, nil, true, nil)
-	if err != nil {
+		ActionRequest{Operation: "block", Target: ip, Reason: reason, Source: SourceWebUI, TTL: ttl, op: op}, true, nil)
+	if err != nil && !errors.Is(err, ErrActionAuditPending) {
 		return nil, nil, err
 	}
 	state = e.loadStateFile()
 	entry, _ := blockedStateEntry(state, ip)
-	return before, &entry, nil
+	return before, &entry, err
 }
 
 // UnblockIPForUndo captures the removed block in the same critical section.
 func (e *Engine) UnblockIPForUndo(ip string) (before *BlockedEntry, resultErr error) {
-	defer func() { e.legacyFirewallFailure("unblock", ip, "", "", 0, resultErr) }()
+	op := &journalOp{}
+	defer func() { e.legacyFirewallFailure(op, "unblock", ip, "", "", 0, resultErr) }()
 	canonical, err := canonicalFirewallIP(ip)
 	if err != nil {
 		return nil, err
 	}
 	ip = canonical
-	defer func() { e.released(ip, ReleaseOperator, resultErr) }()
+	defer func() { e.released(ip, ReleaseOperator, resultErr, op) }()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	state := e.loadStateFile()
-	if e.stateReadErr != nil {
-		return nil, e.stateReadErr
-	}
 	if entry, exists := blockedStateEntry(state, ip); exists {
 		before = &entry
 	}
-	if err := e.unblockIPLocked(ip); err != nil {
+	if err := e.unblockIPLocked(ip, op); err != nil {
+		if errors.Is(err, ErrActionAuditPending) {
+			return before, err
+		}
 		return nil, err
 	}
 	return before, nil
@@ -65,15 +67,16 @@ func (e *Engine) UnblockIPForUndo(ip string) (before *BlockedEntry, resultErr er
 func (e *Engine) RestoreBlockIfUnchanged(ip string, expected, prior *BlockedEntry) (resultErr error) {
 	var action, reason string
 	var duration time.Duration
+	op := &journalOp{}
 	defer func() {
 		switch action {
 		case "block":
-			if e.shouldLegacyOutcome(resultErr) {
+			if !op.done() {
 				recordBlockOutcome(ip, reason, SourceWebUI, duration, BlockOutcomeLive, resultErr, true, "")
 			}
 		case "unblock":
-			e.legacyFirewallFailure("unblock", ip, "", "", 0, resultErr)
-			e.released(ip, ReleaseOperator, resultErr)
+			e.legacyFirewallFailure(op, "unblock", ip, "", "", 0, resultErr)
+			e.released(ip, ReleaseOperator, resultErr, op)
 		}
 	}()
 	canonical, err := canonicalFirewallIP(ip)
@@ -84,9 +87,6 @@ func (e *Engine) RestoreBlockIfUnchanged(ip string, expected, prior *BlockedEntr
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	state := e.loadStateFile()
-	if e.stateReadErr != nil {
-		return e.stateReadErr
-	}
 	current, exists := blockedStateEntry(state, ip)
 	if exists != (expected != nil) || (exists && !SameBlockedEntry(current, *expected)) {
 		return ErrBlockChanged
@@ -121,7 +121,7 @@ func (e *Engine) RestoreBlockIfUnchanged(ip string, expected, prior *BlockedEntr
 			spray := prior.LoginSpray && prior.Automatic
 			_, err := e.blockIPRequestLocked(ip, prior.Reason, ttl, false, false,
 				ActionRequest{Operation: "block", Target: ip, Reason: prior.Reason, Source: SourceWebUI, TTL: ttl,
-					Automatic: spray, LoginSpray: spray}, nil, false, prior)
+					Automatic: spray, LoginSpray: spray, op: op}, false, prior)
 			return err
 		}
 	}
@@ -129,7 +129,7 @@ func (e *Engine) RestoreBlockIfUnchanged(ip string, expected, prior *BlockedEntr
 		return nil
 	}
 	action = "unblock"
-	return e.unblockIPLocked(ip)
+	return e.unblockIPLocked(ip, op)
 }
 
 type allowUndo struct {
@@ -154,9 +154,6 @@ func (e *Engine) RestoreAllowIfUnchanged(ip, source string, expected []AllowedEn
 
 func (e *Engine) checkAllowUndoLocked(ip string, expected []AllowedEntry) error {
 	state := e.loadStateFile()
-	if e.stateReadErr != nil {
-		return e.stateReadErr
-	}
 	if _, blocked := blockedStateEntry(state, ip); blocked {
 		return ErrBlockChanged
 	}

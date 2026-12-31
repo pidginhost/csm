@@ -295,6 +295,7 @@ func TestNewHtaccessDetectorsApplyAndAutoClean(t *testing.T) {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.CleanHtaccess = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

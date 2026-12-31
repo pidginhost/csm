@@ -49,6 +49,7 @@ func wpCronMigrateConfig() *config.Config {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.FixWPCron = true
+	cfg.AutoResponse.DryRun = new(false)
 	cfg.Performance.WPCronFix.IntervalMinutes = 15
 	cfg.Performance.WPCronFix.PHPBin = "/usr/local/bin/php"
 	return cfg

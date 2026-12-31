@@ -3,6 +3,8 @@ package mime
 import (
 	"encoding/base64"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -316,6 +318,87 @@ func TestParseEximHeaderDataReconstructsMultiDigitFoldedHeader(t *testing.T) {
 	}
 	if hdrs.Get("Subject") != want {
 		t.Errorf("MIME Subject length = %d, want %d", len(hdrs.Get("Subject")), len(want))
+	}
+}
+
+// eximVariable is an ACL variable as Exim stores it: its length on the option
+// line and the value, which can hold any text, below it.
+func eximVariable(option, value string) string {
+	return fmt.Sprintf("%s _report %d\n%s\n", option, len(value), value)
+}
+
+func TestParseEximHeaderDataIncompleteVariable(t *testing.T) {
+	for _, length := range []string{"500", fmt.Sprint(math.MaxInt), "9999999999999999999999999999"} {
+		data := "id-H\nuser 100 100\n<>\n0 0\n-aclm _x " + length + "\n\n" + eximStoredHeader(' ', "Subject: variable\n")
+		env, hdrs := parseEximHeaderData([]byte(data))
+		if !env.incomplete || len(hdrs) != 0 {
+			t.Errorf("length %s: incomplete = %v, headers = %v, want an incomplete envelope only", length, env.incomplete, hdrs)
+		}
+	}
+}
+
+func TestParseEximHeaderDataSkipsVariableText(t *testing.T) {
+	const forged = "012  Subject: forged\n026  Content-Type: text/plain\n"
+	for name, options := range map[string]string{
+		"none":             "",
+		"empty line":       eximVariable("-aclm", "spam report\n\n"+forged),
+		"tainted":          eximVariable("--aclc", "\n"+forged),
+		"quoted tainted":   eximVariable("--(smtp)aclm", "\n"+forged),
+		"line ends":        eximVariable("-aclm", "a\r\n\r\n"+forged),
+		"option in a text": eximVariable("-aclm", "-aclm _x 900\n\n"+forged),
+		"empty value":      eximVariable("-aclm", ""),
+		"two":              eximVariable("-aclm", "\n"+forged) + eximVariable("-aclc", "\n\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, hdrs := parseEximHeaderData([]byte("id-H\nuser 100 100\n<user@example.com>\n0 0\n" + options + "-local\n1\nrcpt@example.com\n\n" +
+				eximStoredHeader(' ', "Subject: real\n") +
+				eximStoredHeader(' ', "Content-Type: multipart/mixed; boundary=b\n")))
+			if env.incomplete || env.subject != "real" {
+				t.Errorf("incomplete = %v, Subject = %q, want the subject of the message", env.incomplete, env.subject)
+			}
+			if got := hdrs.Values("Content-Type"); len(got) != 1 || got[0] != "multipart/mixed; boundary=b" {
+				t.Errorf("Content-Type = %q, want the one of the message", got)
+			}
+		})
+	}
+}
+
+// An empty line in the text of a part, or in a variable of the envelope, ends
+// neither the part nor the envelope.
+func TestParseSpoolMessageKeepsPartsWithEmptyLines(t *testing.T) {
+	const body = "--b\r\nContent-Type: text/plain\r\n\r\nHello\r\n\r\nWorld\r\n" +
+		"--b\r\nContent-Type: application/octet-stream; name=a.bin\r\n\r\none\r\n\r\ntwo\r\n--b--\r\n"
+	for name, variable := range map[string]string{
+		"ordinary message": "",
+		"variable":         eximVariable("-aclm", "\n026  Content-Type: text/plain\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			hPath, dPath := buildEximSpool(t, "multipart/mixed; boundary=b", body)
+			header, err := os.ReadFile(hPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const option = "-body_linecount 1\n"
+			if !strings.Contains(string(header), option) {
+				t.Fatal("test setup: no option line")
+			}
+			if writeErr := os.WriteFile(hPath, []byte(strings.Replace(string(header), option, variable+option, 1)), 0600); writeErr != nil {
+				t.Fatal(writeErr)
+			}
+			result, err := ParseSpoolMessage(hPath, dPath, DefaultLimits())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer result.Close()
+			if result.Partial || result.Subject != "archive test" || len(result.Parts) != 1 {
+				t.Fatalf("result = %+v, want one attachment", result)
+			}
+			part := result.Parts[0]
+			data, err := io.ReadAll(io.NewSectionReader(part.File, 0, part.Size))
+			if err != nil || part.Filename != "a.bin" || string(data) != "one\r\n\r\ntwo" {
+				t.Errorf("%s = %q, err = %v", part.Filename, data, err)
+			}
+		})
 	}
 }
 

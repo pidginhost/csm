@@ -56,7 +56,11 @@ func (e *Engine) RestoreRuleset(baseline string, restore func() error) (restoreE
 	// A failed restore command may have lost the reply after committing.
 	e.countryFiles, e.countryLoaded = nil, [sha256.Size]byte{}
 	before := loadedModules()
-	if err := restore(); err != nil {
+	act, beginErr := e.beginActionLocked(ActionRequest{Operation: "restore_ruleset", Target: "csm", Source: SourceSystem}, "", FirewallState{}, FirewallState{})
+	if beginErr != nil {
+		return beginErr, nil
+	}
+	if err := act.finish(act.flushed(restore())); err != nil {
 		return err, nil
 	}
 	// The saved rules can differ from the current configuration.

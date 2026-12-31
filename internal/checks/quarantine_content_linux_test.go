@@ -1172,6 +1172,7 @@ func TestQuarantineJudgesTheBytesItMoves(t *testing.T) {
 			})
 			cfg := &config.Config{StatePath: m.state}
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+			cfg.AutoResponse.DryRun = new(false)
 			report := reported(AutoQuarantineFiles(cfg, []alert.Finding{f}))
 			if got, err := os.ReadFile(m.path); !repair || err != nil || string(got) != repaired {
 				t.Fatalf("repaired=%t, file %.40q, %v; %s", repair, got, err, report)

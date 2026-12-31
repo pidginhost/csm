@@ -11,6 +11,25 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 )
 
+// A cache first built inside a synctest bubble crashes the test binary when a
+// later test uses it, so it exists before any test and outlives replacements.
+func TestSharedRDNSCacheOutlivesReplacements(t *testing.T) {
+	shared := directSMTPRDNSCache
+	if shared == nil {
+		t.Fatal("the shared rDNS cache was not built before the tests")
+	}
+	t.Run("replaced", func(t *testing.T) {
+		c := checks.NewRDNSCache(checks.RDNSCacheConfig{TTL: time.Minute})
+		installDirectSMTPRDNSCacheForTest(t, c)
+		if rdnsCache() != c {
+			t.Fatal("the replacement is not in use")
+		}
+	})
+	if directSMTPRDNSCache != shared || rdnsCache() != shared {
+		t.Fatal("the shared rDNS cache was not put back")
+	}
+}
+
 func TestDaemonReportsRDNSLookupSlotsWithoutResolving(t *testing.T) {
 	var calls atomic.Int32
 	c := checks.NewRDNSCache(checks.RDNSCacheConfig{

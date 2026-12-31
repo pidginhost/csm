@@ -29,7 +29,11 @@ type accountConfigRewrite struct {
 // reason; any other error refuses the change.
 func (s SiteTarget) rewriteAccountConfigFile(path string, expected os.FileInfo, rewrite func(resolved string, original []byte) ([]byte, string, error)) (rw accountConfigRewrite, result RemediationResult) {
 	audit := newCleanAction(path)
-	defer func() { audit.finish(result.Error) }()
+	defer func() {
+		if !result.suppressed {
+			audit.finish(result.Error)
+		}
+	}()
 	resolved, info, pin, err := s.resolve(path, effectiveFixRoots(fixHtaccessAllowedRoots))
 	if err != nil {
 		rw.openErr = err
@@ -69,6 +73,9 @@ func (s SiteTarget) rewriteAccountConfigFile(path string, expected os.FileInfo, 
 	audit.capture(target, original)
 	audit.rec.Result = actionlog.Refused
 	content, reason, err := rewrite(resolved, original)
+	if errors.Is(err, errFileResponseSuppressed) {
+		return rw, RemediationResult{suppressed: true}
+	}
 	if errors.Is(err, errConfigUnchanged) {
 		rw.content, rw.unchanged = original, true
 		return rw, RemediationResult{Success: true}

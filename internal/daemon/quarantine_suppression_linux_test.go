@@ -41,6 +41,7 @@ func TestInlineQuarantineHonorsSuppressions(t *testing.T) {
 				t.Cleanup(checks.SetQuarantineDirForTest(filepath.Join(root, "quarantine")))
 				cfg := &config.Config{StatePath: t.TempDir()}
 				cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+				cfg.AutoResponse.DryRun = new(false)
 				path := filepath.Join(root, "alice", "public_html", "x.php")
 				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 					t.Fatal(err)

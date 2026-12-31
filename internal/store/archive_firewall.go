@@ -11,13 +11,10 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// The durable firewall journal and its committed snapshot validate each
-// other, so they move as one unit and are never merged key by key with
-// another database's.
-func firewallDurableBucket(name string) bool {
-	switch name {
-	case firewallActionsBucket, firewallBudgetBucket, firewallAuditBucket, firewallActionIndexBucket, firewallBudgetIndexBucket,
-		firewallActionHistoryBucket, firewallMemberIndexBucket, firewallBatchMembersBucket, firewallSnapshotBucket:
+// The committed snapshot and its rows validate each other, so they move as
+// one unit and are never merged key by key with another database's.
+func firewallSnapshotUnit(name string) bool {
+	if name == firewallSnapshotBucket {
 		return true
 	}
 	for _, rows := range firewallSnapshotBuckets {
@@ -28,21 +25,10 @@ func firewallDurableBucket(name string) bool {
 	return false
 }
 
-// firewallImportJournal reports whether tx holds a durable journal or
-// snapshot. It refuses one that cannot be read or still has unresolved or
-// undelivered work: an import must not replace or carry recovery evidence.
-func firewallImportJournal(tx *bolt.Tx) (bool, error) {
-	index, err := readFirewallJournalIndex(tx)
-	if err != nil {
-		return true, err
-	}
-	if index.PendingID != "" || len(index.Audit) > 0 {
-		return true, fmt.Errorf("%w: firewall journal has outstanding work", firewall.ErrStateConflict)
-	}
+// firewallImportSnapshot reports whether tx holds a committed snapshot. It
+// refuses one that cannot be read.
+func firewallImportSnapshot(tx *bolt.Tx) (bool, error) {
 	if tx.Bucket([]byte(firewallSnapshotBucket)) == nil {
-		if index.Initialized {
-			return true, fmt.Errorf("%w: firewall journal has no snapshot", firewall.ErrStateCorrupt)
-		}
 		return false, nil
 	}
 	meta, err := readFirewallSnapshotMeta(tx)
@@ -60,7 +46,7 @@ func firewallImportJournal(tx *bolt.Tx) (bool, error) {
 }
 
 // Firewall buckets contain flat rows. Nested data must neither be copied as
-// an empty value nor silently discarded when replacing a target journal.
+// an empty value nor silently discarded when replacing a target snapshot.
 func validateFirewallImportBuckets(tx *bolt.Tx) error {
 	return tx.ForEach(func(name []byte, bucket *bolt.Bucket) error {
 		if !isFirewallBucket(string(name)) {
@@ -76,9 +62,9 @@ func validateFirewallImportBuckets(tx *bolt.Tx) error {
 }
 
 // mergeFirewallBucketsFromSnapshot copies the snapshot's fw:* buckets into
-// the target bbolt at statePath/csm.db in one transaction. A durable journal
-// in the snapshot replaces the target's as a whole; a target journal the
-// snapshot lacks is kept. Every other firewall bucket merges key by key,
+// the target bbolt at statePath/csm.db in one transaction. A firewall state
+// snapshot in the archive replaces the target's as a whole; a target's the
+// archive lacks is kept. Every other firewall bucket merges key by key,
 // keeping destination-only keys. Returns the bucket names copied.
 func mergeFirewallBucketsFromSnapshot(snapshotPath, statePath string) ([]string, error) {
 	if err := verifySnapshot(snapshotPath); err != nil {
@@ -92,9 +78,9 @@ func mergeFirewallBucketsFromSnapshot(snapshotPath, statePath string) ([]string,
 
 	var merged []string
 	err = src.View(func(stx *bolt.Tx) error {
-		incoming, archiveErr := firewallImportJournal(stx)
+		incoming, archiveErr := firewallImportSnapshot(stx)
 		if archiveErr != nil {
-			return fmt.Errorf("archive firewall journal: %w", archiveErr)
+			return fmt.Errorf("archive firewall state: %w", archiveErr)
 		}
 		if shapeErr := validateFirewallImportBuckets(stx); shapeErr != nil {
 			return shapeErr
@@ -117,9 +103,9 @@ func mergeFirewallBucketsFromSnapshot(snapshotPath, statePath string) ([]string,
 		defer func() { _ = dst.Close() }()
 		dst.NoFreelistSync = false
 		return dst.Update(func(dtx *bolt.Tx) error {
-			local, localErr := firewallImportJournal(dtx)
+			local, localErr := firewallImportSnapshot(dtx)
 			if localErr != nil {
-				return fmt.Errorf("local firewall journal: %w", localErr)
+				return fmt.Errorf("local firewall state: %w", localErr)
 			}
 			if shapeErr := validateFirewallImportBuckets(dtx); shapeErr != nil {
 				return fmt.Errorf("local firewall buckets: %w", shapeErr)
@@ -129,7 +115,7 @@ func mergeFirewallBucketsFromSnapshot(snapshotPath, statePath string) ([]string,
 				// can skip buckets after the tree changes.
 				var names [][]byte
 				if listErr := dtx.ForEach(func(name []byte, _ *bolt.Bucket) error {
-					if firewallDurableBucket(string(name)) {
+					if firewallSnapshotUnit(string(name)) {
 						names = append(names, append([]byte(nil), name...))
 					}
 					return nil
@@ -143,7 +129,7 @@ func mergeFirewallBucketsFromSnapshot(snapshotPath, statePath string) ([]string,
 				}
 			}
 			if mergeErr := stx.ForEach(func(name []byte, sb *bolt.Bucket) error {
-				if !isFirewallBucket(string(name)) || local && !incoming && firewallDurableBucket(string(name)) {
+				if !isFirewallBucket(string(name)) || local && !incoming && firewallSnapshotUnit(string(name)) {
 					return nil
 				}
 				bucket, createErr := dtx.CreateBucketIfNotExists(name)

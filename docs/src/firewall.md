@@ -222,7 +222,7 @@ csm firewall update-geoip                        # Update the lists of the block
 csm firewall cf-status                           # Show Cloudflare IP whitelist status
 ```
 
-`remove` prints every error and exits 1 if either list could not be changed. An address that is in neither list is not an error. `deny-file` and `allow-file` exit 1 when an entry failed; invalid lines are only counted. `apply-confirmed` takes 1 to 60 minutes, 3 when omitted, and refuses any other value.
+`remove` prints every error and exits 1 if either list could not be changed. An address that is in neither list is not an error. `deny-file` and `allow-file` exit 1 when an entry failed; invalid lines are only counted. CSM saves each address to disk before the next one, so a file with thousands of addresses can take several minutes. `apply-confirmed` takes 1 to 60 minutes, 3 when omitted, and refuses any other value.
 
 `csm firewall lookup` accepts any spelling of an IPv6 address. It stops with an error when it cannot read the saved firewall state. `restart` and `apply-confirmed` still report that the rules were applied, and say that the counts are unavailable.
 
@@ -788,7 +788,15 @@ Firewall changes save their intent before they change kernel rules. A failed ato
 - Expiry cleanup logs the failure and retries on a later pass.
 - DNS refreshes also retry failed removals.
 
-Do not treat an error as a successful rule change.
+If a command reports an error, check which steps took effect before retrying.
+
+### Pending audit records
+
+An audit warning means the firewall change took effect. Do not repeat it. A bulk command counts the affected addresses as successes and warns once for the batch. If a separate step such as clearing block history fails, CSM reports that error too.
+
+When a file import stops partway through, the totals and any audit warning cover the batches the daemon confirmed.
+
+The same applies to Undo in the Web UI. A pending audit does not keep the undo entry open. If CSM cannot read back a bulk block to save its undo information, the blocks still count and the page explains why Undo is unavailable.
 
 ### Unconfirmed durability
 
@@ -802,9 +810,23 @@ To recover:
 
 ### Actions with an uncertain outcome
 
-If the kernel does not answer in time, inspect the saved state and live rules before retrying a change. The production daemon does not run the [durable firewall action service](#storage-contract-preparation).
+If the kernel does not answer in time, CSM keeps the change open until it can compare the saved state with the live rules. For an address undo it checks both blocks and allows, including the time left on a block. CSM checks every ten minutes. `csm firewall restart` applies the saved state and settles open changes. CSM never replays a journal entry.
 
-Both `csm firewall actions` and `csm firewall actions resolve <id> applied|rejected [note]` return `durable firewall actions are not active` when they reach the daemon. Without an ID and outcome, `resolve` prints usage instead.
+`csm firewall actions` lists the open changes with their IDs.
+
+### Undoing a firewall change
+
+`csm action undo <id>` puts back what one block, unblock, allow or range change replaced. Find the ID with `csm actions`. Check the recorded change with `csm action show <id>`.
+
+- Restored blocks and allows keep their original end times. Address blocks follow the firewall clock. Temporary allows follow the system clock.
+- If a new block displaced another address, its old block returns only while still due. CSM leaves that address alone if it is blocked, allowed or protected, or if CSM recorded a later decision for it.
+- Port allows are saved at once and take effect after `csm firewall restart`.
+- Undo later changes first. Each undo gets its own ID. Undoing that ID counts as a new decision.
+- A pending audit warning means the undo took effect. Do not repeat it.
+
+CSM refuses an undo if the target has changed, the change has ended or the history needed to check it is missing. It also refuses to restore a block on a protected address or exceed a deny limit.
+
+A flush or ruleset apply cannot be undone. For an automatic response in the admission ledger, release the address with `csm firewall remove`.
 
 ## Details
 
@@ -814,7 +836,7 @@ This section is reference material: exact rules, edge cases and rare failure mod
 
 - Protected targets are refused before timed-block lifetime checks.
 - Subnet dry-runs validate the target before reporting a proposed block.
-- Manual requests also record safety refusals when durable action tracking is enabled.
+- Manual requests also record safety refusals.
 - Refusing to lengthen a block leaves the prior temporary block and its expiry unchanged.
 - Legacy entries for protected addresses survive reloads and can still be unblocked.
 - WAF attacker reports for link-local addresses stay visible. They advise investigating the traffic source, not a block that CSM would refuse.
@@ -907,7 +929,7 @@ Temporary IP blocks use a firewall clock that counts elapsed time and never move
 - Setting the system clock back does not add that step to block lifetimes.
 - A forward step can shorten restored blocks.
 - While the firewall clock leads system time, new blocks show expiry times that much later. Elapsed time alone does not close the lead, but a later clock correction can.
-- After a boot whose clock is far ahead of the saved time and not synchronised, only elapsed time counts until it is synchronised, or for the first minutes after boot at most. A wrong clock at boot therefore ends no temporary block. A block placed during that wait keeps its full length, but its Undo is refused once the wait is over: unblock the address instead. When the wait is over, blocks that expired while the host was down are lifted. The service starts after `time-sync.target`, so on a host that enables `systemd-time-wait-sync` or `chrony-wait` it also waits for those.
+- After a boot whose clock is far ahead of the saved time and not synchronised, only elapsed time counts until it is synchronised, or for the first minutes after boot at most. A wrong clock at boot therefore ends no temporary block. A block placed during that wait keeps its full length. After the wait, `csm action undo` uses the adjusted deadline. Web UI bulk Undo refuses a block placed during the wait. When the wait is over, blocks that expired while the host was down are lifted. The service starts after `time-sync.target`, so on a host that enables `systemd-time-wait-sync` or `chrony-wait` it also waits for those.
 - An address whose block expired while the host was down is blocked again on its next attack.
 - `csm store reset-clock` is the only thing that sets the clock back. See [Resetting the saved clock](cli.md#resetting-the-saved-clock).
 - The journal reports the first lead greater than one second once per firewall start.
@@ -931,70 +953,20 @@ The current wall clock and the admission ledger's saved clock can move the resum
 
 Older CSM versions ignore the checkpoint. If system time still trails the firewall clock at downgrade, saved temporary blocks can be restored for longer by that remaining lead.
 
-### Storage contract preparation
+### Conditional lifts and mail login spray blocks
 
-Only tests attach the durable firewall action service to the engine. This section describes the service under test. Production activation, reader cutover, migration, restore and downgrade remain open.
+A conditional lift removes a verified legacy block only while its saved row still matches the decision. An ambiguous address, an admission-owned block or an open confirmation window prevents removal. A lift keeps the address's failure history.
 
-#### What an action records
+Mail login spray blocks keep their eviction priority through restart and undo. Undo restores the original expiry. An operator replacement does not inherit the spray classification. Undoing an unblock restores the block, not the spray history the unblock cleared.
 
-- Before it changes the kernel, a firewall action records the actor, the source, the linked finding or incident, and the complete before and after state.
-- Pending intent is separate from committed state.
-- Recovery verifies target identity and expiry before it records an outcome. It does not blindly replay a mutation.
-- Repeated request IDs reuse the original action and its admission accounting.
-- Audit delivery retries use the same action ID.
-- Typed undo checks that the affected targets still match the recorded result.
+### Firewall state in the main database
 
-A conditional lift removes a verified legacy block only while its saved row still matches the decision. An ambiguous address, an admission-owned block or an open confirmation window prevents removal. A lift keeps the address's failure history. Under durable tracking, it records a lift and verifies the blocked address sets for both families.
-
-#### Recovery and operator resolution
-
-The production daemon skips durable action recovery at startup and on each maintenance tick. Only tests attach the service that enables these checks.
-
-With the service attached, the daemon checks pending actions before applying the firewall and retries on each maintenance tick. Pending actions block further changes. If the firewall fails to apply, the daemon can still list and resolve pending actions. Retrying firewall setup after resolution requires a daemon restart.
-
-The list shows each pending action and its ID. Only actions still marked `unknown` accept an operator decision. Resolution checks the kernel again. If the evidence proves the outcome, it takes precedence. Otherwise the service records the operator's decision (`applied` or `rejected`) and optional note for the action log.
-
-A storage error while saving kernel evidence stops resolution. The engine also reports a failure to refresh committed state even if it saved the outcome.
-
-#### Mail login spray blocks
-
-Mail login spray blocks keep their eviction priority through restart, durable batches and undo. Undo restores the original expiry. An operator replacement does not inherit the spray classification. Undoing an unblock restores the block, not the spray history the unblock cleared.
-
-#### How long outcomes are kept
-
-CSM retains proven outcomes for undo and review, bounded two ways:
-
-- The retention sweep drops delivered outcomes older than the findings-history setting.
-- A hard cap on retained outcomes and on their total size applies even when sweeps stay off. The size cap includes retained audit evidence.
-
-Some outcomes are exempt:
-
-- Pending actions and outcomes whose audit has not been delivered are never dropped.
-- The newest outcome also survives the hard cap, even if it alone exceeds it.
-
-Deleting an outcome ends the undo window for that action. Existing journals are indexed on their first retention operation.
-
-Hourly scan counters keep only the newest windows. After a backward clock correction, scan admission refuses pruned windows, which preserves budget safety.
-
-#### Kernel writes
-
-Applying an action writes only the entries that change, so the kernel write for one block does not grow with the size of the blocked set. Large removals use bounded messages within the same atomic update.
-
-Ranged sets are written whole because their start and end markers move together. If the kernel already expired an entry the action meant to remove, the set is rewritten instead. Both paths end at the same state.
-
-#### State storage
-
-Firewall state storage provides complete snapshot reads and revision-checked replacement using the existing database.
+The daemon reads and writes `firewall/state.json`. The main database has a format for the same state, prepared for a later move. Nothing fills it yet.
 
 - Reads preserve expired entries, original timestamps, explicit provenance, duplicate allow entries and collection order.
 - An uninitialized store, corrupt data or a failed read returns an error without usable state.
 - Rejected or rolled-back writes preserve the previous snapshot and revision.
 - An error after the transaction body succeeds reports an uncertain commit. Callers must reconcile stored state before retrying and must not assume rollback or confirmed durability.
-- Legacy bucket edits invalidate a committed snapshot and do not silently change its revision.
-- The contract does not activate runtime cutover.
+- Bucket edits outside this format invalidate a committed snapshot and do not silently change its revision.
 
-#### Metrics and benchmarks
-
-Firewall storage metrics separate write wait from transaction duration. They expose read time, pending writes, failures and snapshot batch size using fixed labels.
-
-Repeatable benchmarks exercise competing writers and local snapshot copying. Backup restore and downgrade compatibility require the later migration stage.
+Its metrics separate write wait from transaction duration. They expose read time, pending writes, failures and snapshot batch size using fixed labels.

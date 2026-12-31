@@ -125,7 +125,9 @@ func phpTokenBefore(structure string, end int) (int, string) {
 	for start > 0 && isPHPNameByte(structure[start-1]) {
 		start--
 	}
-	return last, strings.ToLower(structure[start : last+1])
+	// Callers go back by the length of the word. PHP folds only ASCII, and
+	// strings.ToLower makes invalid text longer.
+	return last, lowerASCII(structure[start : last+1])
 }
 
 var (
@@ -242,7 +244,7 @@ func phpRequestReads(code, structure string) []int {
 	if !strings.Contains(code, "$_") {
 		return reads
 	}
-	walkPHPInterpolations(code, nil, func(at int) {
+	walkPHPInterpolations(code, nil, nil, func(at int, _ byte, _ bool) {
 		if !strings.HasPrefix(code[at:], "$_") {
 			return
 		}

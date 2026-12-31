@@ -29,6 +29,9 @@ import (
 // written yet. The change must not be sent again.
 const AuditPendingWarning = "applied; its audit record is still pending"
 
+// BatchAuditPendingWarning says so once for a request with many changes.
+const BatchAuditPendingWarning = "applied; some audit records are still pending"
+
 var (
 	// ErrUnavailable means no firewall engine is running.
 	ErrUnavailable = errors.New("firewall engine not available")
@@ -62,7 +65,10 @@ type (
 	// CloudflareChecker reports whether the firewall still accepts web traffic.
 	CloudflareChecker interface{ CloudflareCovers(ip string) bool }
 	selfUnbanner      interface{ UnbanIP(ip string) error }
-	subnetCoverer     interface {
+	undoer            interface {
+		UndoJournaled(id string) (firewall.JournalRecord, error)
+	}
+	subnetCoverer interface {
 		BlockedSubnetCovering(ip string) (string, bool)
 	}
 )
@@ -74,6 +80,7 @@ var (
 	_ ForceBlocker      = (*firewall.Engine)(nil)
 	_ LifetimeKeeper    = (*firewall.Engine)(nil)
 	_ selfUnbanner      = (*firewall.Engine)(nil)
+	_ undoer            = (*firewall.Engine)(nil)
 	_ CloudflareChecker = (*firewall.Engine)(nil)
 	_ subnetCoverer     = (*firewall.Engine)(nil)
 )
@@ -134,7 +141,7 @@ type UnblockRequest struct {
 // could not be written: log them, but do not report the change as failed.
 type Result struct {
 	IP                             string // canonical spelling
-	AuditPending                   bool
+	AuditPending                   firewall.PendingAudit
 	CloudflareCovered              bool   // the block does not stop web traffic
 	CoveringSubnet                 string // still drops the released address
 	ThreatRecorded, AttackRecorded bool
@@ -187,8 +194,7 @@ func (a *Action) BlockAddress(req BlockRequest) (Result, error) {
 		return Result{}, ErrUnavailable
 	}
 	res := Result{IP: ip}
-	err = ForceBlock(a.fw, ip, req.Reason, req.Source, req.TTL, req.KeepLonger)
-	if res.AuditPending = errors.Is(err, firewall.ErrActionAuditPending); err != nil && !res.AuditPending {
+	if err := res.AuditPending.Settle(ForceBlock(a.fw, ip, req.Reason, req.Source, req.TTL, req.KeepLonger)); err != nil {
 		return Result{}, err
 	}
 
@@ -244,8 +250,7 @@ func (a *Action) UnblockAddress(req UnblockRequest) (Result, error) {
 		unblock = u.UnbanIP
 	}
 	res := Result{IP: ip}
-	err = unblock(ip)
-	if res.AuditPending = errors.Is(err, firewall.ErrActionAuditPending); err != nil && !res.AuditPending {
+	if err := res.AuditPending.Settle(unblock(ip)); err != nil {
 		return Result{}, err
 	}
 	blocker, _ := a.fw.(checks.IPBlocker)
@@ -254,6 +259,53 @@ func (a *Action) UnblockAddress(req UnblockRequest) (Result, error) {
 	}
 	res.CoveringSubnet = CoveringSubnet(a.fw, ip)
 	return res, nil
+}
+
+// UndoChange undoes one recorded firewall change and returns the record of
+// the undo. An address it unblocks loses its automatic threat record, as
+// after any other release.
+func (a *Action) UndoChange(id string) (firewall.JournalRecord, Result, error) {
+	u, ok := a.fw.(undoer)
+	if !ok {
+		return firewall.JournalRecord{}, Result{}, ErrUnavailable
+	}
+	rec, err := u.UndoJournaled(id)
+	res := Result{IP: rec.Request.Target}
+	if err = res.AuditPending.Settle(err); err != nil {
+		return firewall.JournalRecord{}, Result{}, err
+	}
+	var touched []string
+	for _, rows := range []firewall.JournalRows{rec.Before, rec.After} {
+		for _, row := range rows.Blocked {
+			touched = append(touched, row.IP)
+		}
+		for _, row := range rows.Allowed {
+			touched = append(touched, row.IP)
+		}
+		for _, row := range rows.PortAllowed {
+			touched = append(touched, row.IP)
+			res.IP = row.IP
+		}
+	}
+	if db := store.Global(); db != nil && len(touched) > 0 {
+		if err := db.InvalidateUndoTargets(touched); err != nil {
+			res.Failures = append(res.Failures, fmt.Errorf("invalidate IP undo: %w", err))
+		}
+	}
+	blocker, _ := a.fw.(checks.IPBlocker)
+	for _, ip := range rec.ReleasedAddresses() {
+		if err := checks.RemoveAutoBlockThreatRow(ip, blocker); err != nil {
+			res.Failures = append(res.Failures, fmt.Errorf("drop automatic threat record of %s: %w", ip, err))
+		}
+	}
+	blocked := slices.ContainsFunc(rec.After.Blocked, func(row firewall.BlockedEntry) bool { return row.IP == res.IP })
+	if c, ok := a.fw.(CloudflareChecker); ok && blocked {
+		res.CloudflareCovered = c.CloudflareCovers(res.IP)
+	}
+	if len(touched) > 0 && !blocked {
+		res.CoveringSubnet = CoveringSubnet(a.fw, res.IP)
+	}
+	return rec, res, nil
 }
 
 // ForceBlock is the bare firewall step for operator actions that keep their
@@ -272,11 +324,7 @@ func ForceBlock(fw Firewall, ip, reason, source string, ttl time.Duration, keepL
 	} else {
 		err = fw.BlockIP(ip, reason, ttl)
 	}
-	counted := err
-	if errors.Is(err, firewall.ErrActionAuditPending) {
-		counted = nil // the block is live
-	}
-	checks.ObserveOperatorBlock(counted, source)
+	checks.ObserveOperatorBlock(err, source)
 	return err
 }
 

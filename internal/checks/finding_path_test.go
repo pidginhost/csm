@@ -62,6 +62,7 @@ func TestAutoFixPermissionsUsesFindingFilePath(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.EnforcePermissions = true
+	cfg.AutoResponse.DryRun = new(false)
 	finding := alert.Finding{
 		Check:    "world_writable_php",
 		Message:  "World-writable PHP file: " + target,
@@ -103,6 +104,7 @@ func TestPermissionFindingOutsideDefaultRoots(t *testing.T) {
 	cfg := &config.Config{AccountRoots: []string{filepath.Join(root, "*", "public")}}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.EnforcePermissions = true
+	cfg.AutoResponse.DryRun = new(false)
 	previous := config.Active()
 	config.SetActive(cfg)
 	t.Cleanup(func() { config.SetActive(previous) })

@@ -92,26 +92,6 @@ func TestLegacyVictimRequiresItsOwnFamilyElement(t *testing.T) {
 	}
 }
 
-// Durable planning shares the limit decision but keeps its committed victim.
-func TestLegacyVictimDurablePlanUsesTheLiveRow(t *testing.T) {
-	at := time.Now().Round(0)
-	gone := BlockedEntry{IP: "192.0.2.47", Automatic: true, ExpiresAt: at.Add(time.Minute)}
-	live := BlockedEntry{IP: "192.0.2.48", Automatic: true, ExpiresAt: at.Add(time.Hour)}
-	e, plans := batchPlanEngine(t, FirewallConfig{DenyTempIPLimit: 1}, FirewallState{Blocked: []BlockedEntry{gone, live}})
-	liveDump(e, nil, live.IP)
-	req := ActionRequest{ID: "live-victim", Target: "198.51.100.47", Reason: "fixture", Actor: "auto", Source: "scan", Automatic: true, TTL: time.Hour}
-	if _, err := e.BlockIPRequest(req, nil); !errors.Is(err, errBatchPlanStop) {
-		t.Fatalf("planning = %v; want the captured plan", err)
-	}
-	if len(plans.admitted) != 1 || len(plans.admitted[0].Members) != 1 {
-		t.Fatalf("plans = %+v; want one member", plans.admitted)
-	}
-	victims := plans.admitted[0].Members[0].Victims
-	if len(victims) != 1 || victims[0] != live {
-		t.Fatalf("victims = %+v; want the complete live row", victims)
-	}
-}
-
 // A partial operator image must not discard rows from the readable family.
 func TestLegacyVictimOperatorNeedsAWholeImage(t *testing.T) {
 	owned := BlockedEntry{IP: "192.0.2.49", ActionID: "act_owned", ExpiresAt: time.Now().Add(time.Hour)}

@@ -1360,6 +1360,7 @@ func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
 	unblocked := make([]string, 0, len(req.IPs))
 	failed := []bulkItemFailure{}
 	removedThreats := make([]undoThreatRow, 0, len(req.IPs))
+	var pending firewall.PendingAudit
 	for _, ip := range req.IPs {
 		parsed, err := parseRecordedIP(ip)
 		if err != nil {
@@ -1373,7 +1374,7 @@ func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
 		seen[ip] = true
 
 		before, err := s.unblockIPForUndo(ip)
-		if err != nil {
+		if err = pending.Settle(err); err != nil {
 			failed = append(failed, bulkItemFailure{Item: ip, Error: err.Error()})
 			continue
 		}
@@ -1419,6 +1420,9 @@ func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
 	}
 	if undoToken != "" {
 		fields["undo_token"] = undoToken
+	}
+	if pending {
+		fields["warning"] = blockop.BatchAuditPendingWarning
 	}
 	writeOK(w, fields)
 }

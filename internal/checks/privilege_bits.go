@@ -175,7 +175,11 @@ func RemoveAddedPrivilegeBits(ctx context.Context, info platform.Info, files []P
 			result.Error, rec.Error = err.Error(), err.Error()
 		}
 		results = append(results, result)
-		actionlog.Write(rec)
+		if rec.Result == actionlog.DryRun {
+			RecordPreview(rec)
+		} else {
+			actionlog.Write(rec)
+		}
 	}
 	return results
 }
@@ -258,7 +262,7 @@ func removePrivilegeBits(ctx context.Context, cfg *config.Config, check, path st
 	if err = ctx.Err(); err != nil {
 		return oldMode, newMode, err
 	}
-	if cfg.AutoResponseDryRunEnabled() {
+	if ResponseDryRun(cfg) {
 		rec.Result = actionlog.DryRun
 		return oldMode, newMode, nil
 	}
@@ -457,13 +461,17 @@ func AutoRemovePrivilegeBits(ctx context.Context, cfg *config.Config, findings [
 	if len(files) == 0 {
 		return nil, nil
 	}
-	if cfg.AutoResponseDryRunEnabled() {
-		previewCtx, cancel := context.WithTimeout(ctx, privilegeBitsTimeout)
-		defer cancel()
-		RemoveAddedPrivilegeBits(previewCtx, platform.Detect(), files, cfg)
-		return nil, nil
-	}
 	for len(files) > 0 && ctx.Err() == nil {
+		if ResponseDryRun(cfg) {
+			// A second reload must not turn a preview in the daemon
+			// into a live change outside the worker.
+			preview := *cfg
+			preview.AutoResponse.DryRun = new(true)
+			previewCtx, cancel := context.WithTimeout(ctx, privilegeBitsTimeout)
+			RemoveAddedPrivilegeBits(previewCtx, platform.Detect(), files, &preview)
+			cancel()
+			break
+		}
 		n := privilegeBitsBatchLen(files)
 		batchActions, fixed := applyPrivilegeBitsBatch(ctx, cfg, files[:n], keys[:n])
 		actions = append(actions, batchActions...)

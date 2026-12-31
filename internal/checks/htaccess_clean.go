@@ -887,6 +887,11 @@ func (s SiteTarget) cleanHtaccessFile(path string, expected os.FileInfo, allow f
 	var ranges int
 	rw, result := s.rewriteAccountConfigFile(path, expected, func(resolved string, original []byte) ([]byte, string, error) {
 		cleaned, n, err := cleanHtaccessContent(resolved, original, allow)
+		// Only the automatic responder supplies a version. The second
+		// audit of the directives can outlast a reload.
+		if expected != nil && ResponseDryRun(nil) {
+			return nil, "", errFileResponseSuppressed
+		}
 		if err != nil {
 			return nil, "", refuseFileResponse(err)
 		}

@@ -18,6 +18,7 @@ import (
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 
+	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/mysqlclient"
@@ -55,10 +56,18 @@ func (p *dbWritePolicy) mayWrite() bool {
 	if p == nil {
 		return true
 	}
-	if !p.stopped {
-		p.stopped, p.paused = readResponseRules(suppressionDir(p.cfg)).suppressed(&p.finding, "")
+	if p.stopped {
+		return false
 	}
-	return !p.stopped
+	if !ResponseDryRun(p.cfg) {
+		p.stopped, p.paused = readResponseRules(suppressionDir(p.cfg)).suppressed(&p.finding, "")
+		if !ResponseDryRun(p.cfg) {
+			return !p.stopped
+		}
+	}
+	p.stopped = true
+	rememberResponsePreview(p.finding)
+	return false
 }
 
 func (p *dbWritePolicy) appendPause(actions []alert.Finding) []alert.Finding {
@@ -66,6 +75,23 @@ func (p *dbWritePolicy) appendPause(actions []alert.Finding) []alert.Finding {
 		return append(actions, *p.paused)
 	}
 	return actions
+}
+
+// previewsDatabase also keeps f for the responder until the host goes live.
+func previewsDatabase(cfg *config.Config, f alert.Finding, remediate bool) bool {
+	if !remediate || !ResponseDryRun(cfg) {
+		return false
+	}
+	rememberResponsePreview(f)
+	return true
+}
+
+func recordDatabasePreview(f alert.Finding, target, reason string) {
+	RecordPreview(actionlog.Record{Op: "respond.database_cleanup", Target: target, Reason: reason, FindingID: alert.FindingID(f)})
+}
+
+func databaseResponseCheck(check string) bool {
+	return check == "db_options_injection" || check == "db_siteurl_hijack" || maliciousDBObjectKind(check) != ""
 }
 
 // AutoRespondDBMalwareWithPolicy reports session addresses whether or not it
@@ -79,7 +105,23 @@ func AutoRespondDBMalwareWithPolicy(cfg *config.Config, findings []alert.Finding
 	var actions []alert.Finding
 
 	for _, f := range findings {
+		if !databaseResponseCheck(f.Check) {
+			continue
+		}
 		remediate := canRemediate == nil || canRemediate(f)
+		if remediate && ResponseDryRun(cfg) {
+			// A second reload during a query must not turn a preview
+			// started with a stale live config into a write.
+			if !cfg.AutoResponseDryRunEnabled() {
+				preview := *cfg
+				preview.AutoResponse.DryRun = new(true)
+				cfg = &preview
+			}
+			remediate = !skipResponse(cfg, &f, "", &actions)
+			if remediate {
+				rememberResponsePreview(f)
+			}
+		}
 		switch f.Check {
 		case "db_options_injection":
 			acts := handleMaliciousOption(cfg, f, remediate)
@@ -122,6 +164,13 @@ func handleMaliciousDBObject(cfg *config.Config, f alert.Finding) []alert.Findin
 		return nil
 	}
 	if detailKind != kind {
+		return nil
+	}
+
+	if previewsDatabase(cfg, f, true) {
+		if dbDropObjectFn(account, schema, kind, name, true, nil).Success {
+			recordDatabasePreview(f, fmt.Sprintf("%s %s.%s", kind, schema, name), f.Check+": would back up and drop it")
+		}
 		return nil
 	}
 
@@ -278,7 +327,15 @@ func cleanMaliciousOption(cfg *config.Config, f alert.Finding, site dbFindingSit
 		actions = append(actions, sessionIPsNotice(suspiciousIPs,
 			fmt.Sprintf("active WP session on compromised site, DB: %s", dbName), alert.CauseOf(f)))
 	}
-	if !remediate {
+	preview := previewsDatabase(cfg, f, remediate)
+	if preview {
+		previewSessionRevoke(f, site, suspiciousIPs)
+		if _, refusal := cleanOptionValue(optionName, fullValue); refusal == "" {
+			recordDatabasePreview(f, fmt.Sprintf("option %s in %s.%soptions", optionName, dbName, site.tablePrefix),
+				f.Check+": would remove the injected script")
+		}
+	}
+	if !remediate || preview {
 		if readErr != nil {
 			actions = append(actions, sessionReadFailure(dbName))
 		}
@@ -378,7 +435,11 @@ func revokeHijackedSessions(cfg *config.Config, f alert.Finding, site dbFindingS
 		actions = append(actions, sessionIPsNotice(suspiciousIPs,
 			fmt.Sprintf("active session on hijacked site, DB: %s", dbName), alert.CauseOf(f)))
 	}
-	if !remediate {
+	preview := previewsDatabase(cfg, f, remediate)
+	if preview {
+		previewSessionRevoke(f, site, suspiciousIPs)
+	}
+	if !remediate || preview {
 		return actions, readErr
 	}
 
@@ -397,6 +458,14 @@ func revokeHijackedSessions(cfg *config.Config, f alert.Finding, site dbFindingS
 	}
 
 	return policy.appendPause(actions), errors.Join(readErr, revokeErr)
+}
+
+func previewSessionRevoke(f alert.Finding, site dbFindingSite, ips []string) {
+	if len(ips) == 0 {
+		return
+	}
+	recordDatabasePreview(f, fmt.Sprintf("WordPress sessions in %s.%susermeta", site.dbName, site.usersPrefix),
+		fmt.Sprintf("%s: would log out the users of %d addresses", f.Check, len(ips)))
 }
 
 func sessionReadFailure(dbName string) alert.Finding {

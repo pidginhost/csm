@@ -66,6 +66,13 @@ func WriteBackupArchive(out string, src BackupSources) (err error) {
 		}
 	}
 
+	var journal os.FileInfo
+	if src.StateDir != "" {
+		journal, err = csmstore.ArchiveJournalSource(src.StateDir, outAbs)
+		if err != nil {
+			return fmt.Errorf("checking the firewall journal: %w", err)
+		}
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(outAbs), ".csm-backup-*.tmp") // #nosec G304 G703 -- operator-supplied backup destination directory.
 	if err != nil {
 		return fmt.Errorf("creating backup: %w", err)
@@ -97,13 +104,32 @@ func WriteBackupArchive(out string, src BackupSources) (err error) {
 		}
 	}()
 
+	exclude := []string{outAbs, tmpPath}
+	if journal != nil {
+		exclude = append(exclude, filepath.Join(src.StateDir, csmstore.FirewallJournalPath))
+		for _, file := range []string{src.ConfigPath, filepath.Join(src.StateDir, "csm.db")} {
+			if file == "" {
+				continue
+			}
+			info, statErr := os.Stat(file)
+			if os.IsNotExist(statErr) {
+				continue
+			}
+			if statErr != nil {
+				return statErr
+			}
+			if os.SameFile(info, journal) {
+				return fmt.Errorf("backup source %s is the live firewall journal", file)
+			}
+		}
+	}
 	if src.ConfigPath != "" {
 		if err := addFile(tw, src.ConfigPath, "csm.yaml"); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
 	if src.ConfDir != "" {
-		if err := addDir(tw, src.ConfDir, "conf.d", []string{outAbs, tmpPath}); err != nil && !os.IsNotExist(err) {
+		if err := addDir(tw, src.ConfDir, "conf.d", exclude); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
@@ -118,12 +144,28 @@ func WriteBackupArchive(out string, src BackupSources) (err error) {
 				_ = os.Remove(stateDBSnapshot)
 			}()
 		}
-		skip := append([]string{"csm.db", daemonStateLockFileName, "exports"}, daemonStateTransientPaths...)
-		excludeAbs := []string{outAbs, tmpPath}
-		if stateDBSnapshot != "" {
-			excludeAbs = append(excludeAbs, stateDBSnapshot)
+		journalCopy := tmpPath + ".journal"
+		hasJournal, journalErr := csmstore.CopyFirewallJournal(src.StateDir, journalCopy, func(size int64) error {
+			if size > maxBytes {
+				return errBackupSizeLimit
+			}
+			return requireBackupSpace(filepath.Dir(outAbs), size)
+		})
+		if (hasJournal || journalErr != nil) && !errors.Is(journalErr, os.ErrExist) {
+			defer func() {
+				// #nosec G703 -- a fixed suffix on the private temporary file created above.
+				_ = os.Remove(journalCopy)
+			}()
 		}
-		if err := addDir(tw, src.StateDir, "state", excludeAbs, skip...); err != nil && !os.IsNotExist(err) {
+		if journalErr != nil {
+			return fmt.Errorf("copying the firewall journal: %w", journalErr)
+		}
+		skip := append([]string{"csm.db", csmstore.FirewallJournalPath, daemonStateLockFileName, "exports"}, daemonStateTransientPaths...)
+		exclude = append(exclude, journalCopy)
+		if stateDBSnapshot != "" {
+			exclude = append(exclude, stateDBSnapshot)
+		}
+		if err := addDir(tw, src.StateDir, "state", exclude, skip...); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		if stateDBSnapshot != "" {
@@ -131,9 +173,14 @@ func WriteBackupArchive(out string, src BackupSources) (err error) {
 				return err
 			}
 		}
+		if hasJournal {
+			if err := addFile(tw, journalCopy, "state/"+csmstore.FirewallJournalPath); err != nil {
+				return err
+			}
+		}
 	}
 	if src.LearningDir != "" {
-		if err := addDir(tw, src.LearningDir, learningArchiveDir, []string{outAbs, tmpPath}); err != nil && !os.IsNotExist(err) {
+		if err := addDir(tw, src.LearningDir, learningArchiveDir, exclude); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
@@ -233,6 +280,9 @@ func addFile(tw *tar.Writer, path, name string) error {
 		return err
 	}
 	if name != "state/csm.db" && csmstore.SkipArchiveInput(f, st.Size(), name) {
+		if name == "state/"+csmstore.FirewallJournalPath {
+			return errors.New("cannot archive the firewall journal snapshot")
+		}
 		return nil
 	}
 	if writeErr := tw.WriteHeader(&tar.Header{Name: name, Size: st.Size(), Mode: 0o600, ModTime: st.ModTime()}); writeErr != nil {

@@ -215,6 +215,28 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 				Fix:     "review the kept file, add back the entries that must stay, then restart csm.service to clear this check",
 			})
 		}
+		if automation.FirewallJournalError != "" {
+			fix := "check free space, firewall folder permissions and access to the audit log. "
+			if automation.FirewallManaged {
+				fix += "CSM tries again every ten minutes"
+			} else {
+				fix += "Fix the firewall startup error and restart csm.service"
+			}
+			report.Checks = append(report.Checks, DoctorCheck{
+				Name:    "firewall action journal",
+				Status:  "fail",
+				Message: "firewall changes are not fully recorded (" + automation.FirewallJournalError + "). Automatic blocks that need a record may wait, and crash recovery or undo may be missing",
+				Fix:     fix,
+			})
+		}
+		if automation.FirewallJournalSetAside != "" {
+			report.Checks = append(report.Checks, DoctorCheck{
+				Name:    "firewall action history",
+				Status:  "warn",
+				Message: "CSM kept the damaged firewall action journal at " + automation.FirewallJournalSetAside + ". The journal does not change blocks or allows",
+				Fix:     "review the kept file if the history matters, then restart csm.service to clear this check",
+			})
+		}
 		if automation.FirewallLedgerError != "" {
 			// A warning while admission previews, a
 			// failure once it executes automatic blocks.

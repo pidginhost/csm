@@ -24,8 +24,7 @@ type lifecycleAuditBlocker struct {
 	err     error
 }
 
-func (b *lifecycleAuditBlocker) DurableActionsEnabled() bool { return true }
-func (b *lifecycleAuditBlocker) BlockIPRequest(firewall.ActionRequest, *firewall.ScanAdmission) (firewall.BlockOutcome, error) {
+func (b *lifecycleAuditBlocker) BlockIPOutcome(string, string, time.Duration) (firewall.BlockOutcome, error) {
 	return b.outcome, b.err
 }
 
@@ -102,6 +101,12 @@ func TestChallengeVerifiedAuditFailureRetainsEvidence(t *testing.T) {
 			stderr := captureAppliedBlockStderr(t, func() { d.escalateExpiredChallenges(time.Hour) })
 			if !strings.Contains(stderr, tc.err.Error()) {
 				t.Fatalf("degraded action error was hidden: %q", stderr)
+			}
+			if tc.want == 1 && (strings.Contains(stderr, "error blocking") || strings.Count(stderr, tc.err.Error()) != 1 || !strings.Contains(stderr, "hard-blocked")) {
+				t.Fatalf("live escalation must report success with one warning: %q", stderr)
+			}
+			if tc.want == 0 && !strings.Contains(stderr, "error blocking") {
+				t.Fatalf("missing escalation failure: %q", stderr)
 			}
 			if _, total := db.ReadHistory(10, 0); total != tc.want {
 				t.Fatalf("history total=%d, want %d", total, tc.want)

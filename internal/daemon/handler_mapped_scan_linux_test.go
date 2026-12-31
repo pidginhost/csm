@@ -167,6 +167,7 @@ func TestHandlerMappedShellIsQuarantined(t *testing.T) {
 	cfg := &config.Config{StatePath: root}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	docroot := dropperWebrootFixture(t)
 	fm := newDropperWiringTestMonitor(docroot, time.Minute)
 	fm.cfg = cfg

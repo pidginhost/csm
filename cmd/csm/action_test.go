@@ -59,3 +59,19 @@ func TestActionShowCLIUsage(t *testing.T) {
 		}
 	}
 }
+
+func TestActionUndoCLI(t *testing.T) {
+	t.Cleanup(fakeDaemon(t, func(req control.Request) control.Response {
+		var args control.ActionUndoArgs
+		if err := json.Unmarshal(req.Args, &args); err != nil || req.Cmd != control.CmdActionUndo || args.ID != "ACTION1" {
+			t.Errorf("request = %+v, args = %+v, error = %v", req, args, err)
+		}
+		return control.Response{OK: true, Result: json.RawMessage(`{"message":"Undid ACTION1"}`)}
+	}))
+	args := os.Args
+	t.Cleanup(func() { os.Args = args })
+	os.Args = []string{"csm", "action", "undo", "ACTION1"}
+	if out := captureStdout(t, runAction); out != "Undid ACTION1\n" {
+		t.Fatalf("output %q", out)
+	}
+}

@@ -110,7 +110,7 @@ func TestSubnetDryRunValidatesTarget(t *testing.T) {
 			err := e.BlockSubnetRequest(ActionRequest{
 				ID: "subnet-dry-run", Target: tc.cidr, Reason: "automatic subnet block",
 				TTL: time.Hour, Automatic: true, FindingID: "subnet-finding",
-			}, nil)
+			})
 			if !errors.Is(err, tc.want) {
 				t.Errorf("error = %v, want %v", err, tc.want)
 			}
@@ -124,13 +124,7 @@ func TestSubnetDryRunValidatesTarget(t *testing.T) {
 	}
 }
 
-type protectedRequestStore struct{ replayLifecycleStore }
-
-func (protectedRequestStore) ReadFirewallAction(string) (FirewallAction, error) {
-	return FirewallAction{}, ErrActionMissing
-}
-
-func TestProtectedLifecycleRequestsRefused(t *testing.T) {
+func TestProtectedRequestsRefused(t *testing.T) {
 	for _, ip := range protectedAddressCases {
 		for _, operation := range []string{"automatic", "manual", "preserve-lifetime", "promote", "subnet-dry-run"} {
 			t.Run(ip+"/"+operation, func(t *testing.T) {
@@ -140,10 +134,8 @@ func TestProtectedLifecycleRequestsRefused(t *testing.T) {
 				prior := FirewallState{Blocked: []BlockedEntry{{
 					IP: net.ParseIP(ip).String(), Reason: "legacy block", ExpiresAt: time.Now().Add(2 * time.Hour),
 				}}}
-				store := protectedRequestStore{replayLifecycleStore{current: copyFirewallState(prior)}}
-				if err := e.AttachLifecycle(&Lifecycle{Store: store}); err != nil {
-					t.Fatal(err)
-				}
+				writeRawFirewallState(t, e, prior)
+				prior = readRawFirewallState(t, e)
 				e.SetDryRunEnabledFunc(func() bool { return true })
 				var err error
 				switch operation {
@@ -156,12 +148,12 @@ func TestProtectedLifecycleRequestsRefused(t *testing.T) {
 					if ip == net.ParseIP(ip).To4().String() {
 						cidr = ip + "/32"
 					}
-					err = e.BlockSubnetRequest(ActionRequest{ID: "protected-subnet", Target: cidr, Automatic: true}, nil)
+					err = e.BlockSubnetRequest(ActionRequest{ID: "protected-subnet", Target: cidr, Automatic: true})
 				default:
 					var outcome BlockOutcome
 					outcome, err = e.BlockIPRequest(ActionRequest{
 						ID: "protected-block", Target: ip, Automatic: operation == "automatic", TTL: time.Hour,
-					}, nil)
+					})
 					if outcome != BlockOutcomeNoop {
 						t.Errorf("outcome = %s, want no-op", outcome)
 					}
@@ -172,8 +164,8 @@ func TestProtectedLifecycleRequestsRefused(t *testing.T) {
 				if len(sink.records) != 1 || sink.records[0].Result != actionlog.Refused {
 					t.Errorf("records = %+v, want one refusal", sink.records)
 				}
-				if len(*captured) != 0 || !reflect.DeepEqual(e.loadStateFile(), prior) {
-					t.Fatal("refused request changed kernel or committed state")
+				if len(*captured) != 0 || !reflect.DeepEqual(readRawFirewallState(t, e), prior) {
+					t.Fatal("refused request changed kernel or saved state")
 				}
 			})
 		}
@@ -181,39 +173,22 @@ func TestProtectedLifecycleRequestsRefused(t *testing.T) {
 }
 
 func TestManualBlockRequestAudit(t *testing.T) {
-	for _, mode := range []string{"new", "replay"} {
-		t.Run(mode, func(t *testing.T) {
-			replay := mode == "replay"
-			sink := withActionSink(t)
-			conn, captured := nftConnCapturingRules(t)
-			e := newProtectedAddressEngine(t, conn)
-			req := normalizeActionRequest(ActionRequest{
-				ID: "manual-block", Operation: "block", Target: "192.0.2.10", Reason: "via CLI", FindingID: "block-finding",
-			})
-			if replay {
-				store := replayLifecycleStore{action: FirewallAction{Request: req, Phase: "verified"}}
-				if err := e.AttachLifecycle(&Lifecycle{Store: store}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			outcome, err := e.BlockIPRequest(req, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if replay {
-				if outcome != BlockOutcomeNoop || len(sink.records) != 0 || len(*captured) != 0 {
-					t.Fatalf("replay repeated an effect: outcome=%s records=%+v messages=%d", outcome, sink.records, len(*captured))
-				}
-				return
-			}
-			if outcome != BlockOutcomeLive || len(sink.records) != 1 {
-				t.Fatalf("manual outcome=%s records=%+v", outcome, sink.records)
-			}
-			rec := sink.records[0]
-			if rec.Result != actionlog.Applied || rec.Target != req.Target || rec.FindingID != req.FindingID || rec.Op != "operate.manual_firewall" {
-				t.Fatalf("incorrect manual audit record: %+v", rec)
-			}
-		})
+	sink := withActionSink(t)
+	conn, _ := nftConnCapturingRules(t)
+	e := newProtectedAddressEngine(t, conn)
+	req := normalizeActionRequest(ActionRequest{
+		ID: "manual-block", Operation: "block", Target: "192.0.2.10", Reason: "via CLI", FindingID: "block-finding",
+	})
+	outcome, err := e.BlockIPRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome != BlockOutcomeLive || len(sink.records) != 1 {
+		t.Fatalf("manual outcome=%s records=%+v", outcome, sink.records)
+	}
+	rec := sink.records[0]
+	if rec.Result != actionlog.Applied || rec.Target != req.Target || rec.FindingID != req.FindingID || rec.Op != "operate.manual_firewall" {
+		t.Fatalf("incorrect manual audit record: %+v", rec)
 	}
 }
 
@@ -240,13 +215,17 @@ func TestMulticastLegacySubnetReloadAndRemoval(t *testing.T) {
 			if tc.end != "" {
 				wantCount++
 			}
-			// Both reload planners must preserve old entries so they stay
+			// The reload planner must preserve old entries so they stay
 			// visible and removable, including open-ended intervals.
-			elems := desiredActionSets(state, true, time.Now())[setName]
-			if len(elems) != wantCount || elems[0].End || !net.IP(elems[0].Key).Equal(net.ParseIP(tc.start)) {
+			now := time.Now()
+			elems, v6 := subnetIntervalElements(state.BlockedNet, true, now, now)
+			if setName == "blocked_nets6" {
+				elems = v6
+			}
+			if len(elems) != wantCount || elems[0].IntervalEnd || !net.IP(elems[0].Key).Equal(net.ParseIP(tc.start)) {
 				t.Fatalf("restored interval = %+v", elems)
 			}
-			if tc.end != "" && (!elems[1].End || !net.IP(elems[1].Key).Equal(net.ParseIP(tc.end))) {
+			if tc.end != "" && (!elems[1].IntervalEnd || !net.IP(elems[1].Key).Equal(net.ParseIP(tc.end))) {
 				t.Fatalf("restored interval end = %+v, want %s", elems[1], tc.end)
 			}
 			if err := e.Apply(); err != nil {

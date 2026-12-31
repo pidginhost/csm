@@ -12,23 +12,25 @@ import (
 // Persist intent before touching the kernel so a restart converges to the
 // requested policy. A failed atomic kernel batch restores the previous intent.
 // The caller holds e.mu across both writes and the kernel transaction.
-func (e *Engine) commitAllowedRemovals(prior, next FirewallState, removeIPs []string, req ActionRequest) error {
-	if e.lifecycle != nil {
-		return e.runDurableLocked(req, nil, next)
+func (e *Engine) commitAllowedRemovals(prior, next FirewallState, removeIPs []string, req ActionRequest) (resultErr error) {
+	act, beginErr := e.beginActionLocked(req, "", prior, next)
+	if beginErr != nil {
+		return beginErr
 	}
+	defer act.finishFailure(&resultErr)
 	if err := e.persistFirewallIntent(prior, next); err != nil {
 		return fmt.Errorf("persisting allow removal: %w", err)
 	}
-	if err := e.deleteAllowedElements(removeIPs, next.Allowed); err != nil {
-		if restoreErr := e.saveState(&prior); restoreErr != nil {
+	if err := e.deleteAllowedElements(removeIPs, next.Allowed, act); err != nil {
+		if restoreErr := act.restored(e.saveState(&prior)); restoreErr != nil {
 			return fmt.Errorf("partial failure: %w (state restore failed: %w)", err, restoreErr)
 		}
 		return err
 	}
-	return nil
+	return act.finish(nil)
 }
 
-func (e *Engine) deleteAllowedElements(ips []string, remaining []AllowedEntry) error {
+func (e *Engine) deleteAllowedElements(ips []string, remaining []AllowedEntry, act *journalAction) error {
 	if len(ips) == 0 {
 		return nil
 	}
@@ -44,18 +46,18 @@ func (e *Engine) deleteAllowedElements(ips []string, remaining []AllowedEntry) e
 		}
 		sets[set] = true
 	}
-	if err := conn.Flush(); err != nil {
-		if !isNftNotFound(err) {
+	if err := act.flushed(conn.Flush()); err != nil {
+		if !act.missingElement(err) {
 			return fmt.Errorf("removing allows: %w", err)
 		}
 		// An element already absent aborts the whole delete batch. Rebuild the
 		// affected sets atomically so one missing element cannot wedge cleanup.
-		return e.replaceAllowedSets(sets, remaining)
+		return e.replaceAllowedSets(sets, remaining, act)
 	}
 	return nil
 }
 
-func (e *Engine) replaceAllowedSets(sets map[*nftables.Set]bool, entries []AllowedEntry) error {
+func (e *Engine) replaceAllowedSets(sets map[*nftables.Set]bool, entries []AllowedEntry, act *journalAction) error {
 	conn := e.newMutationConn()
 	elements := make(map[*nftables.Set][]nftables.SetElement)
 	seen := make(map[string]bool)
@@ -81,7 +83,7 @@ func (e *Engine) replaceAllowedSets(sets map[*nftables.Set]bool, entries []Allow
 			return err
 		}
 	}
-	if err := conn.Flush(); err != nil {
+	if err := act.flushed(conn.Flush()); err != nil {
 		return fmt.Errorf("rebuilding allowed sets: %w", err)
 	}
 	return nil

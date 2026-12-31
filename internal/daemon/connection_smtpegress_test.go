@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,15 +20,11 @@ import (
 
 func installDirectSMTPRDNSCacheForTest(t *testing.T, cache *checks.RDNSCache) {
 	t.Helper()
-	directSMTPRDNSOnce = sync.Once{}
-	directSMTPRDNSCache = nil
-	directSMTPRDNSOnce.Do(func() {
-		directSMTPRDNSCache = cache
-	})
-	t.Cleanup(func() {
-		directSMTPRDNSOnce = sync.Once{}
-		directSMTPRDNSCache = nil
-	})
+	// Put the shared cache back. Leaving it unset would let a later synctest
+	// test build it inside its bubble.
+	shared := rdnsCache()
+	directSMTPRDNSCache = cache
+	t.Cleanup(func() { directSMTPRDNSCache = shared })
 }
 
 func TestProcessConnectionEventEmitsDirectSMTPEgressFinding(t *testing.T) {

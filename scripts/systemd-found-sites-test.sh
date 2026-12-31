@@ -273,6 +273,7 @@ webui:
 auto_response:
   enabled: true
   quarantine_files: true
+  dry_run: false
   max_file_action_failures_per_hour: 1
 mail_logs:
   source: file

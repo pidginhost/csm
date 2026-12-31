@@ -12,8 +12,10 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/reporting"
 	"github.com/pidginhost/csm/internal/threatintel"
 )
@@ -276,6 +278,10 @@ func logCentralBlockFailure(ip string, err error) {
 	// cannot block, and automatic blocking may be switched off; all are
 	// expected, not failures.
 	if isCentralBlockRefusal(err) {
+		return
+	}
+	if errors.Is(err, firewall.ErrActionAuditPending) {
+		log.Printf("central-intel: block %s %s", ip, blockop.AuditPendingWarning)
 		return
 	}
 	log.Printf("central-intel: block %s failed: %v", ip, err)

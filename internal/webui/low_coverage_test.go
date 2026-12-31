@@ -75,7 +75,7 @@ func (fb *fullBlocker) RemoveAllowIPBySource(ip, _ string) error {
 	return fb.RemoveAllowIP(ip)
 }
 
-func (fb *fullBlocker) BlockSubnetRequest(req firewall.ActionRequest, _ *firewall.ScanAdmission) error {
+func (fb *fullBlocker) BlockSubnetRequest(req firewall.ActionRequest) error {
 	fb.subnetsBlocked[req.Target] = req.Reason
 	return nil
 }

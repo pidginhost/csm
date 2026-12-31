@@ -128,7 +128,8 @@ On hosts without a panel, a `site_discovery_gap` finding does not change the exi
 | `csm systemd-roots` | Print a validated systemd drop-in granting write access to configured account trees and further cPanel home partitions; see [custom account roots](custom-account-roots.md). |
 | `csm systemd-roots --found-sites` | Print the grants for [sites found from the web server configuration](custom-account-roots.md#write-grant-for-a-found-site) instead, for a drop-in of their own. Names each site it leaves out. |
 | `csm privileges [--json] [--markdown]` | Print every operation that needs privilege beyond reading CSM's own files, with what it writes and the config key that stops it. See [Privileges](#privileges). |
-| `csm action show <id>` | Print, as JSON, what the admission ledger recorded for one automatic response. Asks the running daemon. See [Action show](#action-show). |
+| `csm action show <id>` | Print, as JSON, what CSM recorded for one automatic response or firewall change. Asks the running daemon. See [Action show](#action-show). |
+| `csm action undo <id>` | Undo one recorded firewall change, if nothing about its target changed since. See [Undoing a firewall change](firewall.md#undoing-a-firewall-change). |
 | `csm actions [--since <when>] [--op <id>] [--limit N] [--json]` | Print what CSM did to this host: quarantines, cleans, process kills and firewall changes, with the digest before and after a file change. Shows the last 50, or with `--since` every one in that window; `--limit` sets another number. Reads the log directly, so it answers after a crash. See [action log](action-log.md). |
 | `csm selftest [--json]` | Scan a bundle of samples with known verdicts and report what the installed rules and the built-in PHP analysis catch, including the gaps the bundle records. Reads no account data. See [self-test](self-test.md). |
 | `csm doctor` | Sanity check of config, integrity, daemon, watchers and store. Add `--json` for machine-readable output. See [Doctor](#doctor). |
@@ -216,6 +217,8 @@ With `auto_response.dry_run` enabled, an active forecast predicts blocks without
 
 `<id>` is a candidate ID or the `action_id` of an admission record. See [action log](action-log.md).
 
+For any other firewall change, such as an operator's block or allow, the command prints its record from the firewall journal: the request, its outcome, and the rows it covered before and after. `csm actions` shows the ID at the end of each line.
+
 ### Apply immutability
 
 `csm config apply-immutability` reapplies `integrity.immutable` to `/opt/csm/csm`.
@@ -270,6 +273,8 @@ See [Sites served by Apache and Nginx](detection-deep.md#sites-served-by-apache-
 #### `php shield: coverage`
 
 With PHP Shield enabled, doctor warns about each place PHP runs without it: an installed PHP version whose configuration does not load the Shield, a PHP-FPM service whose coverage CSM cannot verify, and each `.htaccess` or `.user.ini` whose prepend setting still switches it off. It also warns while the installed Shield is too old to load a security plugin's prelude.
+
+If `open_basedir` or a PHP-FPM `chroot` may keep PHP from opening the Shield, CSM skips that version. Doctor names the files to check. A pool, web server or conditional PHP setting can also override the Shield. Doctor checks Plesk and DirectAdmin PHP even though you set them up by hand. See [PHP versions the Shield covers](#php-versions-the-shield-covers).
 
 Doctor ignores leftover PHP settings only when it can confirm that PHP was removed. It still checks running PHP-FPM services, even when their configuration directories are gone.
 
@@ -458,13 +463,15 @@ Review logs and store data for older credentials, embedded backups, account name
 
 - It omits runtime lock files, in-progress export staging, and unconfirmed firewall rollback artifacts.
 - It omits extra copies of the state database, including renamed copies and temporary snapshots in subdirectories. A database file it cannot read cleanly is also left out, with a warning on stderr. `csm store export` and support bundles omit them too.
-- It follows a state, `conf.d` or learning directory that is itself a symlink. A symlink inside one of them is left out, with a warning on stderr.
+- It copies the firewall journal behind `csm action show` and `undo` without changing the original. The copy marks unfinished changes as superseded and clears pending audits. A damaged journal is left out with a warning on stderr. Other copy errors fail the backup. `csm store export` does the same.
+- It follows a state, `conf.d` or learning directory that is itself a symlink. Inside those directories it skips symlinks with a warning on stderr. A symlink in place of the firewall directory or its journal stops the backup or export.
 - It verifies both the control socket and the state lock before reading data.
 
 ### What restore does
 
 - It refuses a running or starting daemon.
 - It stages all data beside its destination before replacement, so validation failures leave the live installation unchanged.
+- Restore and store import also close unfinished changes and clear pending audits in older archives. They refuse a damaged journal before replacing any files if the journal would be restored.
 - It rolls back failed replacements and removes stale state entries.
 - It moves the antispam learning directory it replaces aside instead of deleting it. Restored learning state holds new reports until the daemon has run with learning disabled outside observe mode. See [Antispam](antispam.md#teaching-and-correcting-learning).
 
@@ -487,7 +494,7 @@ Both commands stream file contents. They limit the total uncompressed tar archiv
 
 ### Disk space
 
-Backup checks space before copying the state database snapshot. Restore checks before each staged file and each replacement copy, including copies onto a different destination filesystem. These checks leave 64 MiB free beyond the file being copied.
+Backup checks space before copying the state database and firewall journal snapshots. Restore checks before each staged file and each replacement copy, including copies onto a different destination filesystem. These checks leave 64 MiB free beyond the file being copied.
 
 Allow space for the old installation, the full extracted archive, and a second copy of the restored files during replacement.
 
@@ -519,7 +526,7 @@ Pass `--force` to either command to bypass this comparison.
 
 ### Damaged databases
 
-Backup, export, import and restore check each database snapshot before reading or changing it. They refuse a damaged one, including one with leaked pages. They make consistent backups, not salvage copies of damaged databases.
+Backup, export, import and restore check snapshots of the main state database before using them. They refuse a damaged snapshot, including one with leaked pages. The separate firewall journal tolerates leaked pages.
 
 Two operations also check the live database:
 
@@ -695,6 +702,32 @@ A site's owner can name any database in `wp-config.php`. Before cleanup or previ
 
 Installing, enabling, disabling or uninstalling PHP Shield through the CLI restarts recognized system PHP-FPM services whose Shield setting changed. Disabling and `csm uninstall` remove the setting from every supported PHP installation.
 
+#### PHP versions the Shield covers
+
+| PHP | Covered |
+|-----|---------|
+| EasyApache, alt-php, LiteSpeed lsphp | Yes |
+| Debian, Ubuntu and Sury packages | PHP-FPM, the Apache module, CGI and LiteSpeed. Not the command line. |
+| RHEL-family and Remi packages | Yes, including the command line, which reads the same directory. |
+| Plesk, DirectAdmin | By hand. Doctor lists the directories. |
+| Your own build | By hand. |
+
+To set a PHP up by hand, write `auto_prepend_file = /opt/csm/php_shield.php` to `zzz_csm_shield.ini` in its ini scan directory, which `php --ini` shows, and restart it. Remove the file before you uninstall CSM. PHP that still loads a deleted script fails every request.
+
+Where command-line PHP loads the Shield, it also refuses scripts in blocked places, so `php /tmp/job.php` stops working.
+
+While `php_shield.enabled` is on and the Shield is installed, CSM looks for PHP versions without a Shield setting at startup and every 10 minutes. This includes versions already on the server when you upgrade CSM. CSM adds the setting with the locks the other versions have, restarts every affected PHP-FPM service and reloads Apache.
+
+Automatic setup leaves an existing Shield setting alone, including an edited file or a link. The new setting replaces a global `auto_prepend_file` from `php.ini` or an earlier ini file. CSM skips conflicting site, pool and web server settings. To opt out before setup, put `auto_prepend_file = none` in a later file such as `zzzz-local.ini`. Deleting CSM's file alone does not opt out. Doctor keeps warning about uncovered versions.
+
+PHP that cannot open the Shield fails every request. Workers need search permission on `/opt/csm` and read permission on `php_shield.php`. Reinstalling the script preserves its permissions. When PHP starts as the site account, it must also be able to list the scan directory and read the Shield setting.
+
+For Debian, Ubuntu, RHEL-family and Remi PHP, CSM first reads `php.ini`, handler-specific ini files, the PHP-FPM pools and Apache and nginx settings, including `PHP_VALUE` and `PHP_ADMIN_VALUE`. CSM skips a version if `open_basedir` excludes the Shield, a pool uses `chroot`, a file is unreadable or a variable hides the settings. A restriction in one version skips every version sharing its scan directory. Run `csm enable --php-shield` to see which files to check. Allow `/opt/csm/` in `open_basedir` and run the command again.
+
+CSM does not check included files outside the standard directories, web servers other than Apache and nginx, or an `open_basedir` set in `.user.ini` or `.htaccess`. Allow `/opt/csm/` there before you enable the Shield, and before you upgrade a host that already has it enabled.
+
+#### Restarts, removal and settings
+
 RPM and Debian package removal also clear PHP ini settings and warn if removal fails. They keep the Shield script and leave PHP workers running. Restart PHP to stop workers that still load the Shield.
 
 For Apache's PHP module, CSM manages `csm-php-shield.conf` and `csm-php-shield.inc` in Apache's standard `conf-enabled` or `conf.d` directory. It leaves edited files alone. CSM checks the configuration and requests a graceful reload on changes. If either step fails, CSM tries to restore the previous settings and reports any failure. A failed Apache unlock stops disable, uninstall and package removal. Fix the reported problem before retrying.
@@ -719,15 +752,17 @@ If `csm uninstall` cannot check or remove a Shield setting, it keeps the script 
 
 Installing or enabling PHP Shield creates `/opt/csm/shield.conf.php` only when it is missing, so your edits survive. Update its allowed IPs by hand after changing `infra_ips`. Disabling keeps the file. Uninstalling removes it.
 
-A PHP pool with `open_basedir` must allow `/opt/csm/`, not just the shield script. Otherwise the shield ignores `/opt/csm/shield.conf.php` and uses its defaults.
+A PHP pool with `open_basedir` must allow `/opt/csm/`. If it does not allow the Shield script, PHP fails every request. If it allows only the script, the Shield ignores `/opt/csm/shield.conf.php` and uses its defaults.
 
 To exempt an account from PHP Shield blocking, list it as root in `php_shield.exempt_accounts` (Settings, PHP Shield) and restart CSM. The Shield then lets that account's scripts run and reports each one it would have blocked as a Warning finding, without blocking the visitor's address. An unreadable or tenant-writable list exempts no one. A script reached through a symlink must also resolve inside the same exempt home. If CSM cannot verify a reported exemption, it rates the event Critical.
 
-CSM reports website settings that replace PHP Shield. With `auto_response.enabled` and `auto_response.clean_htaccess` on, CSM switches off eligible settings and lets the Shield load recognised plugins after its checks. Conditional plugin settings and rules with other effects need operator review. See [PHP Shield prepend settings](detection-deep.md#php-shield-prepend-settings).
+CSM reports website settings that replace PHP Shield. With `auto_response.enabled` and `auto_response.clean_htaccess` on and `auto_response.dry_run: false`, CSM switches off eligible settings and lets the Shield load recognised plugins after its checks. Conditional plugin settings and rules with other effects need operator review. See [PHP Shield prepend settings](detection-deep.md#php-shield-prepend-settings).
 
-Disabling the Shield restores the marked plugin and cleared-value lines when CSM restarts. Uninstall and package removal restore them before removing CSM. With the daemon stopped, `csm disable --php-shield-overrides` restores them using the configured state directory. Changing `php_shield.enabled` alone leaves the Apache lock in place. Run `csm disable --php-shield` to remove it before restoring site settings.
+Disabling the Shield restores the marked plugin and cleared-value lines when CSM restarts. Uninstall and package removal restore them before removing CSM. With the daemon stopped, `csm disable --php-shield-overrides` restores them using the configured state directory.
 
-With the same two options on and outside observe mode, `csm enable --php-shield` also stops sites from replacing the Shield. Before it does, it checks every site and makes the Shield load the security plugins it recognises. It then lists the settings that no longer apply. Run the command again after changing these options or adding a home volume. An upgrade does not change it. See [Locking the setting](detection-deep.md#locking-the-setting).
+If a PHP installation is unreadable, `csm disable --php-shield` reports the error and removes the settings it can reach. It edits only `csm.yaml`. If a conf.d file still sets `php_shield.enabled`, the command reports an error because CSM would add the Shield again. Changing `php_shield.enabled` alone leaves the Apache lock in place. Run `csm disable --php-shield` to remove it before restoring site settings.
+
+With `auto_response.enabled` and `auto_response.clean_htaccess` on and outside observe mode, `csm enable --php-shield` also stops sites from replacing the Shield. Before it does, it checks every site and makes the Shield load the security plugins it recognises. It then lists the settings that no longer apply. Run the command again after changing these options or adding a home volume. An upgrade does not change it. See [Locking the setting](detection-deep.md#locking-the-setting).
 
 If `csm install --php-shield` cannot load the configuration, it keeps existing locks and applies them to newly detected PHP versions. Install and enable do the same if plugin registration fails, then report the error.
 
@@ -773,12 +808,14 @@ systemctl start csm
 
 | Flag | Effect |
 |------|--------|
-| `--only=baseline` | Restores only state JSON files (file hashes). |
+| `--only=baseline` | Restores state files, including file hashes and saved firewall state. Skips the main database and signature cache. |
 | `--only=firewall` | Merges the firewall buckets into the existing bbolt in one transaction. |
 | `--force-platform-mismatch` | Allows restoring an archive captured on a different OS / panel / web server. |
 | `--force` | Allows an admission ledger behind this host's live one (see Backup & restore). |
 
-With `--only=firewall`, a durable firewall journal and its snapshot in the archive replace the target's. The import refuses while either side has a durable firewall action unresolved or its audit undelivered.
+The action history in `firewall/firewall.db` moves with `firewall/state.json`. Full and baseline imports that replace the saved state also replace its history, or remove the old history if the archive has none. Without the saved state, both files stay untouched. Import skips other entries that point to either destination, including copies in the signature cache.
+
+`--only=firewall` leaves both files untouched. It merges the firewall buckets in the main database. A firewall state snapshot there replaces the target's as a whole. The merge refuses a snapshot it cannot read on either side.
 
 ### Audit export
 

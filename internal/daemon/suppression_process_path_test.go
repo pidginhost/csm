@@ -27,6 +27,7 @@ func TestExecPathWithSpaceDoesNotSelectAnotherProgramsRule(t *testing.T) {
 			sink := captureActionRecords(t)
 			cfg := &config.Config{StatePath: t.TempDir()}
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.KillProcesses = true, true
+			cfg.AutoResponse.DryRun = new(false)
 			d := suppressionTestDaemon(t, cfg, []state.SuppressionRule{{Check: "suspicious_process", PathPattern: "/home/bob/tools/agent"}})
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel() // records the attempt, signals nothing

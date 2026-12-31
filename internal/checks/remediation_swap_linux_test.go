@@ -38,6 +38,7 @@ func autoFixPermissionsFixture(t *testing.T, mode os.FileMode) (*config.Config, 
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.EnforcePermissions = true
+	cfg.AutoResponse.DryRun = new(false)
 	return cfg, path, finding
 }
 

@@ -261,7 +261,7 @@ func TestCentralClaimReadsOlderIPv6Rows(t *testing.T) {
 	}
 }
 
-// A durable replay can acknowledge the old action after the firewall block ended.
+// The engine can answer that nothing changed after the block has ended.
 type replayedClaimBlocker struct{ *claimBlocker }
 
 func (b replayedClaimBlocker) BlockIPOutcome(string, string, time.Duration) (firewall.BlockOutcome, error) {

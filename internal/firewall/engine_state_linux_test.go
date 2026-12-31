@@ -599,39 +599,23 @@ func TestInitialBlockStateEncodesTimeoutsAtOneInstant(t *testing.T) {
 }
 
 func TestInitialBlockStateUsesOneInstantForAllRows(t *testing.T) {
-	for _, durable := range []bool{false, true} {
-		at := time.Now().Add(time.Hour).Truncate(time.Second)
-		dir := t.TempDir()
-		state := FirewallState{
-			Blocked:    []BlockedEntry{{IP: "203.0.113.2", ExpiresAt: at.Add(1900 * time.Microsecond)}},
-			Allowed:    []AllowedEntry{{IP: "203.0.113.3", ExpiresAt: at.Add(time.Millisecond)}},
-			BlockedNet: []SubnetEntry{{CIDR: "198.51.100.0/24", ExpiresAt: at.Add(time.Millisecond)}},
-		}
-		writeEngineStateFile(t, dir, state)
-		reads := 0
-		e := &Engine{statePath: dir, cfg: &FirewallConfig{IPv6: true}, expiryClock: func() time.Time {
-			reads++
-			return at.Add(time.Duration(reads-1) * time.Second)
-		}}
-		if durable {
-			e.lifecycle = &Lifecycle{Store: committedStateOnlyStore{current: &state}}
-		}
-		e.mu.Lock()
-		initial := e.computeInitialBlockStateLocked()
-		e.mu.Unlock()
-		if reads != 1 || len(initial.blocked4) != 1 || initial.blocked4[0].Timeout != time.Millisecond || len(initial.allowed4) != 1 || len(initial.blockedNet4) != 2 {
-			t.Fatalf("durable %t, reads %d, seeded %+v; want one instant for blocks, allows and subnets", durable, reads, initial)
-		}
+	at := time.Now().Add(time.Hour).Truncate(time.Second)
+	dir := t.TempDir()
+	state := FirewallState{
+		Blocked:    []BlockedEntry{{IP: "203.0.113.2", ExpiresAt: at.Add(1900 * time.Microsecond)}},
+		Allowed:    []AllowedEntry{{IP: "203.0.113.3", ExpiresAt: at.Add(time.Millisecond)}},
+		BlockedNet: []SubnetEntry{{CIDR: "198.51.100.0/24", ExpiresAt: at.Add(time.Millisecond)}},
 	}
-}
-
-func TestActionElementsShareBlockTimeoutEncoding(t *testing.T) {
-	at := time.Now()
-	got := actionElements([]ActionElement{
-		{Key: net.ParseIP("203.0.113.2").To4(), ExpiresAt: at.Add(1900 * time.Microsecond)},
-		{Key: net.ParseIP("203.0.113.3").To4(), ExpiresAt: at.Add(500 * time.Microsecond)},
-	}, at)
-	if len(got) != 1 || got[0].Timeout != time.Millisecond {
-		t.Fatalf("action elements = %+v, want one truncated timed element", got)
+	writeEngineStateFile(t, dir, state)
+	reads := 0
+	e := &Engine{statePath: dir, cfg: &FirewallConfig{IPv6: true}, expiryClock: func() time.Time {
+		reads++
+		return at.Add(time.Duration(reads-1) * time.Second)
+	}}
+	e.mu.Lock()
+	initial := e.computeInitialBlockStateLocked()
+	e.mu.Unlock()
+	if reads != 1 || len(initial.blocked4) != 1 || initial.blocked4[0].Timeout != time.Millisecond || len(initial.allowed4) != 1 || len(initial.blockedNet4) != 2 {
+		t.Fatalf("reads %d, seeded %+v; want one instant for blocks, allows and subnets", reads, initial)
 	}
 }

@@ -269,7 +269,7 @@ func TestOperatorAllowanceNeedsAdmissionRows(t *testing.T) {
 	// No admission rows: retain the pre-existing limit decision even if a
 	// subsequent dump would be empty. This allowance is not a legacy fix.
 	f.e.mu.Lock()
-	_, _, _, _, err := f.e.blockIPTargetFromStates("203.0.113.90", time.Hour, false, FirewallState{}, FirewallState{})
+	_, _, _, _, err := f.e.blockIPTargetFromState("203.0.113.90", time.Hour, false, FirewallState{})
 	f.e.mu.Unlock()
 	if err == nil {
 		t.Fatal("operator allowance activated without admission rows")

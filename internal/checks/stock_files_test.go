@@ -227,6 +227,7 @@ func TestRunnerDoesNotQuarantineStockFile(t *testing.T) {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	scan := func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
 		var findings []alert.Finding
 		scanDirForObfuscatedPHP(ctx, home, 12, cfg, &findings)
@@ -368,6 +369,7 @@ func TestEscalationDropsStockFile(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	var realtime []alert.Finding
 	for _, path := range []string{stock, modified} {
 		realtime = append(realtime, alert.Finding{Check: "obfuscated_php_realtime", Severity: alert.Critical, FilePath: path})

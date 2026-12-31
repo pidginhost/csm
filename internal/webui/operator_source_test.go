@@ -14,7 +14,6 @@ type sourceBlocker struct {
 	*fullBlocker
 	sources map[string]string
 	subnet  firewall.ActionRequest
-	budget  *firewall.ScanAdmission
 }
 
 func (b *sourceBlocker) BlockIPForce(ip, _, source string, _ time.Duration) error {
@@ -37,8 +36,8 @@ func (b *sourceBlocker) TempAllowIP(ip, _, source string, _ time.Duration) error
 	return nil
 }
 
-func (b *sourceBlocker) BlockSubnetRequest(req firewall.ActionRequest, budget *firewall.ScanAdmission) error {
-	b.subnet, b.budget = req, budget
+func (b *sourceBlocker) BlockSubnetRequest(req firewall.ActionRequest) error {
+	b.subnet = req
 	b.sources[req.Target] = req.Source
 	return nil
 }
@@ -82,8 +81,8 @@ func TestWebUIFirewallChangesNameTheirSource(t *testing.T) {
 		// The threat page's whitelist keeps its own label.
 		"203.0.113.85": firewall.SourceWhitelist,
 	}
-	if b.subnet.TTL != 2*time.Hour || b.subnet.Automatic || b.subnet.ID != "" || b.budget != nil {
-		t.Errorf("timed operator subnet request = %+v, budget = %+v", b.subnet, b.budget)
+	if b.subnet.TTL != 2*time.Hour || b.subnet.Automatic || b.subnet.ID != "" {
+		t.Errorf("timed operator subnet request = %+v", b.subnet)
 	}
 	if !reflect.DeepEqual(b.sources, want) {
 		t.Fatalf("sources = %v, want %v", b.sources, want)

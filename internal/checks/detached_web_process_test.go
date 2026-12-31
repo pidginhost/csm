@@ -204,6 +204,7 @@ func TestAutoKillStopsDetachedShellsOnly(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.KillProcesses = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	AutoKillProcesses(context.Background(), cfg, findings)
 
@@ -344,6 +345,7 @@ func TestAutoKillStopsANestedShellTreeOnce(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.KillProcesses = true
+	cfg.AutoResponse.DryRun = new(false)
 
 	AutoKillProcesses(context.Background(), cfg, findings)
 
@@ -404,6 +406,7 @@ func detachedKillConfig() *config.Config {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.KillProcesses = true
+	cfg.AutoResponse.DryRun = new(false)
 	return cfg
 }
 

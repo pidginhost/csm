@@ -345,15 +345,20 @@ func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops
 		engine.SetCloudflareRanges(firewall.LoadCFState(d.cfg.StatePath))
 	}
 
-	// Apply is itself a mutation and refuses pending actions. Recover first,
-	// retaining the boundary for operator resolution even if Apply fails.
-	d.fwActions, _ = any(engine).(firewallActionBoundary)
-	recoverFirewallActions(d.fwActions)
 	seedFirewallLease(engine, ops)
+	// Keep the first verdict: a retried start sees rows this one moved.
+	d.fwJournal.attach(engine, d.cfg.StatePath)
+	if !d.fwCompared {
+		d.fwSettlement, err = engine.CompareOpenActions()
+		if err != nil {
+			csmlog.Warn("interrupted firewall changes could not be read", "err", err)
+		}
+		d.fwCompared = true
+	}
 	settleHeldFirewallRows(engine)
 	gateFirewallRows(engine, ops)
 
-	err = ops.apply(engine)
+	err = settleFirewallApply(ops.apply(engine))
 	// Report a kept file even when this attempt fails: the next attempt
 	// finds no file and starts empty.
 	setAside := ops.setAside
@@ -368,6 +373,10 @@ func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops
 	if err != nil {
 		return nil, fmt.Errorf("applying firewall: %w", err)
 	}
+	if err := engine.FinishOpenActions(d.fwSettlement); err != nil {
+		csmlog.Warn("interrupted firewall changes stay open until the next check", "err", err)
+	}
+	d.fwSettlement = nil // the running engine owns any remaining outcomes
 
 	return engine, nil
 }

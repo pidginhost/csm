@@ -14,10 +14,11 @@ csm actions --since 24h          # every action since an RFC 3339 timestamp or f
 csm actions --limit 200          # another number of actions, with or without --since
 csm actions --op respond.block_ip
 csm actions --json               # the raw records
-csm action show <action_id>      # one admission response and its attempts
+csm action show <action_id>      # one automatic response or firewall change
+csm action undo <action_id>      # undo one firewall change
 ```
 
-`csm actions` lists what was recorded. `csm action show` looks up one automatic response; see [Looking up one response](#looking-up-one-response).
+`csm actions` shows the `action_id` as `id` when a record has one. An undo also shows the original ID as `undo_of`. Use `csm action show` to [look up one response](#looking-up-one-response) or firewall change. See [Undoing a firewall change](firewall.md#undoing-a-firewall-change).
 
 ## Schema
 
@@ -60,6 +61,8 @@ Each line of the file is one JSON record.
 - Attempted operations are recorded, including failures and safety refusals.
 - An already blocked address does not produce another applied record.
 - A successful file replacement or quarantine with a later warning stays visible with its recovery path.
+
+- In dry run, each target of an automatic file, process, permission, WP-Cron or database response is recorded at most once a day with `result: dry_run`. File and database previews omit the suspect code and injected script addresses. See [preview limits](auto-response.md#what-you-see-in-dry-run) and [Dry-run predictions in summaries](#dry-run-predictions-in-summaries).
 
 A refused action is recorded too. "The safety rules stopped this" and "CSM never looked" are different operational states, and only one of them is a reason to change the configuration.
 
@@ -158,7 +161,9 @@ It prints JSON with three parts:
 
 Retention removes a candidate and all its attempts together.
 
-The command offers no resolve, retry or undo operation. Durable firewall actions remain under `csm firewall actions`. The `admission.action_show.v1` capability advertises this local read command. It does not indicate that automatic execution is on.
+For a firewall journal ID, the command prints `request`, `phase`, `before` and `after`, plus `undone_by` once the change was undone. The `firewall.action_undo.v1` capability advertises lookup and undo of journaled changes.
+
+An automatic response in the admission ledger cannot be undone by ID. Release its address with `csm firewall remove`. The `admission.action_show.v1` capability advertises ledger lookup. It does not indicate that automatic execution is on.
 
 The exact output fields are in [Fields of `csm action show`](#fields-of-csm-action-show). Each lookup is itself recorded; see [How a lookup is recorded](#how-a-lookup-is-recorded).
 
@@ -242,7 +247,9 @@ The sections below are reference material for parsers and edge cases. You do not
 
 ### Fields of `csm action show`
 
-The command uses `candidate_id` for the candidate and `attempts[].action_id` for each attempt, matching the action log's `action_id`. It never uses the log's `action` operation field for an identifier. Times use RFC 3339.
+A firewall journal record has the ID in `request.id`. An undo names the original in `request.undo_of`. The original names the applied undo in `undone_by`.
+
+The tables below cover admission responses. The command uses `candidate_id` for the candidate and `attempts[].action_id` for each attempt, matching the action log's `action_id`. It never uses the log's `action` operation field for an identifier. Times use RFC 3339.
 
 | Top-level field | Present |
 |---|---|

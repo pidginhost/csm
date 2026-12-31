@@ -411,6 +411,7 @@ func TestHandleMaliciousOption_MaliciousURLCleaned(t *testing.T) {
 	cfg.StatePath = t.TempDir()
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.CleanDatabase = true
+	cfg.AutoResponse.DryRun = new(false)
 	// Attacker session IPs are blocked through the real auto-block path, so
 	// blocking must be enabled and a firewall engine wired in.
 	cfg.AutoResponse.BlockIPs = true
@@ -512,6 +513,7 @@ func TestHandleSiteurlHijack_SuspiciousSessionsEmitBlocks(t *testing.T) {
 	cfg.StatePath = t.TempDir()
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.BlockIPs = true
+	cfg.AutoResponse.DryRun = new(false)
 	swapBlocker(t, &outcomeIPBlocker{outcome: firewall.BlockOutcomeLive})
 
 	tmpDir := t.TempDir()

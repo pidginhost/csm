@@ -4,7 +4,6 @@ package firewall
 
 import (
 	"errors"
-	"io"
 	"slices"
 	"testing"
 
@@ -34,30 +33,10 @@ func TestRulesetLoadRecordsOwnModules(t *testing.T) {
 	}
 }
 
-func TestModuleAttributionDuringPlanningAndRestore(t *testing.T) {
+func TestModuleAttributionDuringRestore(t *testing.T) {
 	state, dir := moduleFixture(t)
-	writeModules(t, "ext4")
-	stop := errors.New("stop at generation query")
-	conn, err := nftables.New(nftables.WithTestDial(func(req []netlink.Message) ([]netlink.Message, error) {
-		if len(req) == 0 {
-			return nil, io.EOF
-		}
-		writeModules(t, "ext4", "nf_tables", "nft_ct", "nft_log")
-		return nil, stop
-	}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := &Engine{conn: conn, cfg: &FirewallConfig{}, statePath: dir}
-	if err := e.AttachLifecycle(&Lifecycle{Store: replayLifecycleStore{}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.Apply(); !errors.Is(err, stop) {
-		t.Fatalf("planning error = %v", err)
-	}
-	if got := ownModuleNames(state); !slices.Equal(got, []string{"nf_tables"}) {
-		t.Errorf("generation query attributed %v", got)
-	}
+	writeModules(t, "ext4", "nft_ct", "nft_log")
+	e := &Engine{cfg: &FirewallConfig{}, statePath: dir}
 	source, captured := gateTestEngine(t, gateTestConfig(false, true))
 	e.conn = chainListing(t, applyCaptured(t, source, captured), nil)
 	e.readRuleset = func() (string, error) { return "restored rules", nil }

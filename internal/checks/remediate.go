@@ -76,6 +76,8 @@ type RemediationResult struct {
 	Error       string `json:"error,omitempty"`
 	// Refused distinguishes an unchanged, ineligible target from an I/O failure.
 	Refused bool `json:"-"`
+	// A cancelled automatic response releases its reservation.
+	suppressed bool
 	// A concurrent edit can interrupt replacement after the file was touched.
 	// Keep the recovery warning without charging a host failure.
 	outside bool
@@ -211,10 +213,12 @@ func fixError(err error) RemediationResult {
 //
 // It also returns the mode it replaced, or 0 when it changed nothing.
 func (s SiteTarget) fixPermissions(path, checkType string) (RemediationResult, os.FileMode) {
-	return s.fixPermissionsIf(path, checkType, nil)
+	return s.fixPermissionsIf(path, checkType, nil, nil)
 }
 
-func (s SiteTarget) fixPermissionsIf(path, checkType string, mayChange func(string) bool) (RemediationResult, os.FileMode) {
+// preview runs once the change is known to be needed and possible. It returns
+// true to stop there.
+func (s SiteTarget) fixPermissionsIf(path, checkType string, mayChange func(string) bool, preview func(path string, mode os.FileMode) bool) (RemediationResult, os.FileMode) {
 	if path == "" {
 		return RemediationResult{Error: "could not extract file path from finding"}, 0
 	}
@@ -253,6 +257,9 @@ func (s SiteTarget) fixPermissionsIf(path, checkType string, mayChange func(stri
 	}
 	if err := target.checkInPlaceWrite(oldMode); err != nil {
 		return RemediationResult{Refused: true, Error: fmt.Sprintf("%v. Nothing was changed", err)}, 0
+	}
+	if preview != nil && preview(path, oldMode) {
+		return fixError(errResponsePreview), 0
 	}
 
 	// #nosec G302 -- Intentional: this is the remediation that sets the

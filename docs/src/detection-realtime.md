@@ -26,7 +26,7 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 - PHP in `.ssh`, `.cpanel`, `.gnupg` or `.cagefs` directories, or in the `mail` directory of an account home (critical escalation). See [PHP in account mail directories](#php-in-account-mail-directories).
 - CSM scans PHP in an account's private CageFS temporary directory (`~/.cagefs/tmp`) by content, as in `/tmp`. Clean caches stay quiet even when they mirror a WordPress directory layout. Any other sensitive directory in the path still makes the finding Critical.
 - Executable drops in `.config`. Files there also get the content checks that apply in any other directory.
-- `.htaccess` injection and tampering: auto_prepend, eval/base64 handlers, CGI execution remaps and ModSecurity disablement. Handler abuse keeps its own finding name. These findings never quarantine the file. With `auto_response.enabled` and `auto_response.clean_htaccess` on, CSM removes the flagged directives as soon as it reports them. See [Automatic .htaccess cleaning](detection-deep.md#automatic-htaccess-cleaning).
+- `.htaccess` injection and tampering: auto_prepend, eval/base64 handlers, CGI execution remaps and ModSecurity disablement. Handler abuse keeps its own finding name. These findings never quarantine the file. With `auto_response.enabled` and `auto_response.clean_htaccess` on and dry run off, CSM removes the flagged directives as soon as it reports them. See [Automatic .htaccess cleaning](detection-deep.md#automatic-htaccess-cleaning).
 - `.user.ini` tampering and `php.ini` tampering under configured or detected web roots.
 - Obfuscated PHP (encoded, packed, concatenated).
 - PHP attempts to escape `open_basedir` restrictions by walking up parent directories. Reading the setting alone does not trigger this alert.
@@ -338,6 +338,8 @@ CSM saves how far it read each log and continues there after a restart, before i
 - CSM warns if it cannot save a position and retries while following the log. A missing, unsafe or damaged position starts the log at its end.
 - FTP journal entries written while CSM was down only alert.
 - Changing a log's source between file and journal starts the new source at its end. So does a log that was missing when CSM started.
+
+In a container, the service sandbox can show CSM a different boot ID from the one journald records. CSM uses the boot ID visible to PID 1. If CSM cannot read a valid ID there, it reports the journal source as unavailable and retries.
 
 The SSH auth log file is not continued this way, because the periodic `ssh_logins` check already reads it from its own position. Positions are kept under `log-positions` in the state directory and are not part of a backup.
 
@@ -1845,7 +1847,7 @@ A Critical `obfuscated_php_realtime`, `webshell_content_realtime` or `php_droppe
 
 A decision from a suppressed check still covers the same write. A queued report older than a dismissed file version cannot block analysis of a newer write.
 
-A Critical result goes through normal dispatch and the scheduled response, under `quarantine_files` and the file response budget.
+A Critical result goes through normal dispatch and the scheduled response, under `quarantine_files`, `dry_run` and the file response budget.
 
 CSM refuses links in any path component, special files and a file that changed after analysis. A full queue is logged, and the original alert stays.
 

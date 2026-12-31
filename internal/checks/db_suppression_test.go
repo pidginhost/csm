@@ -41,6 +41,7 @@ func TestDBSuppressionPreservesSessionNoticesWithoutDatabaseWrites(t *testing.T)
 				})
 				cfg := pendingTestConfig(t)
 				cfg.AutoResponse.CleanDatabase = true
+				cfg.AutoResponse.DryRun = new(false)
 				b := &findingIDBlocker{outcomeStubBlocker: outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}}
 				applyBlockTestSetup(t, b)
 				f := alert.Finding{Check: check, Severity: alert.High, Message: "database compromise", Details: "Database: site\nOption: injected_option\nsiteurl = " + sharedDatabaseScript}
@@ -72,6 +73,7 @@ func TestDBSuppressionPreventsObjectRemoval(t *testing.T) {
 	t.Cleanup(func() { dbDropObjectFn = previous })
 	cfg := pendingTestConfig(t)
 	cfg.AutoResponse.CleanDatabase = true
+	cfg.AutoResponse.DryRun = new(false)
 	findings := []alert.Finding{maliciousObjectFinding()}
 	if actions := AutoRespondDBMalwareWithPolicy(cfg, findings, func(alert.Finding) bool { return false }); len(actions) != 0 || drops != 0 {
 		t.Fatalf("suppressed object was remediated: actions=%v drops=%d", actions, drops)

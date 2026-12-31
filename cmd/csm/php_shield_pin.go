@@ -59,30 +59,100 @@ func installedShieldPins(dir string) ([]string, error) {
 	return phpshield.PinnedDirs(data, phpShieldPath), nil
 }
 
+const shieldRefusedFix = "add /opt/csm/ to open_basedir in these files, or remove chroot, then run csm enable --php-shield"
+
+// shieldRefusal is a PHP version CSM left without the setting on purpose.
+type shieldRefusal struct {
+	iniDir string
+	files  []string
+}
+
+func (r shieldRefusal) Error() string {
+	return fmt.Sprintf("skipped %s: PHP may be unable to open the Shield. Check open_basedir and chroot in %s. To fix it, %s", r.iniDir, strings.Join(r.files, ", "), shieldRefusedFix)
+}
+
+// apacheCanLock reports whether err leaves the Apache lock safe to apply. The
+// lock points Apache's PHP at the Shield, so that PHP must be able to open it.
+func apacheCanLock(err error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		return !slices.ContainsFunc(joined.Unwrap(), func(e error) bool { return !apacheCanLock(e) })
+	}
+	var refusal shieldRefusal
+	return err == nil || errors.As(err, &refusal) && !phpshield.LoadedByApache(refusal.iniDir)
+}
+
+// refusedShieldIni reports whether the PHP reading iniDir must not get a new
+// Shield setting, because it may be unable to open the script. A removed version
+// is skipped without an error.
+func refusedShieldIni(iniDir string) (bool, error) {
+	path := filepath.Join(iniDir, phpshield.IniName)
+	info, err := os.Lstat(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return true, err
+	}
+	if err == nil && info.IsDir() {
+		return true, fmt.Errorf("%s is a directory", path)
+	}
+	files := phpshield.RefusedBy(iniDir, phpShieldIniDirGlobs)
+	if len(files) == 0 || err == nil && info.Mode().IsRegular() && phpshield.IniDirLoadsShield(iniDir, phpShieldPath) {
+		return false, nil
+	}
+	if _, _, installed := phpshield.IniCoverage([]string{iniDir}, phpShieldPath); !installed {
+		return true, nil
+	}
+	return true, shieldRefusal{iniDir, files}
+}
+
+// installedShieldPinDirs returns the pins of every PHP version together. An
+// error names a setting it could not read.
+func installedShieldPinDirs() (dirs []string, err error) {
+	for _, dir := range discoverPHPShieldIniDirs() {
+		pins, readErr := installedShieldPins(dir)
+		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("%s: %w", dir, readErr))
+		}
+		dirs = append(dirs, pins...)
+	}
+	slices.Sort(dirs)
+	return slices.Compact(dirs), err
+}
+
 // configureShieldPHP writes the Shield's PHP settings. Only a config that loads
 // and forbids pinning may undo a pin. When CSM cannot decide, the pins in
 // place stay and also apply to PHP versions added since: the plugins were
 // registered for every site.
 func (inst *Installer) configureShieldPHP(cfg *config.Config) (int, error) {
+	// Deployment preserves existing permissions, even a root-only script.
+	if _, err := phpshield.ReadScript(phpShieldPath); err != nil {
+		return 0, err
+	}
 	dirs, pinErr := inst.preparePin(cfg)
 	if pinErr != nil || cfg == nil {
-		for _, dir := range discoverPHPShieldIniDirs() {
-			pins, err := installedShieldPins(dir)
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return 0, errors.Join(pinErr, fmt.Errorf("kept PHP settings, cannot read the installed one: %w", err))
-			}
-			dirs = append(dirs, pins...)
+		var err error
+		if dirs, err = installedShieldPinDirs(); err != nil {
+			return 0, errors.Join(pinErr, fmt.Errorf("kept PHP settings, cannot read the installed one: %w", err))
 		}
-		slices.Sort(dirs)
-		dirs = slices.Compact(dirs)
 	}
 	deployed, changed, writeErr := writePHPShieldIniFiles(dirs)
 	err := errors.Join(pinErr, writeErr)
+	if cfg != nil && len(dirs) != 0 && apacheCanLock(err) {
+		// The module lock also reaches PHP with no scan directory, or
+		// where an existing setting did not need a new file.
+		for _, dir := range phpshield.ActiveIniDirs(phpShieldIniDirGlobs, phpShieldProcRoot) {
+			if !phpshield.LoadedByApache(dir) {
+				continue
+			}
+			if files := phpshield.RefusedBy(dir, phpShieldIniDirGlobs); len(files) != 0 {
+				err = errors.Join(err, shieldRefusal{dir, files})
+			}
+		}
+	}
 	var apache webserver.ApacheShieldStatus
-	if cfg != nil && err == nil {
-		apache, err = inst.ops().apacheShield(dirs)
-		if err != nil {
-			err = fmt.Errorf("configuring Apache PHP Shield: %w", err)
+	if cfg != nil && apacheCanLock(err) {
+		var lockErr error
+		apache, lockErr = inst.ops().apacheShield(dirs)
+		if lockErr != nil {
+			err = errors.Join(err, fmt.Errorf("configuring Apache PHP Shield: %w", lockErr))
 		} else if apache.Loaded {
 			deployed++
 			fmt.Printf("  Apache PHP module lock configured for %s\n", strings.Join(dirs, ", "))
@@ -173,6 +243,13 @@ func phpShieldPinDoctorChecks(cfg *config.Config) []DoctorCheck {
 			Status:  "warn",
 			Message: "accounts can still replace the Shield in " + strings.Join(open, ", "),
 			Fix:     fix,
+		}}
+	case cfg.AutoResponseDryRunEnabled() && len(pinned) > 0:
+		return []DoctorCheck{{
+			Name:    name,
+			Status:  "warn",
+			Message: "site prepend settings are ignored and automatic response is in dry run, so security plugins added since then do not load",
+			Fix:     "set auto_response.dry_run: false, or " + fix + " again after adding a plugin",
 		}}
 	}
 	return []DoctorCheck{{Name: name, Status: "ok", Message: "accounts cannot replace it under PHP-FPM, CGI or LiteSpeed PHP"}}

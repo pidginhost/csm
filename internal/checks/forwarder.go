@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +22,10 @@ import (
 )
 
 const eximSpace = " \t\r\n\v\f"
+
+// valiasDestOverhead is room for what a caller adds to each destination, such as
+// the domain.
+const valiasDestOverhead = 384
 
 // splitValiasLine splits the first line of a valiases entry into its key and
 // raw, still-quoted destination list. As in Exim's lsearch lookup, the key ends
@@ -53,8 +59,6 @@ func ReadValiases(r io.Reader, visit func(key, rawDest string) error) error {
 	// Exim reads a line in pieces of this size and sees each only up to a NUL.
 	// A piece that lost its line end that way is joined to the next one.
 	const eximPiece = 4095
-	// Room for what a caller adds to each destination, such as the domain.
-	const destOverhead = 384
 
 	budget := accountFileMaxBytes
 
@@ -71,11 +75,11 @@ func ReadValiases(r io.Reader, visit func(key, rawDest string) error) error {
 		// rejection messages can occupy much of a single item.
 		budget -= len(rawDest)
 		if !strings.Contains(rawDest, ",") {
-			budget -= destOverhead + len(key)
+			budget -= valiasDestOverhead + len(key)
 		} else {
 			walkMailList(rawDest, func(item string, _ bool) bool {
 				if strings.Trim(item, eximSpace) != "" {
-					budget -= destOverhead + len(key)
+					budget -= valiasDestOverhead + len(key)
 				}
 				return budget >= 0
 			})
@@ -145,6 +149,174 @@ type ValiasEntry struct {
 	LocalPart string
 	Domain    string
 	Dest      string
+	// ListFile is the included file that holds the destination, or "".
+	ListFile string
+}
+
+// IsExternal reports whether the destination leaves the server or may do so. An
+// include that is still there could not be read.
+func (e ValiasEntry) IsExternal(localDomains map[string]bool) bool {
+	return strings.HasPrefix(e.Dest, valiasInclude) || IsExternalDest(e.Dest, localDomains)
+}
+
+// ListDetails says where an included destination comes from, for a finding.
+func (e ValiasEntry) ListDetails() string {
+	switch {
+	case e.ListFile == "":
+		return ""
+	case strings.HasPrefix(e.Dest, valiasInclude):
+		return "\nThe included file could not be checked, so review it."
+	}
+	return "\nIncluded file: " + printableMailText(e.ListFile)
+}
+
+const (
+	valiasInclude         = ":include:"
+	maxValiasIncludeDepth = 8
+	// valiasIncludeCost is the least that reading one file takes from the budget.
+	valiasIncludeCost = 4096
+)
+
+// ExpandValiasIncludes replaces every include by the destinations its file
+// lists. One stays when its file is outside the home of the domain's account or
+// goes past a limit. The files of one valiases file share a budget, repeats
+// included, because many aliases can name the same large list.
+func ExpandValiasIncludes(entries []ValiasEntry, fileDomain string) []ValiasEntry {
+	if !slices.ContainsFunc(entries, func(e ValiasEntry) bool { return strings.HasPrefix(e.Dest, valiasInclude) }) {
+		return entries
+	}
+	home := ""
+	if owner := MailOwner(fileDomain); filepath.IsLocal(owner) && filepath.Base(owner) == owner && owner != "." {
+		home = accountHomeDir(owner)
+	}
+	budget := newFilterBudget()
+	out := make([]ValiasEntry, 0, len(entries))
+	for _, e := range entries {
+		out = expandValiasInclude(out, e, home, &budget)
+	}
+	return out
+}
+
+func expandValiasInclude(out []ValiasEntry, e ValiasEntry, home string, budget *filterBudget) []ValiasEntry {
+	path, ok := strings.CutPrefix(e.Dest, valiasInclude)
+	if !ok {
+		return append(out, e)
+	}
+	type include struct {
+		path  string
+		depth int
+	}
+	path = strings.Trim(path, eximSpace)
+	queue := []include{{path, 1}}
+	// A file that comes up again adds no destination, so a loop ends here.
+	seen := map[string]bool{path: true}
+	for len(queue) > 0 {
+		file := queue[0]
+		queue = queue[1:]
+		e.ListFile = file.path
+		complete := false
+		if file.depth <= maxValiasIncludeDepth {
+			text, err := readValiasInclude(home, file.path, budget)
+			if errors.Is(err, os.ErrNotExist) {
+				continue // Exim forwards nothing
+			}
+			complete = err == nil
+			parseIncludedList(text, func(dest string) bool {
+				// Every finding repeats the address and the source of the list.
+				complete = budget.take(1, valiasDestOverhead+len(e.LocalPart)+len(e.Domain)+len(file.path)+len(dest))
+				if !complete {
+					return false
+				}
+				if nested, ok := strings.CutPrefix(dest, valiasInclude); ok {
+					nested = strings.Trim(nested, eximSpace)
+					if !seen[nested] {
+						seen[nested] = true
+						queue = append(queue, include{nested, file.depth + 1})
+					}
+					return true
+				}
+				e.Dest = dest
+				out = append(out, e)
+				return true
+			})
+		}
+		if !complete {
+			e.Dest = valiasInclude + file.path
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// readValiasInclude reads an included file. The daemon can read more than the
+// account, so the file must lie in the account's home, also behind links.
+func readValiasInclude(home, path string, budget *filterBudget) (string, error) {
+	if home == "" || !strings.HasPrefix(path, home+"/") {
+		return "", os.ErrPermission
+	}
+	if !budget.take(1, valiasIncludeCost) || budget.text == 0 {
+		return "", errAccountFileTooLarge
+	}
+	data, err := readFilterMessage(home, path, min(budget.text, maxFilterScriptBytes))
+	within := budget.take(0, len(data)) && len(data) <= maxFilterScriptBytes
+	if err != nil {
+		return "", err
+	}
+	if !within {
+		return "", errAccountFileTooLarge
+	}
+	return string(data), nil
+}
+
+// parseIncludedList visits each destination of an included file, unquoted. The
+// file holds one address list per line, and a line can be a comment.
+func parseIncludedList(content string, visit func(dest string) bool) {
+	// Exim holds the file as a C string.
+	content, _, _ = strings.Cut(content, "\x00")
+	for content != "" {
+		line, rest, _ := strings.Cut(content, "\n")
+		first, ended := true, false
+		closed := walkMailList(line, func(item string, _ bool) bool {
+			ended = ended || first && isMailDirective(bareMailItem(item))
+			first = false
+			return true
+		})
+		if !closed {
+			// Exim can join an open quote, comment or backslash with the next lines.
+			line, rest = strings.ReplaceAll(content, "\n", ","), ""
+		}
+		for dest := range SplitValiasDests(line) {
+			if dest != "" && !visit(dest) {
+				return
+			}
+		}
+		if ended {
+			return
+		}
+		content = rest
+	}
+}
+
+// ValiasIncludeState compares what the included files of one valiases file add
+// with the last audit, because they can change while that file stays the same.
+// The key is "" when there is nothing to record.
+func ValiasIncludeState(db *store.DB, domain string, entries []ValiasEntry) (key, hash string, isNew bool) {
+	h := sha256.New()
+	found := false
+	for _, e := range entries {
+		if e.ListFile != "" {
+			found = true
+			_, _ = fmt.Fprintf(h, "%s@%s: %s\n", e.LocalPart, e.Domain, e.Dest)
+		}
+	}
+	key, hash = "valiases:"+domain+":include", fmt.Sprintf("%x", h.Sum(nil))
+	if found {
+		return key, hash, forwarderFileIsNew(db, "email:fwd_last_refresh", key, hash)
+	}
+	if _, known := db.GetForwarderHash(key); !known {
+		return "", "", false
+	}
+	return key, hash, false
 }
 
 // ParseValiasEntries reads a valiases file for fileDomain and returns one
@@ -603,6 +775,7 @@ func auditValiasFileWithStatus(ctx context.Context, path, domain string, localDo
 	if err == nil {
 		// A second open could baseline a different file than the one audited.
 		entries, err = ParseValiasEntries(io.TeeReader(r, h), domain)
+		entries = ExpandValiasIncludes(entries, domain)
 	}
 	if finding, oversized := OversizedFileFinding("email_suspicious_forwarder", path, err); oversized {
 		recordCoverageGapPaths(ctx, "email_forwarder_audit", coveragePathAliases(path))
@@ -620,8 +793,19 @@ func auditValiasFileWithStatus(ctx context.Context, path, domain string, localDo
 	hashKey := "valiases:" + domain
 	currentHash := fmt.Sprintf("%x", h.Sum(nil))
 	isNew := baselineBatch(ctx) != nil || db != nil && forwarderFileIsNew(db, "email:fwd_last_refresh", hashKey, currentHash)
+	var includeKey, includeHash string
+	includeNew := baselineBatch(ctx) != nil
+	if db != nil {
+		var changed bool
+		includeKey, includeHash, changed = ValiasIncludeState(db, domain, entries)
+		includeNew = includeNew || changed
+	}
 	for _, e := range entries {
 		localPart, mailDomain, d := e.LocalPart, e.Domain, e.Dest
+		added := isNew
+		if e.ListFile != "" {
+			added = includeNew
+		}
 
 		if IsKnownForwarder(localPart, mailDomain, d, cfg.EmailProtection.KnownForwarders) {
 			continue
@@ -635,7 +819,7 @@ func auditValiasFileWithStatus(ctx context.Context, path, domain string, localDo
 				Check:    "email_pipe_forwarder",
 				FilePath: path,
 				Message:  fmt.Sprintf("Pipe forwarder detected: %s@%s -> %s", localPart, mailDomain, d),
-				Details:  fmt.Sprintf("Domain: %s\nLocal part: %s\nDestination: %s\nFile: %s\nPipe forwarders execute arbitrary commands on incoming mail.", mailDomain, localPart, d, path),
+				Details:  fmt.Sprintf("Domain: %s\nLocal part: %s\nDestination: %s\nFile: %s\nPipe forwarders execute arbitrary commands on incoming mail.%s", mailDomain, localPart, d, path, e.ListDetails()),
 				Domain:   domain,
 				TenantID: MailOwner(domain),
 			})
@@ -648,14 +832,14 @@ func auditValiasFileWithStatus(ctx context.Context, path, domain string, localDo
 				Check:    "email_suspicious_forwarder",
 				FilePath: path,
 				Message:  fmt.Sprintf("Mail blackhole: %s@%s -> /dev/null", localPart, mailDomain),
-				Details:  fmt.Sprintf("Domain: %s\nLocal part: %s\nDestination: /dev/null\nFile: %s\nAll mail to this address is silently discarded.", mailDomain, localPart, path),
+				Details:  fmt.Sprintf("Domain: %s\nLocal part: %s\nDestination: /dev/null\nFile: %s\nAll mail to this address is silently discarded.%s", mailDomain, localPart, path, e.ListDetails()),
 				Domain:   domain,
 				TenantID: MailOwner(domain),
 			})
 			continue
 		}
 
-		if IsExternalDest(d, localDomains) && isNew {
+		if e.IsExternal(localDomains) && added {
 			severity := alert.High
 			msg := fmt.Sprintf("External forwarder: %s@%s -> %s (newly added)", localPart, mailDomain, d)
 			if localPart == "*" {
@@ -666,7 +850,7 @@ func auditValiasFileWithStatus(ctx context.Context, path, domain string, localDo
 				Check:    "email_suspicious_forwarder",
 				FilePath: path,
 				Message:  msg,
-				Details:  fmt.Sprintf("Domain: %s\nLocal part: %s\nDestination: %s\nFile: %s", mailDomain, localPart, d, path),
+				Details:  fmt.Sprintf("Domain: %s\nLocal part: %s\nDestination: %s\nFile: %s%s", mailDomain, localPart, d, path, e.ListDetails()),
 				Domain:   domain,
 				TenantID: MailOwner(domain),
 			})
@@ -676,6 +860,11 @@ func auditValiasFileWithStatus(ctx context.Context, path, domain string, localDo
 	if complete && db != nil {
 		if err := recordMailRuleHash(ctx, db, hashKey, currentHash, isNew); err != nil {
 			complete = false
+		}
+		if includeKey != "" {
+			if err := recordMailRuleHash(ctx, db, includeKey, includeHash, includeNew); err != nil {
+				complete = false
+			}
 		}
 	}
 

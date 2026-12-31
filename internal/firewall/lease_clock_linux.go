@@ -117,7 +117,7 @@ func (e *Engine) ReleaseClock() error {
 			return err
 		}
 		// Without sets no Apply has given a block a timer.
-		e.retimeDue, e.addressJump = e.setBlocked != nil, lease
+		e.retimeDue, e.addressJump, e.rangeJump = e.setBlocked != nil, lease, wall
 	}
 	if !e.retimeDue {
 		return nil
@@ -155,9 +155,6 @@ func (e *Engine) SettleHeldRows() error {
 // Ranges are dated on the engine's clock and addresses on the lease clock,
 // so each has its own jump.
 func (e *Engine) settleHeldRowsLocked(rangeJump, addressJump func(at time.Time) time.Duration) error {
-	if e.lifecycle != nil {
-		return nil
-	}
 	prior, ok := e.loadStateFileRawLocked()
 	if !ok {
 		return errors.Join(errors.New("firewall state unreadable"), e.stateAsideErr)
@@ -207,7 +204,7 @@ func (h *HeldStamp) settle(blocked, expires *time.Time, jump func(at time.Time) 
 // heldStampLocked marks a row written at at with the deadline until; empty
 // when the clock is not held.
 func (e *Engine) heldStampLocked(at, until time.Time) HeldStamp {
-	if e.held.now.IsZero() || e.lifecycle != nil {
+	if e.held.now.IsZero() {
 		return HeldStamp{}
 	}
 	return HeldStamp{At: at, Until: until}

@@ -142,33 +142,31 @@ func wantCustomerExpiry(t *testing.T, cfg *config.Config, ip string) {
 
 func TestCustomerSprayWaitingForFirewall(t *testing.T) {
 	const ip = "192.0.2.86"
-	for _, mode := range []string{"fresh", "queued", "durable retry"} {
+	for _, mode := range []string{"fresh", "queued", "failed attempt"} {
 		t.Run(mode, func(t *testing.T) {
 			cfg := pendingTestConfig(t)
-			b := &scanAdmissionBlocker{}
+			b := &recordingRequestBlocker{}
 			applyBlockTestSetup(t, b)
 			f := loginSprayFinding(ip)
 			f.Check = "mail_account_compromised"
 			batch := []alert.Finding{f}
-			var id string
 			if mode != "fresh" {
 				if mode == "queued" {
 					SetIPBlocker(nil)
 				} else {
-					b.fail = errors.New("engine unavailable before admission")
+					b.fail = errors.New("engine unavailable")
 				}
 				AutoBlockIPs(cfg, batch)
 				queued := loadBlockState(cfg.StatePath)
 				if len(queued.Pending) != 1 || queued.Pending[0].TTL != loginSprayTTL {
 					t.Fatalf("pending = %+v, want a spray retry", queued.Pending)
 				}
-				id = queued.Pending[0].ActionID
 				SetIPBlocker(b)
 				b.fail, b.requests, batch = nil, nil, nil
 			}
 			setCustomerStanding(t, ip)
 			AutoBlockIPs(cfg, batch)
-			if len(b.requests) != 1 || b.requests[0].TTL != time.Hour || (id != "" && b.requests[0].ID != id) {
+			if len(b.requests) != 1 || b.requests[0].TTL != time.Hour {
 				t.Fatalf("requests = %+v, want one ordinary lifetime", b.requests)
 			}
 			wantCustomerExpiry(t, cfg, ip)
@@ -176,48 +174,10 @@ func TestCustomerSprayWaitingForFirewall(t *testing.T) {
 	}
 }
 
-type recordedSprayBlocker struct {
-	scanAdmissionBlocker
-	replays []firewall.ActionRequest
-}
-
-func (b *recordedSprayBlocker) ReplayBlockIPRequest(req firewall.ActionRequest) (bool, error) {
-	b.replays = append(b.replays, req)
-	return true, nil
-}
-
-func TestCustomerSprayRecoversExistingAction(t *testing.T) {
-	const ip = "192.0.2.87"
-	cfg := pendingTestConfig(t)
-	b := &recordedSprayBlocker{}
-	b.fail = firewall.ErrActionUnknown
-	applyBlockTestSetup(t, b)
-	AutoBlockIPs(cfg, []alert.Finding{loginSprayFinding(ip)})
-	setCustomerStanding(t, ip)
-	b.fail = nil
-	AutoBlockIPs(cfg, nil)
-	if len(b.requests) != 1 || len(b.replays) != 1 || b.replays[0] != b.requests[0] {
-		t.Fatalf("new actions = %+v, replays = %+v, want only the original action", b.requests, b.replays)
-	}
-	if state := loadBlockState(cfg.StatePath); len(state.Pending) != 0 || len(state.IPs) != 0 {
-		t.Fatalf("replay queued or renewed the block: %+v", state)
-	}
-}
-
-type loginDuringBudget struct {
-	scanAdmissionBlocker
-	login func()
-}
-
-func (b *loginDuringBudget) FirewallScanBudget(string) (int, error) {
-	b.login()
-	return 0, nil
-}
-
 func TestCustomerSprayKeepsWritableLogSeparate(t *testing.T) {
 	const ip = "192.0.2.92"
 	cfg := pendingTestConfig(t)
-	b := &scanAdmissionBlocker{}
+	b := &recordingRequestBlocker{}
 	applyBlockTestSetup(t, b)
 	setCustomerStanding(t, ip)
 	f := loginSprayFinding(ip)
@@ -230,11 +190,20 @@ func TestCustomerSprayKeepsWritableLogSeparate(t *testing.T) {
 	}
 }
 
-func TestCustomerLoginDuringSprayBudgetCheck(t *testing.T) {
+// A login can land while the spray budget is being charged.
+func TestCustomerLoginDuringSprayCharge(t *testing.T) {
 	const ip = "192.0.2.89"
 	cfg := pendingTestConfig(t)
-	b := &loginDuringBudget{login: func() { setCustomerStanding(t, ip) }}
+	b := &recordingRequestBlocker{}
 	applyBlockTestSetup(t, b)
+	charge := persistAutoBlockState
+	t.Cleanup(func() { persistAutoBlockState = charge })
+	persistAutoBlockState = func(path string, state *blockState) error {
+		if state.LoginSprayBlocksThisHour == 1 {
+			setCustomerStanding(t, ip)
+		}
+		return charge(path, state)
+	}
 	f := loginSprayFinding(ip)
 	f.SprayBreadthOnly = true
 	batch := []alert.Finding{f}
@@ -247,12 +216,12 @@ func TestCustomerLoginDuringSprayBudgetCheck(t *testing.T) {
 	}
 }
 
-// A retry with an action ID may never have reached the engine. A refusal
+// A queued retry may never have reached the engine. A refusal
 // of the old spray must not consume this cycle's independent evidence.
 func TestCustomerSprayRetryAlongsideFastBlock(t *testing.T) {
 	const ip = "192.0.2.90"
 	cfg := pendingTestConfig(t)
-	b := &scanAdmissionBlocker{fail: errors.New("engine unavailable before admission")}
+	b := &recordingRequestBlocker{fail: errors.New("engine unavailable")}
 	applyBlockTestSetup(t, b)
 	f := loginSprayFinding(ip)
 	f.SprayBreadthOnly = true
@@ -268,7 +237,7 @@ func TestCustomerSprayRetryAlongsideFastBlock(t *testing.T) {
 	if !containsFindingCheck(actions, advisory) || containsFindingCheck(latestPersistentFindings(actions), advisory) {
 		t.Fatalf("the queue must report the advisory once without keeping it active: %+v", actions)
 	}
-	if len(b.requests) != 2 || b.requests[1].ID == b.requests[0].ID || b.requests[1].LoginSpray ||
+	if len(b.requests) != 2 || b.requests[1].LoginSpray ||
 		b.requests[1].FindingID != alert.FindingID(fast) || b.requests[1].TTL != cfg.BlockExpiryDuration() {
 		t.Fatalf("requests = %+v, want the fresh ordinary block", b.requests)
 	}
@@ -281,7 +250,7 @@ func TestCustomerSprayUsesConfiguredLength(t *testing.T) {
 	const ip = "192.0.2.91"
 	cfg := pendingTestConfig(t)
 	cfg.AutoResponse.BlockExpiry = "48h"
-	b := &scanAdmissionBlocker{}
+	b := &recordingRequestBlocker{}
 	applyBlockTestSetup(t, b)
 	setCustomerStanding(t, ip)
 	f := loginSprayFinding(ip)
@@ -289,26 +258,6 @@ func TestCustomerSprayUsesConfiguredLength(t *testing.T) {
 	AutoBlockIPs(cfg, []alert.Finding{f})
 	if len(b.requests) != 1 || b.requests[0].TTL != cfg.BlockExpiryDuration() {
 		t.Fatalf("requests = %+v, want the configured ordinary duration", b.requests)
-	}
-}
-
-func TestCustomerSprayRecoversAlreadyAdmittedBreadth(t *testing.T) {
-	const ip = "192.0.2.88"
-	cfg := pendingTestConfig(t)
-	b := &recordedSprayBlocker{}
-	b.fail = firewall.ErrActionUnknown
-	applyBlockTestSetup(t, b)
-	f := loginSprayFinding(ip)
-	f.SprayBreadthOnly = true
-	AutoBlockIPs(cfg, []alert.Finding{f})
-	setCustomerStanding(t, ip)
-	b.fail = nil
-	actions := AutoBlockIPs(cfg, nil)
-	if len(b.requests) != 1 || len(b.replays) != 1 || b.replays[0] != b.requests[0] || len(actions) != 0 {
-		t.Fatalf("requests = %+v, replays = %+v, actions = %+v, want only recovery", b.requests, b.replays, actions)
-	}
-	if s := loadBlockState(cfg.StatePath); len(s.Pending) != 0 || s.LoginSprayBlocksThisHour != 1 {
-		t.Fatalf("recovery lost the first charge or renewed the request: %+v", s)
 	}
 }
 

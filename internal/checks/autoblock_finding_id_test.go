@@ -43,6 +43,7 @@ func TestDatabaseSessionNoticeNamesTheDatabaseFinding(t *testing.T) {
 			t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
 			cfg := pendingTestConfig(t)
 			cfg.AutoResponse.CleanDatabase = true
+			cfg.AutoResponse.DryRun = new(false)
 			b := &findingIDBlocker{outcomeStubBlocker: outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}}
 			applyBlockTestSetup(t, b)
 			f := alert.Finding{Check: check, Severity: alert.High, Timestamp: time.Unix(123, 0), Message: "database compromise", Details: "Database: site\nOption: injected_option"}
@@ -77,7 +78,7 @@ func (b *findingIDBlocker) BlockSubnet(string, string, time.Duration) error {
 	b.subnetIDs = append(b.subnetIDs, "")
 	return nil
 }
-func (b *findingIDBlocker) BlockSubnetRequest(req firewall.ActionRequest, _ *firewall.ScanAdmission) error {
+func (b *findingIDBlocker) BlockSubnetRequest(req firewall.ActionRequest) error {
 	b.subnetIDs = append(b.subnetIDs, req.FindingID)
 	return nil
 }

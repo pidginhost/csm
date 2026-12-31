@@ -2,6 +2,7 @@ package emailspool
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 )
@@ -50,8 +51,10 @@ func TestParseHeadersVariableHoldsHeaders(t *testing.T) {
 	}
 
 	// Exim cannot read such a file either: nothing says where the headers start.
-	if h, err := ParseHeadersReader(strings.NewReader(options + "999999\n-manual_thaw\n1\nr@example.net\n\n012  Subject: x\n")); err == nil {
-		t.Errorf("a variable longer than the file gave %+v, want an error", h)
+	for _, length := range []string{"999999", fmt.Sprint(math.MaxInt), "9999999999999999999999999999"} {
+		if h, err := ParseHeadersReader(strings.NewReader(options + length + "\n-manual_thaw\n1\nr@example.net\n\n012  Subject: x\n")); err == nil {
+			t.Errorf("a variable of length %s longer than the file gave %+v, want an error", length, h)
+		}
 	}
 }
 

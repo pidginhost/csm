@@ -293,6 +293,13 @@ func (d *Daemon) AutomationStatus() health.AutomationStatus {
 		if out.FirewallEnabled {
 			out.FirewallStartupError = d.fwStartupError
 			out.FirewallStateSetAside = d.firewallStateSetAside()
+			// A damaged file may already have been replaced even if every
+			// attempt to install the rules failed.
+			aside, openErr := d.fwJournal.status()
+			out.FirewallJournalSetAside = aside
+			if openErr != nil {
+				out.FirewallJournalError = openErr.Error()
+			}
 		}
 	}
 	if cfg != nil {
@@ -306,6 +313,9 @@ func (d *Daemon) AutomationStatus() health.AutomationStatus {
 		out.FirewallManaged = true
 		if err := engine.BlockActionsUnproven(); err != nil {
 			out.FirewallLedgerError = err.Error()
+		}
+		if err := engine.JournalError(); err != nil && out.FirewallJournalError == "" {
+			out.FirewallJournalError = err.Error()
 		}
 		rc := engine.RuleCounts()
 		out.FirewallBlockedIPs = rc.Blocked

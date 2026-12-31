@@ -53,6 +53,7 @@ func TestAutoFixWPCronIgnoresUnrelatedChecks(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.FixWPCron = true
+	cfg.AutoResponse.DryRun = new(false)
 	actions, fixed := AutoFixWPCron(cfg, []alert.Finding{
 		{Check: "webshell", Message: "/home/x/shell.php"},
 	})
@@ -71,6 +72,7 @@ func TestAutoFixWPCronAppliesAndReportsAction(t *testing.T) {
 	cfg.AccountRoots = []string{docroot}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.FixWPCron = true
+	cfg.AutoResponse.DryRun = new(false)
 	cfg.Performance.WPCronFix.IntervalMinutes = 5
 	cfg.Performance.WPCronFix.PHPBin = "/usr/local/bin/php"
 
@@ -114,6 +116,7 @@ func TestAutoFixWPCronAllowsValidatedAddonDomainRoot(t *testing.T) {
 	cfg := &config.Config{AccountRoots: []string{main}}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.FixWPCron = true
+	cfg.AutoResponse.DryRun = new(false)
 	cfg.Performance.WPCronFix.PHPBin = "/usr/local/bin/php"
 
 	f := wpCronFinding(cfgPath)

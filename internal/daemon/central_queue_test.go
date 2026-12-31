@@ -206,6 +206,7 @@ func TestCentralQueueActionErrorsRemainVisible(t *testing.T) {
 		{"protected", firewall.ErrIPProtected, 0},
 		{"no engine", checks.ErrNoIPBlocker, 0},
 		{"blocking switched off", checks.ErrAutoBlockDisabled, 0},
+		{"live with a late audit", firewall.ErrActionAuditPending, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &config.Config{StatePath: t.TempDir()}

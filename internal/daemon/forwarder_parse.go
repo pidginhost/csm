@@ -27,11 +27,22 @@ func parseValiasFileForFindingsFiltered(path, domain string, localDomains map[st
 }
 
 func valiasFindings(data []byte, path, domain string, localDomains map[string]bool, knownForwarders []string, includeExternal bool) []alert.Finding {
-	entries, err := checks.ParseValiasEntries(bytes.NewReader(data), domain)
+	entries, err := valiasEntries(data, domain)
 	if finding, oversized := checks.OversizedFileFinding("email_suspicious_forwarder", path, err); oversized {
 		return []alert.Finding{finding}
 	}
+	return valiasEntryFindings(entries, path, localDomains, knownForwarders, includeExternal)
+}
 
+func valiasEntries(data []byte, domain string) ([]checks.ValiasEntry, error) {
+	entries, err := checks.ParseValiasEntries(bytes.NewReader(data), domain)
+	if err != nil {
+		return nil, err
+	}
+	return checks.ExpandValiasIncludes(entries, domain), nil
+}
+
+func valiasEntryFindings(entries []checks.ValiasEntry, path string, localDomains map[string]bool, knownForwarders []string, includeExternal bool) []alert.Finding {
 	var findings []alert.Finding
 	for _, e := range entries {
 		localPart, mailDomain, d := e.LocalPart, e.Domain, e.Dest
@@ -45,7 +56,7 @@ func valiasFindings(data []byte, path, domain string, localDomains map[string]bo
 				Severity: alert.Critical,
 				Check:    "email_pipe_forwarder",
 				Message:  fmt.Sprintf("Pipe forwarder detected: %s@%s -> %s", localPart, mailDomain, d),
-				Details:  fmt.Sprintf("Domain: %s\nLocal part: %s\nDestination: %s\nFile: %s", mailDomain, localPart, d, path),
+				Details:  fmt.Sprintf("Domain: %s\nLocal part: %s\nDestination: %s\nFile: %s%s", mailDomain, localPart, d, path, e.ListDetails()),
 			})
 			continue
 		}
@@ -55,12 +66,12 @@ func valiasFindings(data []byte, path, domain string, localDomains map[string]bo
 				Severity: alert.High,
 				Check:    "email_suspicious_forwarder",
 				Message:  fmt.Sprintf("Mail blackhole: %s@%s -> /dev/null", localPart, mailDomain),
-				Details:  fmt.Sprintf("Domain: %s\nLocal part: %s\nDestination: /dev/null\nFile: %s", mailDomain, localPart, path),
+				Details:  fmt.Sprintf("Domain: %s\nLocal part: %s\nDestination: /dev/null\nFile: %s%s", mailDomain, localPart, path, e.ListDetails()),
 			})
 			continue
 		}
 
-		if includeExternal && checks.IsExternalDest(d, localDomains) {
+		if includeExternal && e.IsExternal(localDomains) {
 			msg := fmt.Sprintf("External forwarder: %s@%s -> %s", localPart, mailDomain, d)
 			if localPart == "*" {
 				msg = fmt.Sprintf("Wildcard catch-all to external: *@%s -> %s", mailDomain, d)
@@ -69,7 +80,7 @@ func valiasFindings(data []byte, path, domain string, localDomains map[string]bo
 				Severity: alert.High,
 				Check:    "email_suspicious_forwarder",
 				Message:  msg,
-				Details:  fmt.Sprintf("Domain: %s\nLocal part: %s\nDestination: %s\nFile: %s", mailDomain, localPart, d, path),
+				Details:  fmt.Sprintf("Domain: %s\nLocal part: %s\nDestination: %s\nFile: %s%s", mailDomain, localPart, d, path, e.ListDetails()),
 			})
 		}
 	}

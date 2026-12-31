@@ -320,7 +320,7 @@ Registered when `reputation.upstream.enabled: true`.
 - `csm_retention_sweeps_total` (counter): number of retention sweep cycles completed since daemon start.
   - A healthy daemon increments this on every `sweep_interval` tick.
   - A flatline after a restart means the sweep goroutine is not scheduling.
-- `csm_retention_deleted_total` (counter): cumulative entries deleted across the `history`, `attacks:events` and `reputation` buckets and the `fw:actions` journal.
+- `csm_retention_deleted_total` (counter): cumulative entries deleted across the `history`, `attacks:events` and `reputation` buckets.
   - Spikes on the first sweep after enabling retention (initial backlog), then settles to the steady-state churn.
   - Useful for estimating when the file might benefit from a restart or a `csm store compact` maintenance window.
 

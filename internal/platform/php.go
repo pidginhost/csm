@@ -71,8 +71,10 @@ var (
 	phpModuleName = regexp.MustCompile(`^(libphp|mod_php)[0-9.]*\.so(\.[0-9]+)*$`)
 )
 
-// MayHavePHP reports whether an EasyApache, alt-php or LiteSpeed installation
-// can still run PHP. Only a complete inspection can establish its absence.
+// MayHavePHP reports whether an installation that keeps its programs under root
+// can still run PHP: EasyApache, alt-php, LiteSpeed, Remi, Plesk, DirectAdmin,
+// or the RHEL family with "/". Only a complete inspection can establish its
+// absence.
 func MayHavePHP(root string) bool {
 	// LiteSpeed can keep several versions in a shared fcgi-bin.
 	if name := filepath.Base(root); strings.HasPrefix(name, "lsphp") && phpBinaryName.MatchString(name) {
@@ -103,6 +105,22 @@ func MayHavePHP(root string) bool {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// MayHaveDebianPHP reports whether the Debian or Ubuntu package of one PHP
+// version and server interface is still installed under root.
+func MayHaveDebianPHP(root, version, sapi string) bool {
+	switch sapi {
+	case "fpm":
+		return phpRuntimeFile(filepath.Join(root, "usr/sbin/php-fpm"+version), false)
+	case "cgi":
+		return phpRuntimeFile(filepath.Join(root, "usr/bin/php-cgi"+version), false)
+	case "litespeed":
+		return phpRuntimeFile(filepath.Join(root, "usr/bin/lsphp"+version), false)
+	case "apache2":
+		return phpRuntimeFile(filepath.Join(root, "usr/lib/apache2/modules/libphp"+version+".so"), true)
 	}
 	return false
 }

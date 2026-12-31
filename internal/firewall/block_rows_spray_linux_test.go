@@ -92,7 +92,7 @@ func TestEvictionLoginSprayIntoFullSprayCap(t *testing.T) {
 	}
 	e := sprayCapEngine(t, rows)
 	req := ActionRequest{Operation: "block", Target: "198.51.100.96", Reason: "CSM auto-block: SMTP brute force", TTL: loginSprayTestTTL, Automatic: true, Actor: "daemon", LoginSpray: true}
-	if _, err := e.BlockIPRequest(req, nil); err != nil {
+	if _, err := e.BlockIPRequest(req); err != nil {
 		t.Fatalf("block: %v", err)
 	}
 	if row := assertEvicted(t, e, rows, "192.0.2.95", "198.51.100.96"); !row.LoginSpray || !row.ExpiresAt.Equal(e.expiryClock().Add(loginSprayTestTTL)) {
@@ -125,25 +125,6 @@ func TestEvictionLoginSprayKeepsExclusions(t *testing.T) {
 			}
 		}
 	}
-
-	// Under the durable lifecycle the policy overlay holds a spray row whose
-	// attempt is unsettled or failed.
-	held := sprayRow("192.0.2.99", at, time.Minute)
-	held.ActionID = "unsettled"
-	for _, mark := range []string{"unverified", "failed"} {
-		e, _ := batchPlanEngine(t, FirewallConfig{}, FirewallState{})
-		if mark == "unverified" {
-			e.unverifiedBlockActions = map[string]bool{held.ActionID: true}
-		} else {
-			e.failedBlockActions = map[string]bool{held.ActionID: true}
-		}
-		e.mu.Lock()
-		victim, ok := e.evictionVictimLocked(FirewallState{Blocked: []BlockedEntry{held, brute}}, "", false)
-		e.mu.Unlock()
-		if !ok || victim != brute.IP {
-			t.Fatalf("durable %s: victim %q %t, want %s", mark, victim, ok, brute.IP)
-		}
-	}
 }
 
 // Only an automatic timed request tags its row: an operator block and a
@@ -166,7 +147,7 @@ func TestBlockRequestTagsLoginSprayRow(t *testing.T) {
 			e := newBlockedSetWireTestEngine(t, conn)
 			writeRawFirewallState(t, e, FirewallState{})
 			req := ActionRequest{Operation: "block", Target: "192.0.2.100", Reason: "CSM auto-block: SMTP brute force", TTL: tc.ttl, Automatic: tc.automatic, Actor: "daemon", LoginSpray: tc.spray}
-			if _, err := e.BlockIPRequest(req, nil); err != nil {
+			if _, err := e.BlockIPRequest(req); err != nil {
 				t.Fatalf("block: %v", err)
 			}
 			row, ok := blockedStateEntry(readRawFirewallState(t, e), req.Target)

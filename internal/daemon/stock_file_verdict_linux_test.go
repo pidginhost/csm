@@ -20,6 +20,7 @@ func TestMonitorSharesChecksumsWithScans(t *testing.T) {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	t.Cleanup(func() {
 		checks.SetPackageListing(nil)
 		checks.SetStockFileVerdict(nil)

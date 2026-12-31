@@ -9,21 +9,6 @@ import (
 	"github.com/pidginhost/csm/internal/firewall"
 )
 
-// legacyRequestBlocker is an engine without durable actions that still
-// takes full requests, as the real engine does.
-type legacyRequestBlocker struct {
-	outcomeStubBlocker
-	requests []firewall.ActionRequest
-	budgets  []*firewall.ScanAdmission
-}
-
-func (b *legacyRequestBlocker) DurableActionsEnabled() bool { return false }
-func (b *legacyRequestBlocker) BlockIPRequest(req firewall.ActionRequest, budget *firewall.ScanAdmission) (firewall.BlockOutcome, error) {
-	b.requests = append(b.requests, req)
-	b.budgets = append(b.budgets, budget)
-	return firewall.BlockOutcomeLive, nil
-}
-
 func trackerRows(state *blockState) map[string]blockedIP {
 	rows := make(map[string]blockedIP, len(state.IPs))
 	for _, row := range state.IPs {
@@ -32,50 +17,30 @@ func trackerRows(state *blockState) map[string]blockedIP {
 	return rows
 }
 
-// The spray flag reaches the engine on both paths and the tracker row keeps
-// it; any other block carries none.
+// The spray flag reaches the engine and the tracker row keeps it; any other
+// block carries none.
 func TestApplyBlockPassesLoginSpray(t *testing.T) {
 	const sprayIP, wafIP = "192.0.2.110", "198.51.100.110"
 	spray := loginSprayFinding(sprayIP)
-
-	t.Run("durable", func(t *testing.T) {
-		cfg := pendingTestConfig(t)
-		b := &scanAdmissionBlocker{outcomeStubBlocker: outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}}
-		applyBlockTestSetup(t, b)
-		AutoBlockIPs(cfg, []alert.Finding{spray, wafFinding(wafIP)})
-		got := make(map[string]bool)
-		for _, req := range b.requests {
-			got[req.Target] = req.LoginSpray
-		}
-		if len(got) != 2 || !got[sprayIP] || got[wafIP] {
-			t.Fatalf("durable requests = %+v, want the flag on the spray block only", b.requests)
-		}
-		rows := trackerRows(loadBlockState(cfg.StatePath))
-		if len(rows) != 2 || !rows[sprayIP].LoginSpray || rows[wafIP].LoginSpray {
-			t.Fatalf("tracker = %+v, want the flag on the spray row only", rows)
-		}
-	})
-
-	t.Run("legacy", func(t *testing.T) {
-		cfg := pendingTestConfig(t)
-		b := &legacyRequestBlocker{outcomeStubBlocker: outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}}
-		applyBlockTestSetup(t, b)
-		AutoBlockIPs(cfg, []alert.Finding{spray, wafFinding(wafIP)})
-		want := firewall.ActionRequest{
-			Operation: "block", Target: sprayIP, Reason: "CSM auto-block: " + truncate(spray.Message, 100), TTL: loginSprayTTL,
-			FindingID: alert.FindingID(spray), Automatic: true, Actor: "daemon", LoginSpray: true,
-		}
-		if len(b.requests) != 1 || b.requests[0] != want || b.budgets[0] != nil {
-			t.Fatalf("requests = %+v, budgets = %v; want %+v without admission", b.requests, b.budgets, want)
-		}
-		if len(b.calls) != 1 || b.calls[0].ip != wafIP {
-			t.Fatalf("plain calls = %+v, want the WAF block only", b.calls)
-		}
-		rows := trackerRows(loadBlockState(cfg.StatePath))
-		if len(rows) != 2 || !rows[sprayIP].LoginSpray || rows[wafIP].LoginSpray {
-			t.Fatalf("tracker = %+v, want the flag on the spray row only", rows)
-		}
-	})
+	cfg := pendingTestConfig(t)
+	b := &recordingRequestBlocker{}
+	applyBlockTestSetup(t, b)
+	AutoBlockIPs(cfg, []alert.Finding{spray, wafFinding(wafIP)})
+	got := make(map[string]firewall.ActionRequest)
+	for _, req := range b.requests {
+		got[req.Target] = req
+	}
+	want := firewall.ActionRequest{
+		Operation: "block", Target: sprayIP, Reason: "CSM auto-block: " + truncate(spray.Message, 100), TTL: loginSprayTTL,
+		FindingID: alert.FindingID(spray), Automatic: true, Actor: "daemon", LoginSpray: true,
+	}
+	if len(b.requests) != 2 || got[sprayIP] != want || got[wafIP].Target != wafIP || got[wafIP].LoginSpray {
+		t.Fatalf("requests = %+v, want %+v and an unmarked WAF block", b.requests, want)
+	}
+	rows := trackerRows(loadBlockState(cfg.StatePath))
+	if len(rows) != 2 || !rows[sprayIP].LoginSpray || rows[wafIP].LoginSpray {
+		t.Fatalf("tracker = %+v, want the flag on the spray row only", rows)
+	}
 }
 
 // Mail spray blocks count toward their /24 or /64 like any other block, also

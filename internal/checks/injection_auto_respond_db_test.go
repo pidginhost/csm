@@ -43,6 +43,7 @@ func TestAutoRespondDBMalwareIgnoresAlertOnlyChecks(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.CleanDatabase = true
+	cfg.AutoResponse.DryRun = new(false)
 	// Checks outside the dispatcher (spam/post injection, webshells, etc.)
 	// must be ignored per the function doc comment.
 	got := AutoRespondDBMalware(cfg, []alert.Finding{
@@ -60,6 +61,7 @@ func TestAutoRespondDBMalwareSkipsEmptyDetails(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.CleanDatabase = true
+	cfg.AutoResponse.DryRun = new(false)
 	// No details → parseDBFindingDetails yields empty strings → handler early-returns nil.
 	got := AutoRespondDBMalware(cfg, []alert.Finding{
 		{Check: "db_options_injection", Details: ""},

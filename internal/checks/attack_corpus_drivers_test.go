@@ -200,6 +200,7 @@ func newCorpusSample(t *testing.T) (*corpusSample, error) {
 	if c.cfg, err = attackcorpus.Config(stateDir); err != nil {
 		return nil, err
 	}
+	c.cfg.AutoResponse.DryRun = new(false)
 	// The daemon keeps both stores in the state dir. Rolling content and
 	// YARA cursors live in the database; without it the rolling pass is skipped.
 	db, err := store.Open(stateDir)

@@ -5,7 +5,6 @@ package firewall
 import (
 	"bufio"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -112,29 +111,29 @@ func readEngineAudit(t *testing.T, e *Engine) []AuditEntry {
 	return entries
 }
 
-func TestDurableAllowKeepsOwnerAndActor(t *testing.T) {
+func TestJournaledAllowKeepsOwnerAndActor(t *testing.T) {
 	for _, tc := range []struct {
 		name, source, owner string
 		actor               actionlog.Actor
+		op                  string
 	}{
-		{"cli", SourceCLI, SourceCLI, actionlog.CLI},
-		{"web", SourceWebUI, SourceWebUI, actionlog.WebUI},
-		{"threat whitelist", SourceWhitelist, SourceWhitelist, actionlog.WebUI},
-		{"inferred whitelist", "", SourceWhitelist, actionlog.Daemon},
+		{"cli", SourceCLI, SourceCLI, actionlog.CLI, "operate.manual_firewall"},
+		{"web", SourceWebUI, SourceWebUI, actionlog.WebUI, "operate.manual_firewall"},
+		{"threat whitelist", SourceWhitelist, SourceWhitelist, actionlog.WebUI, "operate.manual_firewall"},
+		// No operator channel is named, so the record is the daemon's own.
+		{"inferred whitelist", "", SourceWhitelist, actionlog.Daemon, "respond.block_ip"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e, s := batchPlanEngine(t, FirewallConfig{}, FirewallState{})
-			e.setAllowed = namedIPv4Set("allowed_ips")
-			const ip = "203.0.113.81"
-			err := e.AllowIP(ip, "whitelist ticket", tc.source)
-			if !errors.Is(err, errBatchPlanStop) || len(s.admitted) != 1 {
-				t.Fatalf("admissions=%d, err=%v", len(s.admitted), err)
+			f := newJournalFixture(t)
+			if err := f.e.AllowIP(journalFree, "whitelist ticket", tc.source); err != nil {
+				t.Fatal(err)
 			}
-			a := s.admitted[0]
-			record := firewallAuditRecord(a, a.Request)
-			if a.Request.Source != tc.owner || record.Actor != tc.actor || record.Op != "operate.manual_firewall" ||
-				len(a.After.Allowed) != 1 || a.After.Allowed[0].Source != tc.owner {
-				t.Fatalf("source=%q, actor=%q, operation=%q, rows=%+v", a.Request.Source, record.Actor, record.Op, a.After.Allowed)
+			rec := f.j.last(t)
+			if len(f.sink.records) != 1 || rec.Request.Source != tc.owner || len(rec.After.Allowed) != 1 || rec.After.Allowed[0].Source != tc.owner {
+				t.Fatalf("source=%q, rows=%+v, records=%+v", rec.Request.Source, rec.After.Allowed, f.sink.records)
+			}
+			if r := f.sink.records[0]; r.Actor != tc.actor || r.Op != tc.op {
+				t.Fatalf("actor=%q, operation=%q", r.Actor, r.Op)
 			}
 		})
 	}
@@ -168,23 +167,14 @@ func TestUndoRestoresBlockSource(t *testing.T) {
 	}
 }
 
-func TestScanBlockKeepsDisplaySourceAndAdmissionSource(t *testing.T) {
-	for _, batched := range []bool{false, true} {
-		e, s := batchPlanEngine(t, FirewallConfig{}, FirewallState{})
-		req := batchMember("scan-member", "203.0.113.31")
-		req.Reason = "CSM auto-block: whitelist ticket"
-		var err error
-		if batched {
-			_, err = e.BlockBatchRequest(batchHeader(), []ActionRequest{req}, nil)
-		} else {
-			_, err = e.BlockIPRequest(req, nil)
-		}
-		if !errors.Is(err, errBatchPlanStop) || len(s.admitted) != 1 {
-			t.Fatalf("batched=%t: admissions=%d, err=%v", batched, len(s.admitted), err)
-		}
-		plan := s.admitted[0]
-		if plan.Request.Source != req.Source || len(plan.After.Blocked) != 1 || plan.After.Blocked[0].Source != SourceAutoResponse {
-			t.Errorf("batched=%t: request source=%q, rows=%+v", batched, plan.Request.Source, plan.After.Blocked)
-		}
+func TestScanBlockKeepsDisplaySourceAndRequestSource(t *testing.T) {
+	f := newJournalFixture(t)
+	req := ActionRequest{Target: journalFree, Reason: "CSM auto-block: whitelist ticket", Actor: "auto", Source: "scan", Automatic: true, TTL: time.Hour}
+	if _, err := f.e.BlockIPRequest(req); err != nil {
+		t.Fatal(err)
+	}
+	rec := f.j.last(t)
+	if rec.Request.Source != req.Source || len(rec.After.Blocked) != 1 || rec.After.Blocked[0].Source != SourceAutoResponse {
+		t.Errorf("request source=%q, rows=%+v", rec.Request.Source, rec.After.Blocked)
 	}
 }

@@ -486,7 +486,7 @@ func TestLegacyAutoBlockBesideUnverifiedRangeRetires(t *testing.T) {
 	unknown := SubnetEntry{CIDR: cidr, ActionID: "act_unknown", Unverified: true, ExpiresAt: time.Now().Add(time.Hour)}
 	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{unknown}})
 	req := ActionRequest{Operation: "block_subnet", Target: cidr, Reason: "auto", TTL: time.Hour, Source: SourceAutoResponse, Automatic: true}
-	if err := f.e.BlockSubnetRequest(req, nil); err != nil {
+	if err := f.e.BlockSubnetRequest(req); err != nil {
 		t.Fatal(err)
 	}
 	got := f.storedNets(t)

@@ -89,6 +89,9 @@ func (e *Engine) ReportProtection(_ net.IP) (protected, known bool) { return fal
 func (e *Engine) BlockIPOutcome(_ string, _ string, _ time.Duration) (BlockOutcome, error) {
 	return BlockOutcomeNoop, ErrUnsupportedPlatform
 }
+func (e *Engine) BlockIPRequest(_ ActionRequest) (BlockOutcome, error) {
+	return BlockOutcomeNoop, ErrUnsupportedPlatform
+}
 func (e *Engine) BlockIPForce(_, _, _ string, _ time.Duration) error {
 	return ErrUnsupportedPlatform
 }
@@ -130,10 +133,18 @@ func (e *Engine) UnblockIP(_ string) error                           { return Er
 func (e *Engine) UnbanIP(_ string) error                             { return ErrUnsupportedPlatform }
 func (e *Engine) IsBlocked(_ string) bool                            { return false }
 func (e *Engine) StateSetAside() string                              { return "" }
-func (e *Engine) SetBlockActionsUnproven(_ error)                    {}
-func (e *Engine) BlockActionsUnproven() error                        { return nil }
-func (e *Engine) HoldBlockBatches(_ bool)                            {}
-func (e *Engine) BlockActionIDsForStartup() ([]string, error)        { return nil, ErrUnsupportedPlatform }
+func (e *Engine) AttachJournal(_ Journal)                            {}
+func (e *Engine) JournalError() error                                { return nil }
+func (e *Engine) CompareOpenActions() (*JournalSettlement, error)    { return nil, nil }
+func (e *Engine) FinishOpenActions(_ *JournalSettlement) error       { return nil }
+func (e *Engine) UndoJournaled(string) (JournalRecord, error) {
+	return JournalRecord{}, ErrUnsupportedPlatform
+}
+func (e *Engine) SettleOpenActions() error                    { return nil }
+func (e *Engine) SetBlockActionsUnproven(_ error)             {}
+func (e *Engine) BlockActionsUnproven() error                 { return nil }
+func (e *Engine) HoldBlockBatches(_ bool)                     {}
+func (e *Engine) BlockActionIDsForStartup() ([]string, error) { return nil, ErrUnsupportedPlatform }
 func (e *Engine) MarkBlockActionsUnverified(_ []string) (int, error) {
 	return 0, ErrUnsupportedPlatform
 }
@@ -175,7 +186,7 @@ func (e *Engine) RemoveAllowIPBySource(_ string, _ string) error {
 func (e *Engine) BlockSubnet(_ string, _ string, _ time.Duration) error {
 	return ErrUnsupportedPlatform
 }
-func (e *Engine) BlockSubnetRequest(_ ActionRequest, _ *ScanAdmission) error {
+func (e *Engine) BlockSubnetRequest(_ ActionRequest) error {
 	return ErrUnsupportedPlatform
 }
 func (e *Engine) ValidateSubnetBlock(_ string) error            { return ErrUnsupportedPlatform }

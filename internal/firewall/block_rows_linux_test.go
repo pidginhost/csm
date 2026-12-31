@@ -122,13 +122,6 @@ func TestMarkBlockActionsUnverified(t *testing.T) {
 	}
 }
 
-func TestMarkBlockActionsUnverifiedRefusesDurableState(t *testing.T) {
-	e := &Engine{statePath: t.TempDir(), cfg: &FirewallConfig{}, lifecycle: &Lifecycle{}}
-	if _, err := e.MarkBlockActionsUnverified([]string{"act_unknown"}); err == nil {
-		t.Fatal("marking rows of a durable state succeeded")
-	}
-}
-
 func TestUnverifiedDuplicateWinsNormalization(t *testing.T) {
 	at := time.Now()
 	ordinary := BlockedEntry{IP: "::ffff:203.0.113.11", Reason: "operator", ExpiresAt: at.Add(2 * time.Hour)}
@@ -396,21 +389,26 @@ func TestMarkUnverifiedRefusesUnreadableRawState(t *testing.T) {
 	}
 }
 
-func TestUnverifiedRowsAreExcludedFromDurableSetPlanning(t *testing.T) {
+func TestUnverifiedRowsAreExcludedFromSetPlanning(t *testing.T) {
 	at := time.Now()
 	state := unverifiedRowsState(at)
-	sets := desiredActionSets(state, true, at)
-	if len(sets["blocked_ips"]) != 2 || len(sets["blocked_ips6"]) != 0 {
-		t.Fatalf("desired sets = %+v; want only the two proven IPv4 rows", sets)
+	dir := t.TempDir()
+	writeEngineStateFile(t, dir, state)
+	e := &Engine{statePath: dir, cfg: &FirewallConfig{IPv6: true}, expiryClock: func() time.Time { return at }}
+	e.mu.Lock()
+	sets := e.computeInitialBlockStateLocked()
+	e.mu.Unlock()
+	if len(sets.blocked4) != 2 || len(sets.blocked6) != 0 {
+		t.Fatalf("planned sets = %+v; want only the two proven IPv4 rows", sets)
 	}
-	for _, elem := range sets["blocked_ips"] {
+	for _, elem := range sets.blocked4 {
 		ip := net.IP(elem.Key).String()
 		if ip != "203.0.113.10" && ip != "203.0.113.12" {
-			t.Fatalf("durable planning restores %s", ip)
+			t.Fatalf("planning restores %s", ip)
 		}
 	}
-	if len(state.Blocked) != 4 || !state.Blocked[1].Unverified || !state.Blocked[2].Unverified {
-		t.Fatalf("durable planning changed the stored rows: %+v", state.Blocked)
+	if stored := e.loadStateFile(); len(stored.Blocked) != 4 || !stored.Blocked[1].Unverified || !stored.Blocked[2].Unverified {
+		t.Fatalf("planning changed the stored rows: %+v", stored.Blocked)
 	}
 }
 

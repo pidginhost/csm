@@ -18,6 +18,14 @@ import (
 	"github.com/pidginhost/csm/internal/firewall"
 )
 
+// Drain the resolver before releasing the journal lock. Several tests
+// start another daemon against the same directory.
+func stopTestFirewall(d *Daemon) {
+	close(d.stopCh)
+	d.wg.Wait()
+	d.fwJournal.close()
+}
+
 func TestFirewallStartupDoesNotRetryStatePreservationFailure(t *testing.T) {
 	dir := t.TempDir()
 	fwDir := filepath.Join(dir, "firewall")
@@ -29,6 +37,7 @@ func TestFirewallStartupDoesNotRetryStatePreservationFailure(t *testing.T) {
 	}
 	cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: dir}
 	d := New(cfg, nil, nil, "")
+	defer stopTestFirewall(d)
 	attempts := 0
 	d.startFirewallUsing(firewallStartupOps{
 		newEngine: func(cfg *firewall.FirewallConfig, path string) (*firewall.Engine, error) {
@@ -63,7 +72,7 @@ func TestFirewallStartupPublishesRecoveredEngine(t *testing.T) {
 		setFirewallMetricsEngine(previousMetricsEngine)
 	})
 	d := New(cfg, nil, nil, "")
-	defer close(d.stopCh)
+	defer stopTestFirewall(d)
 	d.fwStartupError = "previous startup failure"
 	previousHook := alert.CentralHook
 	alerts := 0
@@ -190,7 +199,7 @@ func TestFirewallStartupGatesRowsOnTheLedger(t *testing.T) {
 			},
 			delays: []time.Duration{0, 0},
 		})
-		close(d.stopCh)
+		stopTestFirewall(d)
 		if d.fwEngine == nil || attempts != 3 || len(asked) != 3 {
 			t.Fatalf("ledger error %v: engine %p, attempts %d, asked %v", ledgerErr, d.fwEngine, attempts, asked)
 		}
@@ -285,7 +294,7 @@ func TestFirewallStartupReadsLedgerWithoutReadableRows(t *testing.T) {
 			},
 			delays: []time.Duration{0, 0},
 		})
-		close(d.stopCh)
+		stopTestFirewall(d)
 		if reads != 3 || attempts != 3 || d.fwEngine == nil || d.AutomationStatus().FirewallLedgerError == "" {
 			t.Fatalf("reads %d attempts %d status %+v", reads, attempts, d.AutomationStatus())
 		}
@@ -315,6 +324,7 @@ func TestFirewallStartupSeedsTheLeaseFloorBeforeApply(t *testing.T) {
 		}
 		cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: t.TempDir()}
 		d := New(cfg, nil, nil, "")
+		t.Cleanup(d.fwJournal.close)
 		floor := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 		var calls []string
 		warnings := 0
@@ -370,6 +380,7 @@ func TestFirewallStartupSeedsTheLeaseFloorBeforeApply(t *testing.T) {
 func TestFirewallStartupSeedsTheLeaseFloorOnEveryRetry(t *testing.T) {
 	cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: t.TempDir()}
 	d := New(cfg, nil, nil, "")
+	t.Cleanup(d.fwJournal.close)
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	reads, applies := 0, 0
 	seeded := map[*firewall.Engine]time.Time{}
@@ -405,6 +416,7 @@ func TestFirewallStartupSeedsTheLeaseFloorOnEveryRetry(t *testing.T) {
 func TestFirewallStartupGivesTheEngineItsBootClock(t *testing.T) {
 	cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: t.TempDir()}
 	d := New(cfg, nil, nil, "")
+	t.Cleanup(d.fwJournal.close)
 	var calls []string
 	var given *firewall.Engine
 	_, err := d.prepareFirewall(cfg.Firewall, firewallStartupOps{

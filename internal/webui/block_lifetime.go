@@ -103,7 +103,7 @@ func threatRowsForIP(rows []undoThreatRow, ip string) []undoThreatRow {
 // originated outside the Web UI and did not touch the threat database. It
 // returns the number of addresses handled, those it left unblocked and a
 // warning for each one the firewall refused to change.
-func (s *Server) undoSnapshotBlocks(payload undoPayloadIPs, clearEvidence bool) (count int, unblocked, warnings []string, err error) {
+func (s *Server) undoSnapshotBlocks(payload undoPayloadIPs, clearEvidence bool, pending *firewall.PendingAudit) (count int, unblocked, warnings []string, err error) {
 	if s.blocker == nil {
 		return 0, nil, nil, fmt.Errorf("firewall engine not available")
 	}
@@ -131,7 +131,7 @@ func (s *Server) undoSnapshotBlocks(payload undoPayloadIPs, clearEvidence bool) 
 		if clearEvidence || len(rows) > 0 {
 			change = payload.restoreChange(ip, rows)
 		}
-		err := payload.undoFirewall(ip, change, func() error {
+		err := payload.undoFirewall(ip, change, pending, func() error {
 			return s.restoreBlock(ip, blockPointer(payload.ExpectedBlocks, ip), prior)
 		})
 		if err != nil {
@@ -179,21 +179,26 @@ func (s *Server) restoreBlock(ip string, expected, prior *firewall.BlockedEntry)
 	return blockop.ForceBlock(s.blocker, ip, prior.Reason, firewall.SourceWebUI, ttl, false)
 }
 
-func (s *Server) blockIPForUndo(ip, reason string, ttl time.Duration) (*firewall.BlockedEntry, *firewall.BlockedEntry, error) {
+type blockUndoSnapshot struct {
+	before, after *firewall.BlockedEntry
+	readErr       error // a failure reading back a live block only prevents undo
+}
+
+func (s *Server) blockIPForUndo(ip, reason string, ttl time.Duration, pending *firewall.PendingAudit) (blockUndoSnapshot, error) {
 	if blocker, ok := s.blocker.(undoableBlocker); ok {
 		before, after, err := blocker.BlockIPForUndo(ip, reason, ttl)
 		checks.ObserveOperatorBlock(err, checks.BlockSourceWebUI)
-		return before, after, err
+		return blockUndoSnapshot{before: before, after: after}, pending.Settle(err)
 	}
 	before, err := snapshotFirewallBlocks(s.cfg.StatePath)
 	if err != nil {
-		return nil, nil, err
+		return blockUndoSnapshot{}, err
 	}
-	if err = s.blockIPPreservingLifetime(ip, reason, ttl); err != nil {
-		return nil, nil, err
+	if err = pending.Settle(s.blockIPPreservingLifetime(ip, reason, ttl)); err != nil {
+		return blockUndoSnapshot{}, err
 	}
 	after, err := snapshotFirewallBlocks(s.cfg.StatePath)
-	return blockPointer(before, ip), blockPointer(after, ip), err
+	return blockUndoSnapshot{before: blockPointer(before, ip), after: blockPointer(after, ip), readErr: err}, nil
 }
 
 func (s *Server) unblockIPForUndo(ip string) (*firewall.BlockedEntry, error) {
@@ -204,10 +209,12 @@ func (s *Server) unblockIPForUndo(ip string) (*firewall.BlockedEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.blocker.UnblockIP(ip); err != nil {
+	var pending firewall.PendingAudit
+	err = s.blocker.UnblockIP(ip)
+	if pending.Settle(err) != nil {
 		return nil, err
 	}
-	return blockPointer(before, ip), nil
+	return blockPointer(before, ip), err
 }
 
 func blockPointer(blocks map[string]firewall.BlockedEntry, ip string) *firewall.BlockedEntry {

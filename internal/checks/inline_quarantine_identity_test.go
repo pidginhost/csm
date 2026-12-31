@@ -141,6 +141,7 @@ func TestInlineQuarantineAcceptsConfirmedCriticalPHPContent(t *testing.T) {
 			cfg := &config.Config{StatePath: t.TempDir()}
 			cfg.AutoResponse.Enabled = true
 			cfg.AutoResponse.QuarantineFiles = true
+			cfg.AutoResponse.DryRun = new(false)
 			finding := alert.Finding{
 				Check: check, Severity: alert.Critical, FilePath: target,
 				Timestamp: time.Unix(1_700_000_000, 0),
@@ -208,6 +209,7 @@ func TestConfirmedCriticalPHPContentRequiresPinnedSnapshot(t *testing.T) {
 			cfg := &config.Config{StatePath: t.TempDir()}
 			cfg.AutoResponse.Enabled = true
 			cfg.AutoResponse.QuarantineFiles = true
+			cfg.AutoResponse.DryRun = new(false)
 			finding := alert.Finding{Check: tc.check, Severity: alert.Critical, FilePath: target}
 
 			if qpath, ok, paused := InlineQuarantineConfirmedPHPGatedIdentified(cfg, &finding, target, tc.data, scanned); ok || qpath != "" || paused != nil {
@@ -245,6 +247,7 @@ func TestConfirmedCriticalPHPContentComparesScannedBytes(t *testing.T) {
 			cfg := &config.Config{StatePath: t.TempDir()}
 			cfg.AutoResponse.Enabled = true
 			cfg.AutoResponse.QuarantineFiles = true
+			cfg.AutoResponse.DryRun = new(false)
 			finding := alert.Finding{Check: "webshell_content_realtime", Severity: alert.Critical, FilePath: target}
 
 			qpath, ok, _ := InlineQuarantineConfirmedPHPGatedIdentified(cfg, &finding, target, scannedHead, scanned)

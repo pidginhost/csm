@@ -6,11 +6,11 @@ CSM plans to move firewall state from `state.json` to a separate bbolt database.
 
 The engine and `csm firewall lookup` still read `firewall/state.json`. The engine replaces it atomically and persists block intent before changing the kernel.
 
-The daemon's `csm.db` holds the admission ledger and any pending firewall settings rollback. The bbolt snapshot and action journal are implemented and tested. The daemon does not yet attach them to the running engine.
+The [firewall action journal](durable-action-lifecycle.md#the-firewall-journal) already uses its own database, `firewall/firewall.db`. The daemon's `csm.db` holds the admission ledger and any pending firewall settings rollback. A bbolt snapshot of the saved rows is implemented and tested, but the engine does not use it yet.
 
 ## Target database
 
-The daemon will first own a separate root-only database for firewall state and the firewall action journal. The entire admission ledger will move there next. Only then will the [privileged helper](privilege-separation.md) take sole ownership of the live file. Using a separate file from the start avoids migrating the state twice. Desired configuration will stay in YAML.
+The saved rows will move into the journal's root-only database first, while the daemon still owns it. The entire admission ledger will move there next. Only then will the [privileged helper](privilege-separation.md) take sole ownership of the live file. Using a separate file from the start avoids migrating the state twice. Desired configuration will stay in YAML.
 
 ## Engine interface
 

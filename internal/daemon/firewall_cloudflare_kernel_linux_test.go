@@ -27,7 +27,9 @@ func TestKernelFirewallStartupAcceptsCachedCloudflareRanges(t *testing.T) {
 			if err := firewall.SaveCFState(cfg.StatePath, []string{"192.0.2.0/24"}, nil, time.Now()); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := New(cfg, nil, nil, "").prepareFirewall(cfg.Firewall, firewallStartupOps{
+			d := New(cfg, nil, nil, "")
+			t.Cleanup(d.fwJournal.close)
+			if _, err := d.prepareFirewall(cfg.Firewall, firewallStartupOps{
 				newEngine:  firewall.NewEngine,
 				apply:      (*firewall.Engine).Apply,
 				unproven:   func([]string) ([]string, error) { return nil, nil },
@@ -64,7 +66,9 @@ func TestKernelCloudflareOffDoesNotClaimCoverage(t *testing.T) {
 			if err := firewall.SaveCFState(cfg.StatePath, []string{"192.0.2.0/24"}, nil, time.Now()); err != nil {
 				t.Fatal(err)
 			}
-			engine, err := New(cfg, nil, nil, "").prepareFirewall(cfg.Firewall, firewallStartupOps{
+			d := New(cfg, nil, nil, "")
+			t.Cleanup(d.fwJournal.close)
+			engine, err := d.prepareFirewall(cfg.Firewall, firewallStartupOps{
 				newEngine:  firewall.NewEngine,
 				apply:      (*firewall.Engine).Apply,
 				unproven:   func([]string) ([]string, error) { return nil, nil },

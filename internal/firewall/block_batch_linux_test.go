@@ -399,12 +399,6 @@ func TestCheckBlockBatchRefusesTheWholeCall(t *testing.T) {
 	if _, err := f.e.CheckBlockBatch(tooMany[:1]); err == nil {
 		t.Fatal("a batch was checked before the ruleset exists")
 	}
-
-	durable := newBatchFixture(t, FirewallState{})
-	durable.e.lifecycle = &Lifecycle{}
-	if _, err := durable.e.CheckBlockBatch(tooMany[:1]); err == nil {
-		t.Fatal("a batch was checked against durable state")
-	}
 }
 
 func TestCheckBlockBatchUsesOneAllowSnapshot(t *testing.T) {

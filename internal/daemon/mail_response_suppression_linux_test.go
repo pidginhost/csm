@@ -131,6 +131,7 @@ func TestStandingUsesCurrentLoginRules(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			d := newTestDaemon(t)
 			d.cfg.AutoResponse.Enabled, d.cfg.AutoResponse.CleanHtaccess = true, true
+			d.cfg.AutoResponse.DryRun = new(false)
 			standingFor(d)
 			f := compromiseOf("mail_account_compromised", "alice@example.com")
 			update := changeStandingRule(t, d, f.Check, change)

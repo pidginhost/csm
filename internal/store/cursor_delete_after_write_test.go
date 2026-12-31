@@ -2,8 +2,6 @@ package store
 
 import (
 	"encoding/json"
-	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -48,66 +46,5 @@ func TestStatsDailyRetentionPrunesEveryStaleDayAfterWrite(t *testing.T) {
 	}
 	if len(stale) != 0 {
 		t.Fatalf("retention left %d stale day(s) behind: %v", len(stale), stale)
-	}
-}
-
-func TestDeleteFirewallActionRemovesEveryAuditVersionAfterRewrite(t *testing.T) {
-	db := openSnapshotDB(t)
-	const id = "prune-after-rewrite"
-	if err := db.bolt.Update(func(tx *bolt.Tx) error {
-		for _, name := range []string{firewallAuditBucket, firewallActionsBucket} {
-			if _, err := tx.CreateBucketIfNotExists([]byte(name)); err != nil {
-				return err
-			}
-		}
-		if err := initializeFirewallActionHistory(tx); err != nil {
-			return err
-		}
-		audit := tx.Bucket([]byte(firewallAuditBucket))
-		for v := uint64(1); v <= 40; v++ {
-			if err := audit.Put(firewallAuditKey(id, v), []byte("event")); err != nil {
-				return err
-			}
-			// A neighbouring action shares the bucket and must survive.
-			if err := audit.Put(firewallAuditKey(id+"-other", v), []byte("event")); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := db.bolt.Update(func(tx *bolt.Tx) error {
-		// Acknowledgement rewrites the newest audit leaf in the transaction
-		// that prunes the action.
-		if err := tx.Bucket([]byte(firewallAuditBucket)).Put(firewallAuditKey(id, 40), []byte("acknowledged")); err != nil {
-			return err
-		}
-		return deleteFirewallAction(tx, firewallActionHistoryEntry{key: []byte("history-key"), id: id})
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	var left []string
-	others := 0
-	if err := db.bolt.View(func(tx *bolt.Tx) error {
-		return tx.Bucket([]byte(firewallAuditBucket)).ForEach(func(key, _ []byte) error {
-			switch {
-			case strings.HasPrefix(string(key), id+"\x00"):
-				left = append(left, fmt.Sprintf("%q", key))
-			case strings.HasPrefix(string(key), id+"-other\x00"):
-				others++
-			}
-			return nil
-		})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(left) != 0 {
-		t.Fatalf("deleted action left %d audit version(s): %v", len(left), left)
-	}
-	if others != 40 {
-		t.Fatalf("neighbouring action kept %d of 40 audit versions", others)
 	}
 }

@@ -93,7 +93,7 @@ On hosts without cPanel:
 - Before you set `account_roots`, read [Before you list a site](docs/src/custom-account-roots.md#before-you-list-a-site).
 - Many account and CMS scans still expect `public_html` beneath account homes; see [Deep checks](docs/src/detection-deep.md#platform-support).
 - SMTP brute-force detection on Postfix needs [Dovecot rejection logging](docs/src/detection-realtime.md#smtp--dovecot-brute-force-tracker). Learning from Junk folders needs Dovecot 2.3 and Maildir; see [Postfix hosts](docs/src/antispam.md#postfix-hosts).
-- PHP Shield setup finds EA-PHP, alt-PHP and lsphp builds and handles CageFS on CloudLinux. Other PHP builds need a manual `auto_prepend_file` line.
+- PHP Shield setup finds EA-PHP, alt-PHP and lsphp builds, handles CageFS on CloudLinux, and finds the PHP packages of Debian, Ubuntu, the RHEL family and Remi. PHP from Plesk, DirectAdmin or your own build needs a [manual `auto_prepend_file` line](docs/src/cli.md#php-versions-the-shield-covers).
 
 ## Quick start
 
@@ -135,7 +135,7 @@ Put overrides owned by automation in `/etc/csm/conf.d/*.yaml`; see [Configuratio
 ## Safety defaults
 
 - `mode: observe` keeps detection, correlation and alerting active. It skips automatic host remediation and integration updates, and it refuses a config that still enables a state-changing subsystem. See [Observe mode](docs/src/observe-mode.md).
-- Auto-response is off until enabled. Automatic IP and subnet blocking then starts in dry run until you set `auto_response.dry_run: false`. Dry run also covers mailbox suspensions and account mail holds. File cleanup and process termination follow their own switches.
+- Auto-response is off until enabled. It then starts in dry run: CSM records blocks, file cleanup, process termination, mailbox suspensions and other changes without making them until you set `auto_response.dry_run: false`.
 - Virtual patches for exposed files are off by default. Manual mode previews or applies them by hand. Automatic mode also needs auto-response and honors dry run.
 - BPF enforcement and PHP relay freezing have their own dry-run controls.
 

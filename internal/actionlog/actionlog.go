@@ -20,6 +20,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -663,6 +664,12 @@ func (r Record) Describe() string {
 		if r.Preview != "" {
 			line += fmt.Sprintf(" preview=%q", r.Preview)
 		}
+	}
+	if r.ActionID != "" {
+		line += " id=" + strconv.Quote(r.ActionID)
+	}
+	if r.UndoOf != "" {
+		line += " undo_of=" + strconv.Quote(r.UndoOf)
 	}
 	return line
 }

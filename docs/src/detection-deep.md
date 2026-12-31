@@ -101,7 +101,9 @@ With PHP Shield enabled, `php_shield_override` reports an `.htaccess` or `.user.
 | A cleared value | High | Commented out with `csm-shield-off`. | Put back |
 | Any other file, including a file set through `PHP_VALUE` | High | Commented out with `csm-shield-blocked`. | Stays commented out |
 
-The response runs with `auto_response.enabled` and `auto_response.clean_htaccess`. CSM keeps the plugin setting active until it finds the chaining Shield and its effective prepend setting for every installed PHP version. It follows linked directories and ignores a version only when it can confirm removal.
+The response runs with `auto_response.enabled` and `auto_response.clean_htaccess` on and `auto_response.dry_run: false`. CSM keeps the plugin setting active until it finds the chaining Shield and its effective prepend setting for every installed PHP version, including Plesk and DirectAdmin PHP that you set up by hand. It follows linked directories and ignores a version only when it can confirm removal.
+
+On distribution, Remi, Plesk and DirectAdmin PHP, check for overrides in PHP-FPM pools, web server settings and conditional ini sections. If `open_basedir` allows only the Shield script, PHP cannot read the plugin list. Allow `/opt/csm/` so both are readable.
 
 Each running PHP-FPM master for a supported installation must have started after the Shield setting was written. This applies even if the installation has since been deleted. Unrelated services such as cPanel's own PHP-FPM do not count. If the process scan is incomplete, existing plugin entries remain available to other PHP versions. Run `csm doctor` to check coverage.
 
@@ -115,7 +117,7 @@ The response has its own hourly budget with the same limits as automatic quarant
 
 ##### Locking the setting
 
-`csm enable --php-shield` can make PHP ignore every site setting that would replace the Shield. It does so only with `auto_response.enabled` and `auto_response.clean_htaccess` on, outside observe mode.
+`csm enable --php-shield` can make PHP ignore every site setting that would replace the Shield. It does so only with `auto_response.enabled` and `auto_response.clean_htaccess` on, outside observe mode. Dry run does not hold this command.
 
 | PHP handler | Effect |
 |-------------|--------|
@@ -124,7 +126,7 @@ The response has its own hourly budget with the same limits as automatic quarant
 
 For Apache, CSM checks for `php_module`, `php7_module` or `php8_module` and adds a guarded server include. The lock covers the top-level directories containing account homes and configured web roots. It also covers nested sites. Apache must load the include directly from its main configuration, outside any section. A wildcard can load it alongside other settings. If CSM cannot verify that the lock applies server-wide, enable stops and doctor warns. CSM accepts an alias to the standard EasyApache configuration directory. A custom configuration tree or a per-site include is unsupported.
 
-Run `csm enable --php-shield` after upgrading to apply the lock. A script update alone preserves existing settings. Check `csm doctor` and verify a request for each site where you use a different handler or an administrator setting. The Apache check cannot tell which handler serves a request or detect a later administrator override.
+Run `csm enable --php-shield` after upgrading to apply the lock. A script update alone preserves existing settings. A PHP version installed later gets the lock the other versions already have. Check `csm doctor` and verify a request for each site where you use a different handler or an administrator setting. The Apache check cannot tell which handler serves a request or detect a later administrator override.
 
 | Site setting | After locking |
 |--------------|---------------|
@@ -134,13 +136,13 @@ Run `csm enable --php-shield` after upgrading to apply the lock. A script update
 
 CSM registers only plugins that apply to the whole directory. It lists settings it cannot keep and continues with the other sites. Running the command again keeps existing registrations that still qualify and applies the same account limit. If registration fails, existing locks stay in place.
 
-A security plugin installed later starts loading once CSM has seen its setting and switched it off. On a host with only the Apache PHP module and no supported PHP ini directory, CSM cannot register extra plugins automatically. Use an unconditional `.htaccess` setting. For plugins over the limit, reduce the number of settings or raise the account limit. Run `csm enable --php-shield` again to register new or deferred plugins. `php_shield_override` still reports site settings, because CSM cannot tell which handler serves each site.
+A security plugin installed later starts loading once CSM has seen its setting and switched it off. In dry run CSM leaves the setting alone, so the plugin does not load until you run `csm enable --php-shield` again, and `csm doctor` warns about it. On a host where only an unsupported PHP build runs as an Apache module, CSM cannot register extra plugins automatically. Use an unconditional `.htaccess` setting. For plugins over the limit, reduce the number of settings or raise the account limit. Run `csm enable --php-shield` again to register new or deferred plugins. `php_shield_override` still reports site settings, because CSM cannot tell which handler serves each site.
 
 To let sites use their own setting again, turn either option off and run `csm enable --php-shield`, or disable the Shield. Unlocking drops registrations for active site settings. The Shield still loads plugins whose settings CSM switched off. Uninstall leaves files that CSM only registered untouched.
 
 #### Automatic .htaccess cleaning
 
-Automatic cleaning runs only when `auto_response.enabled` and `auto_response.clean_htaccess` are on. It acts on scan findings and on realtime findings. Observe mode changes nothing.
+Automatic cleaning runs only when `auto_response.enabled` and `auto_response.clean_htaccess` are on and `auto_response.dry_run` is `false`. It acts on scan findings and on realtime findings. Observe mode changes nothing.
 
 - It acts on the per-pattern findings and on `htaccess_handler_abuse`. That finding is a handler mapping for a file extension that no site uses.
 - It removes only the directives of those findings. Directives flagged only by a suppressed check stay in place.
@@ -163,6 +165,28 @@ Automatic and manual cleaning remove whole directives, so the file stays valid:
 ### Shell commands with request input
 
 The PHP content analysis reports a shell call that takes request input as High `suspicious_php_content`. The input can be in the arguments of the call or on the line that starts it. Uploaded files and the raw request body count as request input. That includes the temporary path of an upload, because the command can run the uploaded file. A script that passes this path straight to a converter is therefore reported too. A value the web server sets itself, such as the client address, counts when the script also reads other request data. Spaces, comments and line breaks inside the call do not hide it. Calls that PHP runs from inside a string, such as `"{${system (...)}}"`, count too. A second indicator in the same file makes the finding Critical `obfuscated_php`.
+
+### Request input that runs as code
+
+The realtime monitor and the PHP content analysis follow request input through the variables of one function. They report a script that lets the request:
+
+- name the function it calls with other request input, directly, through a variable or as the callback of `call_user_func()` and similar functions,
+- supply a shell command in backticks, directly or through a variable.
+
+| What the content shows | Realtime | Scheduled scan |
+|------------------------|----------|----------------|
+| The request alone picks the function or the program | Critical, file quarantined at once | Critical `obfuscated_php`, file quarantined |
+| The script asks whether the function exists, may supply its own callback handler or text filter, or only adds input to its own command | Critical, file stays | High `suspicious_php_content`, file stays |
+
+Quarantine needs `auto_response.enabled` and `auto_response.quarantine_files`. In the end part of a large file these flows are reported but not proven.
+
+If the script writes to a request array or passes the whole array to another function, CSM still reports the call. The call alone cannot trigger quarantine. This includes writes through references and writes to a field chosen at runtime. Changing a local copy or unsetting a local reference leaves the original request intact.
+
+Unpacking the array with `...` supplies its entries as arguments. CSM treats this like a callback handler that passes the entries to the function.
+
+CSM leaves a checked callback alone. The script can compare the name with a fixed value, look it up in a list or pass it to a validator. A check on a copy of the field counts too. A check on the old value need not cover a replacement. CSM does not report method names from the request or backticks with a fixed command. It does not follow input through properties, function parameters, `list()` or `extract()`.
+
+CSM follows captured variables and their array entries into closures and arrow functions. In a `foreach` loop, checking the key does not validate the value. A check through `$_REQUEST` can cover the same field in `$_GET`, `$_POST` or `$_COOKIE`. Checking a GET field alone does not validate a POST field with the same name.
 
 ### Hidden function names
 
@@ -1355,6 +1379,10 @@ How findings are grouped:
 
 An address counts as local only when it is written plainly: `name@domain`, with or without quotes, or a name followed by the address in angle brackets. Any other address, such as one with a comment, a backslash or an open quote, is reported and listed as external, because Exim can read it differently than it looks. A list that starts with `#` is ignored, as Exim does. A list that starts with `:fail:`, `:defer:` or `:blackhole:` ends there, so an address in the message after them is not a forward. After any other item, CSM still reports what follows a `#` or one of these words, because Exim can read it as part of a broken item, but it is no proof that the mailbox keeps a copy.
 
+When an alias uses `:include:`, CSM reads the included list, and lists that it includes in turn, and judges each destination like one in the alias file. The finding names the included file. CSM reads a list only inside the home directory of the domain's account, also behind links, and within limits on size, depth and total work. A list that it cannot check is reported as an external forwarder with its path. To accept such an include, add it to `known_forwarders` as written in the finding. A change in an included list is found by the next scheduled audit, because the real-time watcher follows only the alias files. The Web UI forwarder list does not show included destinations.
+
+The account must own the list. CSM treats a list with multiple hard links as unchecked. It also discards the destinations if the list changes or its directory moves during the read.
+
 If the real-time watcher loses events in a burst of changes, it checks every forwarder file again. Unchanged files raise nothing.
 
 ### Mail filters
@@ -1377,6 +1405,10 @@ An expansion anywhere else in an Exim filter, such as in a condition, a save pat
 Exim also expands the message file of `mail` or `vacation` with the `expand` option, and `~/.vacation.msg` for a `vacation` without a `file` option. CSM checks the text of that file the same way. It reports the filter when the file cannot be read or lies outside the account's home directory.
 
 A filter can build a forwarding address from a variable or an expansion. CSM treats a forward as external when its address is only known at delivery, and says so in the finding. Exim variables that hold the mailbox's own address do not count. The [address rule for forwarders](#forwarders) applies here too. A Sieve redirect whose domain is written out is judged by that domain, unless the address also holds a comment. A forward to an address only known at delivery cannot be listed in `known_forwarders`; write the address into the filter instead.
+
+The `mail` and `vacation` commands send a new message. CSM treats one as a forward that keeps a copy when it goes to an external address, in any recipient option or extra header, and holds the original mail. That is the case with `return message`, or when its text or expanded message file uses the message body or the full headers. A reply to the sender does not count, and neither does a notice that quotes single headers such as the subject.
+
+All recipients of one command share the same local delivery. If CSM cannot verify an expanded message file, it reports the unchecked file and draws no conclusions from its contents.
 
 A forward that leaves the mailbox its own copy is what a webmail forward rule produces. Its severity depends on corroboration:
 

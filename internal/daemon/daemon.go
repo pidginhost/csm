@@ -122,12 +122,12 @@ type Daemon struct {
 	// firewallStarted is set once the firewall's first start has ended,
 	// with or without an engine.
 	firewallStarted atomic.Bool
-	// fwActions retains the durable-action boundary even after failed startup,
-	// so pending actions remain recoverable while the firewall is unmanaged.
-	fwActions      firewallActionBoundary
-	fwStartupError string // finalized before status servers start
-	fwStateAsideMu sync.RWMutex
-	fwStateAside   string
+	fwJournal       firewallJournal
+	fwSettlement    *firewall.JournalSettlement // used only by the start
+	fwCompared      bool
+	fwStartupError  string // finalized before status servers start
+	fwStateAsideMu  sync.RWMutex
+	fwStateAside    string
 	// The dumped rules can be restored at startup even without an engine.
 	// Keep their configuration for comparison with the settings on disk.
 	fwRestored     atomic.Pointer[firewall.FirewallConfig]
@@ -837,10 +837,6 @@ func (d *Daemon) setFirewallEngine(engine *firewall.Engine) {
 		d.operatorFW = engine
 	}
 	d.blockEngine.Store(engine)
-	d.fwActions = nil
-	if boundary, ok := any(engine).(firewallActionBoundary); ok {
-		d.fwActions = boundary
-	}
 	setFirewallMetricsEngine(engine)
 }
 
@@ -1492,6 +1488,9 @@ func (d *Daemon) Run() error {
 	d.wg.Add(1)
 	obs.Go("backup-scheduler", d.backupScheduler)
 
+	d.wg.Add(1)
+	obs.Go("php-shield-sync", d.phpShieldSyncer)
+
 	// Refresh the sd_notify status line now that AF_ALG, BPF trackers,
 	// and the periodic scanners have all reported in. The initial
 	// READY=1 fired earlier so systemctl restart didn't have to wait
@@ -1602,6 +1601,7 @@ func (d *Daemon) Run() error {
 		adb.Stop()
 	}
 	flushModSecHits()
+	d.fwJournal.close()
 	if err := d.store.Close(); err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] error closing state store: %v\n", ts(), err)
 	}
@@ -1962,6 +1962,7 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 	findings = d.store.ReconcileQueuedContent(currentFileReports(findings))
 	suppressions, rulesErr := d.store.SuppressionsForResponse()
 	responseCfg := checks.ResponseConfig(cfg, d.store)
+	checks.TrackResponsePreviews(responseCfg, findings)
 	d.preserveEscalationResponseProvenance(findings, suppressions)
 	// Keep decisions on the current reports through suppression and
 	// deduplication. Audit also contains decisions for superseded files.
@@ -2002,6 +2003,7 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 	// standing depends on the rules in effect just before admission.
 	d.revokeLoginStanding(findings)
 	d.revokeCompromisedStanding(findings)
+	var pending []alert.Finding
 	queueEscalations := func(responses []alert.Finding) {
 		for _, f := range responses {
 			if f.AutoFileResponseEvaluated {
@@ -2009,8 +2011,27 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 			}
 		}
 		candidates := checks.FilterRealtimePHPEscalations(responseCfg, escalationSources, func(reports []alert.Finding) []alert.Finding {
-			return filterUnsuppressedFindings(d.store, d.store.FilterNew(reports), suppressions)
+			fresh := d.store.FilterNew(reports)
+			// A repeated PHP report still needs a fresh verdict before
+			// its pending quarantine can run.
+			if len(pending) > 0 {
+				due := make(map[string]bool, len(pending))
+				for _, f := range pending {
+					due[f.Key()] = true
+				}
+				for _, f := range reports {
+					if due[f.Key()] {
+						fresh = append(fresh, f)
+					}
+				}
+			}
+			return filterUnsuppressedFindings(d.store, fresh, suppressions)
 		})
+		if checks.ResponseDryRun(responseCfg) {
+			for _, f := range candidates {
+				f.AutoResponsePreviewed.Store(true)
+			}
+		}
 		d.queuePHPEscalations(candidates)
 	}
 
@@ -2047,6 +2068,7 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 
 	// Filter through state - only new findings get alerted and logged
 	unfilteredNew := d.store.FilterNew(findings)
+	pending = checks.TakePreviewedResponses(responseCfg, d.store, remediable, unfilteredNew)
 	notifyNew := unfilteredNew
 	if len(suppressions) > 0 {
 		notifyNew = d.store.FilterNew(unsuppressed)
@@ -2088,7 +2110,7 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 	// once, whichever response held a mailbox back.
 	actions = append(actions, drainMailboxCapNotices()...)
 
-	if len(unfilteredNew) == 0 && len(notifyNew) == 0 && len(actions) == 0 {
+	if len(unfilteredNew) == 0 && len(notifyNew) == 0 && len(actions) == 0 && len(pending) == 0 {
 		queueEscalations(nil)
 		// A scan applies its own blocks and hands them over as findings,
 		// which the repeat filter may have judged seen.
@@ -2111,24 +2133,28 @@ func (d *Daemon) dispatchFindings(findings []alert.Finding, replay bool) {
 	// findings; nothing else hands this dispatcher a Critical auto_block.
 	d.observeBlocks(slices.Concat(findings, blockActions))
 
-	// Kill and quarantine only run on new, unsuppressed findings. The
-	// companion sweep is queued first so a file quarantined below is
-	// anchored from its live stat.
+	// A repeated report can still need its first live response. Keep it
+	// out of notification, history and companion sweep delivery.
+	responses := newFindings
+	if len(pending) != 0 {
+		responses = slices.Concat(newFindings, pending)
+	}
 	var killActions, quarantineActions []alert.Finding
 	if rulesErr == nil {
-		killActions = checks.AutoKillProcesses(d.scanContext(), responseCfg, newFindings)
+		killActions = checks.AutoKillProcesses(d.scanContext(), responseCfg, responses)
 	}
 	queueCompanionSweeps(newFindings)
 	if rulesErr == nil {
-		quarantineActions = checks.AutoQuarantineFiles(responseCfg, newFindings)
+		quarantineActions = checks.AutoQuarantineFiles(responseCfg, responses)
+		copy(newFindings, responses)
 	}
 	// A YARA match deferred to the batch may just have cleaned the file.
 	// Only an actual response evaluation covers a PHP candidate.
-	queueEscalations(newFindings)
+	queueEscalations(responses)
 	// Database response also reports WordPress session addresses without
 	// blocking them. Suppressions stop SQL writes and session revocation,
 	// but not that report.
-	dbActions := autoRespondDBMalware(responseCfg, unfilteredNew, mayChange)
+	dbActions := autoRespondDBMalware(responseCfg, slices.Concat(unfilteredNew, pending), mayChange)
 	for _, actions := range [][]alert.Finding{killActions, quarantineActions, dbActions} {
 		responseFindings = append(responseFindings, actions...)
 		newFindings = append(newFindings, filterUnsuppressedFindings(d.store, actions, suppressions)...)
@@ -2216,6 +2242,7 @@ func (d *Daemon) respondToInitialScan(cfg *config.Config, initialFindings []aler
 	d.noteFTPCustomers(initialFindings)
 	d.store.AppendHistory(initialAuditSources)
 	d.forgetRemovedFileAlerts(nil)
+	checks.TrackResponsePreviews(cfg, initialFindings)
 	unfilteredNew := d.store.FilterNew(initialFindings)
 	suppressions, rulesErr := d.store.SuppressionsForResponse()
 	responseCfg := checks.ResponseConfig(cfg, d.store)
@@ -2794,9 +2821,7 @@ func (d *Daemon) heartbeat() {
 			if d.syslogFromJournal {
 				rememberPureFTPDConfig()
 			}
-			// Failed startup can leave only the recovery boundary available.
-			// Settle pending outcomes before attempting cleanup mutations.
-			recoverFirewallActions(d.fwActions)
+			d.maintainFirewallJournal()
 			// Clean expired temporary allows
 			if d.fwEngine != nil {
 				d.fwEngine.CleanExpiredAllows()
@@ -4123,7 +4148,8 @@ func (d *Daemon) escalateExpiredChallenges(expiry time.Duration) {
 		}
 		res, err := checks.ApplyBlock(d.currentCfg(), req)
 		recorded = append(recorded, res.Findings...)
-		if err != nil {
+		var pending firewall.PendingAudit
+		if err = pending.Settle(err); err != nil {
 			// Own-interface / infra IPs are never blockable, a host
 			// without a firewall engine cannot escalate, and an operator
 			// may have turned automatic blocking off; all are expected
@@ -4131,12 +4157,10 @@ func (d *Daemon) escalateExpiredChallenges(expiry time.Duration) {
 			if !isExpectedEscalationRefusal(err) {
 				fmt.Fprintf(os.Stderr, "[%s] challenge-escalate: error blocking %s: %v\n", ts(), e.IP, err)
 			}
-			if res.Outcome != firewall.BlockOutcomeLive || !errors.Is(err, firewall.ErrActionAuditPending) {
-				continue
-			}
+			continue
 		}
 		checks.ObserveChallengeEscalated(res.Outcome)
-		fmt.Fprintf(os.Stderr, "[%s] %s\n", ts(), challengeEscalateLogLine(e.IP, res.Outcome))
+		fmt.Fprintf(os.Stderr, "[%s] %s%s\n", ts(), challengeEscalateLogLine(e.IP, res.Outcome), auditSuffix(pending, firewall.ErrActionAuditPending.Error()))
 	}
 	d.recordAppliedBlocks(recorded)
 }

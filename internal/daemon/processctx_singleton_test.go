@@ -30,6 +30,9 @@ func TestMain(m *testing.M) {
 	// Nor are its running web servers and accounts the sites a scan test
 	// describes.
 	checks.PinSiteDiscoveryForTest()
+	// The first use of the shared rDNS cache creates its channel. Inside a
+	// synctest bubble that channel would crash every later test that uses it.
+	rdnsCache()
 	os.Exit(m.Run())
 }
 

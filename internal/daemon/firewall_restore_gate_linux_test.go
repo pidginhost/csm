@@ -39,8 +39,7 @@ func gatedFirewall(t *testing.T, unproven *bool, edit ...func(*firewallStartupOp
 	firewallMetricsMu.RUnlock()
 	d = New(cfg, nil, nil, "")
 	t.Cleanup(func() {
-		close(d.stopCh)
-		d.wg.Wait() // the resolver writes under the state directory
+		stopTestFirewall(d)
 		config.SetActive(previousCfg)
 		checks.SetIPBlocker(nil)
 		SetIncidentSprayBlocker(previousBlocker)

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/control"
 )
 
@@ -88,6 +89,7 @@ func TestFirewallIPCommandsSendTheirRequest(t *testing.T) {
 }
 
 func TestFirewallFileCommandsSendBatches(t *testing.T) {
+	const warning = " (warning: " + blockop.BatchAuditPendingWarning + ")"
 	var list strings.Builder
 	list.WriteString("# blocklist\n\n")
 	var ips []string
@@ -111,6 +113,8 @@ func TestFirewallFileCommandsSendBatches(t *testing.T) {
 		{"deny failures", "deny-file", control.CmdFirewallDenyFile, "Bulk block via CLI", "Blocked 1996, failed 3, skipped 2 invalid\n", []string{"Blocked 997, failed 1, skipped 2 invalid", "Blocked 998, failed 2, skipped 0 invalid", "Blocked 1, skipped 0 invalid"}},
 		{"allow", "allow-file", control.CmdFirewallAllowFile, "Bulk allow via CLI", "Allowed 1999, skipped 2 invalid\n", []string{"Allowed 998, skipped 2 invalid", "Allowed 1000, skipped 0 invalid", "Allowed 1, skipped 0 invalid"}},
 		{"allow failures", "allow-file", control.CmdFirewallAllowFile, "Bulk allow via CLI", "Allowed 1996, failed 3, skipped 2 invalid\n", []string{"Allowed 997, failed 1, skipped 2 invalid", "Allowed 998, failed 2, skipped 0 invalid", "Allowed 1, skipped 0 invalid"}},
+		{"deny pending", "deny-file", control.CmdFirewallDenyFile, "Bulk block via CLI", "Blocked 1999, skipped 2 invalid" + warning + "\n", []string{"Blocked 998, skipped 2 invalid" + warning, "Blocked 1000, skipped 0 invalid" + warning, "Blocked 1, skipped 0 invalid"}},
+		{"allow pending with failure", "allow-file", control.CmdFirewallAllowFile, "Bulk allow via CLI", "Allowed 1998, failed 1, skipped 2 invalid" + warning + "\n", []string{"Allowed 998, skipped 2 invalid", "Allowed 999, failed 1, skipped 0 invalid" + warning, "Allowed 1, skipped 0 invalid"}},
 	}
 	wantBatches := [][]string{ips[:1000], ips[1000:2000], ips[2000:]}
 	for _, tc := range cases {
@@ -148,6 +152,26 @@ func TestFirewallFileCommandsSendBatches(t *testing.T) {
 				t.Fatalf("output %q with batches %v, want %q with [1000 1000 1]", out, sizes, tc.want)
 			}
 		})
+	}
+}
+
+func TestFirewallFileKeepsConfirmedChangesOnLaterError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ips.txt")
+	if err := os.WriteFile(path, []byte(strings.Repeat("192.0.2.1\n", 1001)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const first = "Blocked 1000, skipped 0 invalid (warning: " + blockop.BatchAuditPendingWarning + ")"
+	var batches atomic.Int32
+	defer fakeDaemon(t, func(req control.Request) control.Response {
+		if batches.Add(1) == 1 {
+			raw, _ := json.Marshal(control.FirewallAckResult{Message: first})
+			return control.Response{OK: true, Result: raw}
+		}
+		return control.Response{Error: "firewall unavailable"}
+	})()
+	code, out, stderr := runCLIProcess(t, "firewall", "deny-file", path)
+	if code != 1 || batches.Load() != 2 || out != first+"\n" || stderr != "csm: daemon: firewall unavailable\n" {
+		t.Fatalf("exit %d after %d requests, stdout %q, stderr %q", code, batches.Load(), out, stderr)
 	}
 }
 
@@ -371,6 +395,39 @@ func TestFirewallRemoveReportsEachFailure(t *testing.T) {
 				t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 			}
 		})
+	}
+}
+
+func TestFirewallRemoveCombinesPendingAudits(t *testing.T) {
+	const ip = "192.0.2.1"
+	subnet := blockop.SubnetWarning("192.0.2.0/24")
+	defer fakeDaemon(t, func(req control.Request) control.Response {
+		message := "Unblocked " + ip + " (" + blockop.AuditPendingWarning + "; " + subnet + ")"
+		if req.Cmd == control.CmdFirewallRemoveAllow {
+			message = "Removed " + ip + " from allow list (warning: " + blockop.AuditPendingWarning + ")"
+		}
+		raw, _ := json.Marshal(control.FirewallAckResult{Message: message})
+		return control.Response{OK: true, Result: raw}
+	})()
+	code, stdout, stderr := runCLIProcess(t, "firewall", "remove", ip)
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "Unblocked "+ip) || !strings.Contains(stdout, "Removed "+ip) ||
+		!strings.Contains(stdout, subnet) || strings.Count(stdout, "audit record") != 1 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestFirewallRemoveKeepsUnblockOnBadAllowReply(t *testing.T) {
+	const message = "Unblocked 192.0.2.1 (" + blockop.AuditPendingWarning + ")"
+	defer fakeDaemon(t, func(req control.Request) control.Response {
+		if req.Cmd == control.CmdFirewallRemoveAllow {
+			return control.Response{OK: true, Result: json.RawMessage(`[]`)}
+		}
+		raw, _ := json.Marshal(control.FirewallAckResult{Message: message})
+		return control.Response{OK: true, Result: raw}
+	})()
+	code, stdout, stderr := runCLIProcess(t, "firewall", "remove", "192.0.2.1")
+	if code != 1 || stdout != message+"\n" || !strings.Contains(stderr, "remove-allow: decoding result") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }
 

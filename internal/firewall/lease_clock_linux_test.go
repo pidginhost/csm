@@ -3,6 +3,8 @@
 package firewall
 
 import (
+	"errors"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/nftables"
+	"github.com/mdlayher/netlink"
 )
 
 // leaseSteps moves the wall clock and the elapsed clock apart, as a step
@@ -90,29 +93,24 @@ func seededTimeouts(t *testing.T, e *Engine) map[string]time.Duration {
 // Reapplying the rules after the wall clock is set back restores each
 // timed block for the time it had left, never for the step on top.
 func TestInitialBlockStateNeverLengthensAfterAWallStep(t *testing.T) {
-	for _, durable := range []bool{false, true} {
-		at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
-		dir := t.TempDir()
-		state := FirewallState{Blocked: []BlockedEntry{
-			{IP: "203.0.113.2", Reason: "auto-block", Source: SourceAutoResponse, BlockedAt: at, ExpiresAt: at.Add(time.Hour)},
-			{IP: "203.0.113.3", Reason: "operator", Source: SourceWebUI, BlockedAt: at},
-			{IP: "2001:db8::2", Reason: "auto-block", Source: SourceAutoResponse, BlockedAt: at, ExpiresAt: at.Add(time.Hour)},
-			{IP: "2001:db8::3", Reason: "operator", Source: SourceWebUI, BlockedAt: at},
-		}}
-		writeEngineStateFile(t, dir, state)
-		clock := &leaseSteps{wall: at, elapsed: at}
-		e := &Engine{statePath: dir, cfg: &FirewallConfig{IPv6: true}, leaseClock: clock.read, expiryClock: func() time.Time { return clock.wall }}
-		if durable {
-			e.lifecycle = &Lifecycle{Store: committedStateOnlyStore{current: &state}}
-		}
-		if got := seededTimeouts(t, e); len(got) != 4 || got["203.0.113.2"] != time.Hour || got["2001:db8::2"] != time.Hour || got["203.0.113.3"] != 0 || got["2001:db8::3"] != 0 {
-			t.Fatalf("durable %t: first apply = %v", durable, got)
-		}
-		clock.advance(time.Minute)
-		clock.step(-30 * time.Minute)
-		if got := seededTimeouts(t, e); len(got) != 4 || got["203.0.113.2"] != 59*time.Minute || got["2001:db8::2"] != 59*time.Minute || got["203.0.113.3"] != 0 || got["2001:db8::3"] != 0 {
-			t.Fatalf("durable %t: after the clock was set back 30 minutes = %v, want 59m and permanent", durable, got)
-		}
+	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	dir := t.TempDir()
+	state := FirewallState{Blocked: []BlockedEntry{
+		{IP: "203.0.113.2", Reason: "auto-block", Source: SourceAutoResponse, BlockedAt: at, ExpiresAt: at.Add(time.Hour)},
+		{IP: "203.0.113.3", Reason: "operator", Source: SourceWebUI, BlockedAt: at},
+		{IP: "2001:db8::2", Reason: "auto-block", Source: SourceAutoResponse, BlockedAt: at, ExpiresAt: at.Add(time.Hour)},
+		{IP: "2001:db8::3", Reason: "operator", Source: SourceWebUI, BlockedAt: at},
+	}}
+	writeEngineStateFile(t, dir, state)
+	clock := &leaseSteps{wall: at, elapsed: at}
+	e := &Engine{statePath: dir, cfg: &FirewallConfig{IPv6: true}, leaseClock: clock.read, expiryClock: func() time.Time { return clock.wall }}
+	if got := seededTimeouts(t, e); len(got) != 4 || got["203.0.113.2"] != time.Hour || got["2001:db8::2"] != time.Hour || got["203.0.113.3"] != 0 || got["2001:db8::3"] != 0 {
+		t.Fatalf("first apply = %v", got)
+	}
+	clock.advance(time.Minute)
+	clock.step(-30 * time.Minute)
+	if got := seededTimeouts(t, e); len(got) != 4 || got["203.0.113.2"] != 59*time.Minute || got["2001:db8::2"] != 59*time.Minute || got["203.0.113.3"] != 0 || got["2001:db8::3"] != 0 {
+		t.Fatalf("after the clock was set back 30 minutes = %v, want 59m and permanent", got)
 	}
 }
 
@@ -420,5 +418,41 @@ func TestEngineLeaseNowNeverRunsBackward(t *testing.T) {
 	clock.step(-time.Hour)
 	if got := e.LeaseNow(); !got.Equal(at.Add(time.Minute)) {
 		t.Fatalf("after a step back = %v, want %v", got, at.Add(time.Minute))
+	}
+}
+
+func TestApplyResumesLeaseBeforeTheKernel(t *testing.T) {
+	at := time.Now().Round(0)
+	clock := &leaseSteps{wall: at, elapsed: at}
+	boot := &bootReading{id: leaseBootA, since: time.Hour}
+	dir := t.TempDir()
+	saveLease(t, checkpointEngine(dir, &leaseSteps{wall: at.Add(2 * time.Hour), elapsed: at}, boot))
+	e := checkpointEngine(dir, clock, boot)
+	cause := errors.New("stop after inspecting the lease clock")
+	conn, err := nftables.New(nftables.WithTestDial(func(req []netlink.Message) ([]netlink.Message, error) {
+		if len(req) == 0 {
+			return nil, io.EOF
+		}
+		if got := e.leaseNowLocked(); !got.Equal(at.Add(2 * time.Hour)) {
+			t.Errorf("the ruleset used %v before resuming checkpoint", got)
+		}
+		return nil, cause
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.conn = conn
+	if err := e.Apply(); err == nil || !strings.Contains(err.Error(), cause.Error()) {
+		t.Fatalf("apply error = %v, want fixture stop", err)
+	}
+}
+
+func TestOperatorBlockRefusesFailedLeaseCheckpoint(t *testing.T) {
+	conn, captured := nftConnCapturingRules(t)
+	e := newBlockedSetWireTestEngine(t, conn)
+	cause := errors.New("fixture checkpoint unavailable")
+	e.SetBootClock(func() (string, time.Duration, error) { return "", 0, cause })
+	if err := e.BlockIPForce("192.0.2.152", "operator", "", time.Hour); !errors.Is(err, cause) || len(*captured) != 0 || e.IsBlocked("192.0.2.152") {
+		t.Fatalf("checkpoint failure did not stop the block: %v, %d messages", err, len(*captured))
 	}
 }

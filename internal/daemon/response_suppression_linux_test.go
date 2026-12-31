@@ -41,6 +41,7 @@ func TestUnreadableRulesPauseHostActions(t *testing.T) {
 			t.Run(path+map[bool]string{false: "/readable", true: "/unreadable"}[unreadable], func(t *testing.T) {
 				cfg, blocker, rec := suppressionResponseSetup(t)
 				cfg.AutoResponse.KillProcesses = true
+				cfg.AutoResponse.DryRun = new(false)
 				sink := captureActionRecords(t)
 				shield := stubAutoNeutralizeShieldOverrides(t)
 				previousDB, previousFix, previousClean := autoRespondDBMalware, autoFixPermissions, autoCleanHtaccess
@@ -321,6 +322,7 @@ func TestAFAlgReactionHonorsSuppression(t *testing.T) {
 			cfg, _, rec := suppressionResponseSetup(t)
 			cfg.AutoResponse.Enabled = false
 			cfg.AutoResponse.CopyFailKillProcess = true
+			cfg.AutoResponse.DryRun = new(false)
 			d := suppressionTestDaemon(t, cfg, nil)
 			cfg.StatePath = d.store.Directory()
 			captureActionRecords(t)
@@ -373,6 +375,7 @@ func TestAFAlgReactionRulesDuringSignal(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			cfg, _, _ := suppressionResponseSetup(t)
 			cfg.AutoResponse.CopyFailKillProcess = true
+			cfg.AutoResponse.DryRun = new(false)
 			d := suppressionTestDaemon(t, cfg, nil)
 			cfg.StatePath = d.store.Directory()
 			sink := captureActionRecords(t)
@@ -511,6 +514,7 @@ func TestPHPEscalationWorkerUsesOpenStore(t *testing.T) {
 	cfg, _ := emailRepeatSetup(t)
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	d := suppressionTestDaemon(t, cfg, nil)
 	const check = "obfuscated_php_realtime"
 	if err := d.store.SaveSuppressions(checkWideSuppression("webshell_content_realtime")); err != nil {
@@ -555,6 +559,7 @@ func TestWorkerReportsSuppressionReadFailure(t *testing.T) {
 	t.Run("package permissions", func(t *testing.T) {
 		d := newTestDaemon(t)
 		d.cfg.AutoResponse.Enabled, d.cfg.AutoResponse.EnforcePermissions = true, true
+		d.cfg.AutoResponse.DryRun = new(false)
 		calls := stubPrivilegeBits(t)
 		breakSuppressions(t, d)
 		d.processScanFindings(d.cfg, []alert.Finding{addedBitFinding()}, nil, "test")
@@ -598,6 +603,7 @@ func TestUnreadableRulesReportWPCronOnlyScan(t *testing.T) {
 			cfg := d.cfg
 			cfg.StatePath = d.store.Directory()
 			cfg.AutoResponse.Enabled, cfg.AutoResponse.FixWPCron = true, true
+			cfg.AutoResponse.DryRun = new(false)
 			breakSuppressions(t, d)
 			defer stubAutoFixWPCron(func(*config.Config, []alert.Finding) ([]alert.Finding, []string) {
 				t.Fatal("attempted to change WP-Cron")
@@ -624,6 +630,7 @@ func TestMaintenanceLeavesPauseForNextResponse(t *testing.T) {
 			cfg, hook := emailRepeatSetup(t)
 			cfg.AutoResponse.Enabled = true
 			cfg.AutoResponse.QuarantineFiles = true
+			cfg.AutoResponse.DryRun = new(false)
 			d := openRepeatDaemon(t, cfg)
 			breakSuppressions(t, d)
 			maintenance := []alert.Finding{
@@ -656,6 +663,7 @@ func TestUnreadableRulesKeepYARAPauseSilent(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			cfg, _, rec := suppressionResponseSetup(t)
 			cfg.AutoResponse.QuarantineFiles = true
+			cfg.AutoResponse.DryRun = new(false)
 			d := suppressionTestDaemon(t, cfg, nil)
 			cfg.StatePath = d.store.Directory()
 			breakSuppressions(t, d)
@@ -678,6 +686,7 @@ func TestWPCronForwardsPauseDuringFix(t *testing.T) {
 	d := newTestDaemon(t)
 	cfg := d.cfg
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.FixWPCron = true, true
+	cfg.AutoResponse.DryRun = new(false)
 	defer stubAutoFixWPCron(func(*config.Config, []alert.Finding) ([]alert.Finding, []string) {
 		return []alert.Finding{
 			{Check: "auto_response", Message: "first site fixed"},

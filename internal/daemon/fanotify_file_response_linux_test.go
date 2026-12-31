@@ -31,6 +31,7 @@ func TestRealtimeFileResponsePauseKeepsBothDetections(t *testing.T) {
 	cfg := &config.Config{StatePath: root}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	cfg.AutoResponse.MaxFileActionsPerHour = 1
 	ledger := map[string]any{"version": 1, "attempts": []map[string]any{{"at": time.Now(), "account": "alice", "failed": false}}}
 	data, err := json.Marshal(ledger)
@@ -80,6 +81,7 @@ func TestRealtimeFileResponsePauseDoesNotRetryOnDelivery(t *testing.T) {
 	root := t.TempDir()
 	cfg := &config.Config{StatePath: root}
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+	cfg.AutoResponse.DryRun = new(false)
 	lock, err := os.Create(filepath.Join(root, "file-response.lock"))
 	if err != nil {
 		t.Fatal(err)
@@ -135,6 +137,7 @@ func TestRealtimeFileResponseWindowAllowsFullFileEvaluation(t *testing.T) {
 	root := t.TempDir()
 	cfg := &config.Config{StatePath: root}
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+	cfg.AutoResponse.DryRun = new(false)
 	if err := os.WriteFile(filepath.Join(root, "file-response.json"), []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -198,6 +201,7 @@ func TestCriticalPHPContentFindingsReachInlineFileResponse(t *testing.T) {
 			cfg := &config.Config{StatePath: root}
 			cfg.AutoResponse.Enabled = true
 			cfg.AutoResponse.QuarantineFiles = true
+			cfg.AutoResponse.DryRun = new(false)
 			if err := os.WriteFile(filepath.Join(root, "file-response.json"), []byte("{"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -258,6 +262,7 @@ func TestEarlyConfirmedPHPFindingsReachInlineFileResponse(t *testing.T) {
 			cfg := &config.Config{StatePath: root}
 			cfg.AutoResponse.Enabled = true
 			cfg.AutoResponse.QuarantineFiles = true
+			cfg.AutoResponse.DryRun = new(false)
 			if err := os.WriteFile(filepath.Join(root, "file-response.json"), []byte("{"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -303,6 +308,7 @@ func TestPasteURLDropperStaysReviewOnly(t *testing.T) {
 	cfg := &config.Config{StatePath: root}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	if err := os.WriteFile(filepath.Join(root, "file-response.json"), []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -345,6 +351,7 @@ func TestCommentOnlyWebshellPatternStaysReviewOnly(t *testing.T) {
 	cfg := &config.Config{StatePath: root}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.QuarantineFiles = true
+	cfg.AutoResponse.DryRun = new(false)
 	if err := os.WriteFile(filepath.Join(root, "file-response.json"), []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -538,6 +545,7 @@ func TestUnconfirmedPHPPatternsStayReviewOnly(t *testing.T) {
 			cfg := &config.Config{StatePath: root}
 			cfg.AutoResponse.Enabled = true
 			cfg.AutoResponse.QuarantineFiles = true
+			cfg.AutoResponse.DryRun = new(false)
 			if err := os.WriteFile(filepath.Join(root, "file-response.json"), []byte("{"), 0600); err != nil {
 				t.Fatal(err)
 			}

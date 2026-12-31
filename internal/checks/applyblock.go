@@ -29,8 +29,6 @@ const (
 // Reason is the human evidence recorded in the threat DB, the tracker, and
 // findings.
 type ApplyBlockRequest struct {
-	// ActionID preserves one admission identity across retries.
-	ActionID string
 	// FindingID is the original audit identity, captured before display truncation.
 	// Empty means this decision has no originating finding.
 	FindingID    string
@@ -39,8 +37,8 @@ type ApplyBlockRequest struct {
 	Reason       string
 	TTL          time.Duration
 	Source       string
-	// LoginSpray marks a mail spray scan block. It does not charge the
-	// durable scan budget; the scan loop counts it on its own budget.
+	// LoginSpray marks a mail spray scan block. The scan loop counts it on
+	// its own budget.
 	LoginSpray bool
 	// Root is the admission evidence the block answers again, carried by
 	// the derived path that applies it; Entry is that path's entry. The
@@ -57,9 +55,7 @@ type ApplyBlockRequest struct {
 	// reaches admission or the firewall. It must not acquire locks.
 	OnCustomerExpiry func(time.Duration)
 	// A loss of standing during the firewall call cannot extend this block.
-	customer bool
-	// Scan retries can have an admitted action under the previous policy.
-	previousTTL      time.Duration
+	customer         bool
 	sprayBreadthOnly bool
 }
 
@@ -81,8 +77,8 @@ func (req ApplyBlockRequest) originatingCheck() string {
 type ApplyBlockResult struct {
 	Outcome  firewall.BlockOutcome
 	Findings []alert.Finding
-	// A scan retry must keep the lifetime of the action it actually sent.
-	actionTTL time.Duration
+	// The lifetime sent to the engine, after any customer limit.
+	ttl time.Duration
 }
 
 // ErrNoIPBlocker is returned when no firewall engine is wired. Callers must
@@ -150,7 +146,8 @@ func ApplyBlock(cfg *config.Config, req ApplyBlockRequest) (ApplyBlockResult, er
 		checkpolicy.ProducerWritableLog(admission.ProducerID(req.RootFinding.Observation.Producer)) {
 		return ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop}, fmt.Errorf("%w: %s came from a log line any local user can write", firewall.ErrIPProtected, req.IP)
 	}
-	blocker := getIPBlocker()
+	slot := currentBlockerSlot()
+	blocker := slot.b
 	if blocker == nil {
 		res := ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop}
 		observeBlockOutcome(res.Outcome, ErrNoIPBlocker, req.Source)
@@ -160,16 +157,24 @@ func ApplyBlock(cfg *config.Config, req ApplyBlockRequest) (ApplyBlockResult, er
 	defer work.finish()
 	state := work.loadState(cfg.StatePath)
 	claims := loadCentralBlocks(cfg.StatePath)
+	claims.audit.start(slot)
 	attemptAt := autoBlockNow()
-	res, err := applyBlockLocked(cfg, blocker, state, claims, req, work.progress, func(err error) { work.directOutcome(req.IP, attemptAt, err) })
+	res, err := applyBlockLocked(cfg, blocker, state, claims, req, work.progress, func(failure error) {
+		work.directOutcome(req.IP, attemptAt, failure)
+		if !errors.Is(failure, firewall.ErrIPProtected) {
+			work.observe(failure)
+		}
+	})
+	// The caller reports the primary block's pending audit, if any.
+	if err == nil {
+		warnPendingAutoAudit(claims.audit.pending)
+	}
 	for i := range res.Findings {
 		if res.Findings[i].Cause == nil {
 			res.Findings[i].Cause = req.cause()
 		}
 	}
-	if !errors.Is(err, firewall.ErrIPProtected) {
-		work.observe(err)
-	}
+	res.Findings = claims.audit.appendNotice(res.Findings)
 	work.progress()
 	claims.prune(state, autoBlockNow())
 	if req.central() {
@@ -214,7 +219,8 @@ func (req ApplyBlockRequest) cause() *alert.Cause {
 // claimAdmittedBlock lets a local block admission accepted claim a
 // central-only legacy block of the same address.
 func claimAdmittedBlock(cfg *config.Config, req ApplyBlockRequest) []alert.Finding {
-	blocker := getIPBlocker()
+	slot := currentBlockerSlot()
+	blocker := slot.b
 	if blocker == nil || !isAutoResponseActive(cfg) {
 		return nil
 	}
@@ -230,14 +236,16 @@ func claimAdmittedBlock(cfg *config.Config, req ApplyBlockRequest) []alert.Findi
 		fmt.Fprintf(os.Stderr, "autoblock: %v; deferring local claim\n", err)
 		return nil
 	}
+	claims.audit.start(slot)
 	findings := claimLocalBlock(cfg, blocker, state, claims, req.IP, req.cause(), work.progress)
+	warnPendingAutoAudit(claims.audit.pending)
 	if claims.deferred.dirty {
 		work.observe(claims.saveChanges(cfg.StatePath))
 	} else if claims.IPs[normalizeBlockIP(req.IP)].settled {
 		work.saveClaimedState(cfg.StatePath, state, claims)
 	}
 	work.complete()
-	return findings
+	return claims.audit.appendNotice(findings)
 }
 
 // AdmissionBlock is a block the admission owner applied, as its verified
@@ -550,15 +558,20 @@ func PermBlockLimits(cfg *config.Config) (int, time.Duration) {
 
 // requestBlocker takes a full firewall request.
 type requestBlocker interface {
-	BlockIPRequest(firewall.ActionRequest, *firewall.ScanAdmission) (firewall.BlockOutcome, error)
+	BlockIPRequest(firewall.ActionRequest) (firewall.BlockOutcome, error)
 }
 
-// durableActionBlocker supplies atomic admission when the engine owns durable
-// action state. The existing scan policy is passed to that transaction.
-type durableActionBlocker interface {
-	DurableActionsEnabled() bool
-	requestBlocker
+// subnetRequestBlocker takes a full range request.
+type subnetRequestBlocker interface {
+	BlockSubnetRequest(firewall.ActionRequest) error
 }
+
+// Both are optional for a blocker: without this a changed engine signature
+// would silently drop the spray mark and the automatic source.
+var (
+	_ requestBlocker       = (*firewall.Engine)(nil)
+	_ subnetRequestBlocker = (*firewall.Engine)(nil)
+)
 
 // A queued spray or incident can predate the address gaining standing.
 func (req *ApplyBlockRequest) limitCustomerBlock(cfg *config.Config) {
@@ -580,37 +593,6 @@ func (req *ApplyBlockRequest) limitCustomerBlock(cfg *config.Config) {
 	}
 }
 
-func (req ApplyBlockRequest) durableAction() firewall.ActionRequest {
-	return firewall.ActionRequest{
-		ID: req.ActionID, Operation: "block", Target: req.IP, Reason: req.EngineReason,
-		Source: req.Source, FindingID: req.FindingID, TTL: req.TTL, Actor: "daemon", Automatic: true,
-		LoginSpray: req.LoginSpray,
-	}
-}
-
-// The lifetime is part of the durable identity. Recover an admitted action
-// as-is, but never submit its old lifetime for a new block.
-func (req ApplyBlockRequest) recoverCustomerBlock(blocker IPBlocker, advisory bool) (bool, error) {
-	if req.previousTTL == 0 || (!advisory && req.previousTTL == req.TTL) {
-		return false, nil
-	}
-	recovery, ok := blocker.(interface {
-		ReplayBlockIPRequest(firewall.ActionRequest) (bool, error)
-	})
-	if !ok {
-		return false, nil
-	}
-	old := req.durableAction()
-	old.TTL = req.previousTTL
-	found, err := recovery.ReplayBlockIPRequest(old)
-	// A crash can leave the shortened action ahead of the queue.
-	// BlockIPRequest will verify that exact identity.
-	if !advisory && errors.Is(err, firewall.ErrStateConflict) {
-		return false, nil
-	}
-	return found, err
-}
-
 // applyBlockLocked performs one block attempt plus the evidence bookkeeping
 // a live outcome requires. The caller holds blockStateMu and owns loading
 // and saving state and claims. It writes no stderr lines for live blocks -
@@ -620,11 +602,7 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 	progress()
 	req.limitCustomerBlock(cfg)
 	advisory := req.customer && req.sprayBreadthOnly
-	if recovered, err := req.recoverCustomerBlock(blocker, advisory); recovered || err != nil {
-		observe(err)
-		observeBlockOutcome(firewall.BlockOutcomeNoop, err, req.Source)
-		return ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop, actionTTL: req.previousTTL}, err
-	}
+	var pending firewall.PendingAudit
 	if advisory {
 		observe(nil)
 		f := customerSprayAdvisory(req.IP, alert.Finding{Check: req.Check, Message: req.Reason, Timestamp: autoBlockNow()})
@@ -632,35 +610,26 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 	}
 	var outcome firewall.BlockOutcome
 	var err error
-	durableOutcome := false
 	if req.TTL <= 0 {
 		outcome, err = firewall.BlockOutcomeNoop, errors.New("automatic block requires a positive lifetime")
-	} else if durable, ok := blocker.(durableActionBlocker); ok && durable.DurableActionsEnabled() {
-		durableOutcome = true
-		var admission *firewall.ScanAdmission
-		if req.Source == BlockSourceScan && !req.LoginSpray {
-			limit := cfg.AutoResponse.MaxBlocksPerHour
-			if limit <= 0 {
-				limit = config.DefaultMaxBlocksPerHour
-			}
-			admission = &firewall.ScanAdmission{Window: autoBlockNow().Format("2006-01-02T15"), Limit: limit}
-		}
-		outcome, err = durable.BlockIPRequest(req.durableAction(), admission)
 	} else if rb, ok := blocker.(requestBlocker); ok && req.LoginSpray {
 		// The request BlockIPOutcomeWithFindingID sends, plus the flag the
 		// engine needs to tag the row.
 		outcome, err = rb.BlockIPRequest(firewall.ActionRequest{
 			Operation: "block", Target: req.IP, Reason: req.EngineReason, TTL: req.TTL,
 			FindingID: req.FindingID, Automatic: true, Actor: "daemon", LoginSpray: true,
-		}, nil)
+		})
 	} else {
 		outcome, err = callBlockIP(blocker, req.IP, req.EngineReason, req.TTL, req.FindingID)
 	}
-	observe(err)
-	observeBlockOutcome(outcome, err, req.Source)
-	res := ApplyBlockResult{Outcome: outcome, actionTTL: req.TTL}
-	verifiedAuditPending := durableOutcome && outcome == firewall.BlockOutcomeLive && errors.Is(err, firewall.ErrActionAuditPending)
-	if err != nil && !verifiedAuditPending {
+	failure := pending.Settle(err)
+	claims.audit.observe(failure, outcome == firewall.BlockOutcomeLive)
+	observe(failure)
+	observeBlockOutcome(outcome, failure, req.Source)
+	res := ApplyBlockResult{Outcome: outcome, ttl: req.TTL}
+	// Only a live block warrants new evidence when the audit is late.
+	// In particular, a late no-op must not claim an existing central block.
+	if failure != nil || (pending && outcome != firewall.BlockOutcomeLive) {
 		return res, err
 	}
 
@@ -713,7 +682,7 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 	// on what other nodes saw.
 	expiresAt, escalation := blockedAt.Add(req.TTL), ""
 	if !req.central() {
-		expiresAt, escalation = repeatBlockDeadline(cfg, blocker, req, blockedAt, progress)
+		expiresAt, escalation = repeatBlockDeadline(cfg, blocker, req, blockedAt, progress, &claims.audit)
 	}
 	if escalation != "" {
 		res.Findings = append(res.Findings, repeatBlockNotice(req.IP, escalation))
@@ -751,7 +720,7 @@ func repeatBlockNotice(ip, escalation string) alert.Finding {
 
 // repeatBlockDeadline records the strike for a live block. Only an applied
 // extension changes its evidence deadline and produces a second notice.
-func repeatBlockDeadline(cfg *config.Config, blocker IPBlocker, req ApplyBlockRequest, blockedAt time.Time, progress func()) (time.Time, string) {
+func repeatBlockDeadline(cfg *config.Config, blocker IPBlocker, req ApplyBlockRequest, blockedAt time.Time, progress func(), audit *autoBlockAudit) (time.Time, string) {
 	expiresAt := blockedAt.Add(req.TTL)
 	tracker := permBlockStrike(cfg, req.IP, progress)
 	if tracker == nil || req.customer {
@@ -762,7 +731,7 @@ func repeatBlockDeadline(cfg *config.Config, blocker IPBlocker, req ApplyBlockRe
 		reason, detail := repeatBlockReason(cfg, req.IP, tracker)
 		progress()
 		start := autoBlockNow()
-		if !lengthenRepeatBlock(blocker, req.IP, reason, req.FindingID, admission.LongLifetime, nil) {
+		if !lengthenRepeatBlock(blocker, req.IP, reason, req.FindingID, admission.LongLifetime, nil, audit) {
 			return expiresAt, ""
 		}
 		expiresAt, notice = start.Add(admission.LongLifetime), detail

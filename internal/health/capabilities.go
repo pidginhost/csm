@@ -84,6 +84,7 @@ func Capabilities() []string {
 			"firewall.drop_ipv4_options.v1", // drops inbound IPv4 TCP that carries IP options
 			"firewall.block_forwarded.v1",   // blocks cover forwarded traffic too
 			"firewall.tcp_in_allow.v1",      // one TCP port opened to listed sources, ahead of the blocklists
+			"firewall.action_undo.v1",       // show and undo journaled firewall changes by ID
 		)
 	}
 	if maillog.JournalSupported() {

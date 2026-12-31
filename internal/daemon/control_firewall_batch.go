@@ -58,11 +58,12 @@ func (c *ControlListener) handleFirewallDenySubnet(argsRaw json.RawMessage) (any
 	if reason == "" {
 		reason = "Blocked via CLI"
 	}
-	if err := c.d.fwEngine.BlockSubnetRequest(firewall.ActionRequest{Target: args.CIDR, Reason: reason, Source: firewall.SourceCLI}, nil); err != nil {
+	var pending firewall.PendingAudit
+	if err := pending.Settle(c.d.fwEngine.BlockSubnetRequest(firewall.ActionRequest{Target: args.CIDR, Reason: reason, Source: firewall.SourceCLI})); err != nil {
 		return nil, fmt.Errorf("block subnet %s: %w", args.CIDR, err)
 	}
 	return control.FirewallAckResult{
-		Message: fmt.Sprintf("Blocked subnet %s - %s", args.CIDR, reason),
+		Message: fmt.Sprintf("Blocked subnet %s - %s", args.CIDR, reason) + auditSuffix(pending, blockop.AuditPendingWarning),
 	}, nil
 }
 
@@ -79,11 +80,12 @@ func (c *ControlListener) handleFirewallRemoveSubnet(argsRaw json.RawMessage) (a
 	if c.d.fwEngine == nil {
 		return nil, fmt.Errorf("firewall disabled in csm.yaml")
 	}
-	if err := c.d.fwEngine.UnblockSubnet(args.CIDR); err != nil {
+	var pending firewall.PendingAudit
+	if err := pending.Settle(c.d.fwEngine.UnblockSubnet(args.CIDR)); err != nil {
 		return nil, fmt.Errorf("remove subnet %s: %w", args.CIDR, err)
 	}
 	return control.FirewallAckResult{
-		Message: fmt.Sprintf("Removed subnet block %s", args.CIDR),
+		Message: fmt.Sprintf("Removed subnet block %s", args.CIDR) + auditSuffix(pending, blockop.AuditPendingWarning),
 	}, nil
 }
 
@@ -105,13 +107,14 @@ func (c *ControlListener) handleFirewallDenyFile(argsRaw json.RawMessage) (any, 
 		reason = "Bulk block via CLI"
 	}
 	blocked, failed, skipped := 0, 0, 0
+	var pending firewall.PendingAudit
 	for _, ip := range args.IPs {
 		if net.ParseIP(ip) == nil {
 			skipped++
 			continue
 		}
 		// Operator-initiated batch: bypass auto_response.dry_run gate.
-		if err := blockop.ForceBlock(c.d.fwEngine, ip, reason, firewall.SourceCLI, 0, false); err != nil {
+		if err := pending.Settle(blockop.ForceBlock(c.d.fwEngine, ip, reason, firewall.SourceCLI, 0, false)); err != nil {
 			failed++
 			continue
 		}
@@ -121,7 +124,7 @@ func (c *ControlListener) handleFirewallDenyFile(argsRaw json.RawMessage) (any, 
 	if failed > 0 {
 		msg = fmt.Sprintf("Blocked %d, failed %d, skipped %d invalid", blocked, failed, skipped)
 	}
-	return control.FirewallAckResult{Message: msg}, nil
+	return control.FirewallAckResult{Message: msg + auditSuffix(pending, blockop.BatchAuditPendingWarning)}, nil
 }
 
 func (c *ControlListener) handleFirewallAllowFile(argsRaw json.RawMessage) (any, error) {
@@ -142,12 +145,13 @@ func (c *ControlListener) handleFirewallAllowFile(argsRaw json.RawMessage) (any,
 		reason = "Bulk allow via CLI"
 	}
 	allowed, failed, skipped := 0, 0, 0
+	var pending firewall.PendingAudit
 	for _, ip := range args.IPs {
 		if net.ParseIP(ip) == nil {
 			skipped++
 			continue
 		}
-		if err := c.d.fwEngine.AllowIP(ip, reason, firewall.SourceCLI); err != nil {
+		if err := pending.Settle(c.d.fwEngine.AllowIP(ip, reason, firewall.SourceCLI)); err != nil {
 			failed++
 			continue
 		}
@@ -157,7 +161,7 @@ func (c *ControlListener) handleFirewallAllowFile(argsRaw json.RawMessage) (any,
 	if failed > 0 {
 		msg = fmt.Sprintf("Allowed %d, failed %d, skipped %d invalid", allowed, failed, skipped)
 	}
-	return control.FirewallAckResult{Message: msg}, nil
+	return control.FirewallAckResult{Message: msg + auditSuffix(pending, blockop.BatchAuditPendingWarning)}, nil
 }
 
 func (c *ControlListener) handleFirewallFlush(_ json.RawMessage) (any, error) {
@@ -169,12 +173,17 @@ func (c *ControlListener) handleFirewallFlush(_ json.RawMessage) (any, error) {
 	// ThreatDB temp row re-blocks the IP on the next scan and silently
 	// undoes the flush.
 	result, err := checks.FlushAutoBlockState(cfg.StatePath, c.d.fwEngine.FlushBlocked)
+	return firewallFlushReply(result, err)
+}
+
+func firewallFlushReply(result checks.AutoBlockFlushResult, err error) (any, error) {
 	if result.SnapshotErr != nil {
 		csmlog.Warn("firewall flush could not snapshot persisted blocks", "err", result.SnapshotErr)
 	}
+	warning := auditSuffix(result.AuditPending, blockop.AuditPendingWarning)
 	if err != nil {
 		if result.Flushed {
-			return nil, fmt.Errorf("firewall flushed but auto-block cleanup failed: %w", err)
+			return nil, fmt.Errorf("firewall flushed but auto-block cleanup failed: %w%s", err, warning)
 		}
 		return nil, err
 	}
@@ -182,9 +191,7 @@ func (c *ControlListener) handleFirewallFlush(_ json.RawMessage) (any, error) {
 	if result.SnapshotErr == nil {
 		message = fmt.Sprintf("Flushed %d blocked IPs (subnet blocks kept; use remove-subnet)", result.BlockedCount)
 	}
-	return control.FirewallAckResult{
-		Message: message,
-	}, nil
+	return control.FirewallAckResult{Message: message + warning}, nil
 }
 
 func (c *ControlListener) handleFirewallRestart(_ json.RawMessage) (any, error) {
@@ -206,12 +213,14 @@ func (c *ControlListener) handleFirewallRestart(_ json.RawMessage) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err := applyFirewallEngine(c.d); err != nil {
+	var pending firewall.PendingAudit
+	if err := pending.Settle(applyFirewallEngine(c.d)); err != nil {
 		c.d.restoreFirewallConfig(previous)
 		return nil, fmt.Errorf("applying ruleset: %w", err)
 	}
 	return control.FirewallAckResult{
-		Message: "Firewall restarted. " + savedFirewallCounts(cfg.StatePath, "%d blocked, %d allowed IPs restored."),
+		Message: "Firewall restarted. " + savedFirewallCounts(cfg.StatePath, "%d blocked, %d allowed IPs restored.") +
+			auditSuffix(pending, blockop.AuditPendingWarning),
 	}, nil
 }
 
@@ -251,16 +260,17 @@ func (c *ControlListener) handleFirewallApplyConfirmed(argsRaw json.RawMessage) 
 	// that no other confirmation window owns the rollback files. The
 	// preparation and snapshot run under one lock so a rejected second
 	// attempt cannot replace the active window's engine rollback hook.
+	var pending firewall.PendingAudit
 	if err := applyFirewallDeadmanPrepared(confirmFile, rollbackFile, legacyRollbackFile,
 		time.Duration(minutes)*time.Minute, c.d.refreshFirewallFromDisk,
 		c.d.restoreFirewallConfig,
-		func() error { return applyFirewallEngine(c.d) }); err != nil {
+		func() error { return pending.Settle(applyFirewallEngine(c.d)) }); err != nil {
 		return nil, err
 	}
 
 	return control.FirewallAckResult{
 		Message: fmt.Sprintf("Firewall applied with %d-minute rollback timer. %s Run `csm firewall confirm` to keep.", minutes,
-			savedFirewallCounts(cfg.StatePath, "%d blocked, %d allowed.")),
+			savedFirewallCounts(cfg.StatePath, "%d blocked, %d allowed.")) + auditSuffix(pending, blockop.AuditPendingWarning),
 	}, nil
 }
 
@@ -1069,7 +1079,7 @@ func (d *Daemon) settleRestoredFirewallWindowLocked(confirmFile, rollbackFile, l
 		return
 	}
 	runFirewallDeadmanOnRollbackLocked()
-	if err := applyFirewallEngine(d); err != nil {
+	if err := settleFirewallApply(applyFirewallEngine(d)); err != nil {
 		firewallDeadmanConfigErr = fmt.Errorf("applying the restored configuration: %w", err)
 		csmlog.Warn("firewall restored configuration could not be applied", "err", err)
 		return

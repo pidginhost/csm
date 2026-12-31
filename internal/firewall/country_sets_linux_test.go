@@ -197,12 +197,6 @@ func TestChangedCountryRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	refresh("restart", 0, false)
-
-	// A durable replacement loads its lists only after its verification.
-	if err := e.applyRulesetLocked("csm_action_fixture"); err != nil {
-		t.Fatal(err)
-	}
-	refresh("table replaced without its lists", 1, false)
 }
 
 func TestCountrySetsFollowRollback(t *testing.T) {
@@ -347,16 +341,6 @@ func TestCountryRefreshAfterPartialLoad(t *testing.T) {
 	}
 	if err := f.e.RefreshCountrySets(); err == nil || f.sends != 0 {
 		t.Fatalf("lost partially loaded list: %d sends, %v", f.sends, err)
-	}
-}
-
-func TestDurableCountryApplyCommitsOneGeneration(t *testing.T) {
-	f := countryFixture(t, "192.0.2.0/24\n", "2001:db8::/32\n")
-	if err := f.e.applyRulesetLocked("csm_action_fixture"); err != nil {
-		t.Fatal(err)
-	}
-	if f.sends != 1 || !sentNames(f.sent, newChainMsg, "csm_action_fixture") || sentNames(f.sent, newElemMsg, "country_blocked") {
-		t.Fatal("country work must wait for ruleset verification")
 	}
 }
 

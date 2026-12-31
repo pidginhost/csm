@@ -96,6 +96,7 @@ func TestDBResponseActsOnTheSiteOfTheFinding(t *testing.T) {
 				cfg := &config.Config{}
 				cfg.AutoResponse.Enabled = true
 				cfg.AutoResponse.CleanDatabase = true
+				cfg.AutoResponse.DryRun = new(false)
 				details := "Database: alice_db\n"
 				if tc.prefix != "" {
 					details += "Table prefix: " + tc.prefix + "\n"
@@ -158,6 +159,7 @@ func TestDBResponseLeavesTheCleanNamesakeAlone(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true
 	cfg.AutoResponse.CleanDatabase = true
+	cfg.AutoResponse.DryRun = new(false)
 	AutoRespondDBMalware(cfg, []alert.Finding{{
 		Check: "db_siteurl_hijack", Message: "WordPress siteurl contains malicious code (account: alice)",
 		Details: "Database: alice_db\nTable prefix: wp_\nsiteurl = " + sharedDatabaseScript,
@@ -195,6 +197,7 @@ func TestDBResponseReportsSessionsItCouldNotRevoke(t *testing.T) {
 			cfg := &config.Config{}
 			cfg.AutoResponse.Enabled = true
 			cfg.AutoResponse.CleanDatabase = true
+			cfg.AutoResponse.DryRun = new(false)
 			var messages []string
 			for _, action := range AutoRespondDBMalware(cfg, []alert.Finding{{
 				Check: check, Message: "WordPress database compromise (account: alice)",
@@ -261,7 +264,7 @@ func TestDBResponseReportsSessionsItCouldNotList(t *testing.T) {
 					handle = handleMaliciousOption
 				}
 				got := 0
-				for _, action := range handle(&config.Config{}, f, tc.clean) {
+				for _, action := range handle(liveConfig(), f, tc.clean) {
 					if strings.Contains(action.Message, "could not read the WordPress sessions") {
 						got++
 					}
@@ -284,7 +287,7 @@ func TestDBResponseReportsAnUnreachableHijackedSite(t *testing.T) {
 		return nil, errors.New("access denied")
 	})
 	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
-	actions := handleSiteurlHijack(&config.Config{}, alert.Finding{
+	actions := handleSiteurlHijack(liveConfig(), alert.Finding{
 		Check: "db_siteurl_hijack", Message: "WordPress siteurl contains malicious code (account: alice)",
 		Details: "Database: alice_db\nTable prefix: wp_\nsiteurl = " + sharedDatabaseScript,
 	}, true)
@@ -337,7 +340,7 @@ func TestDBResponseReportsAnOptionItCouldNotRead(t *testing.T) {
 				Details: "Database: alice_db\nTable prefix: wp_\nOption: widget_text",
 			}
 			got := 0
-			for _, action := range handleMaliciousOption(&config.Config{}, f, tc.clean) {
+			for _, action := range handleMaliciousOption(liveConfig(), f, tc.clean) {
 				if strings.Contains(action.Message, "could not read option 'widget_text'") {
 					got++
 				}
@@ -386,7 +389,7 @@ func TestDBResponseReportsAnOptionItCouldNotClean(t *testing.T) {
 				Details: "Database: alice_db\nTable prefix: wp_\nOption: widget_text",
 			}
 			var got []alert.Finding
-			for _, action := range handleMaliciousOption(&config.Config{}, f, tc.clean) {
+			for _, action := range handleMaliciousOption(liveConfig(), f, tc.clean) {
 				if strings.Contains(action.Message, "could not clean option 'widget_text'") {
 					got = append(got, action)
 				}

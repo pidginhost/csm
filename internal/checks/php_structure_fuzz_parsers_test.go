@@ -19,6 +19,16 @@ func FuzzPHPRequestFlowStructure(f *testing.F) {
 	} {
 		f.Add(source)
 	}
+	for _, source := range []string{
+		"<?php $f=$_GET['a'];$f($_GET['b']);",
+		"<?php foreach ($_POST as $k => $v) { $k(`{$v[0]} ${v}`); }",
+		"<?php $a=($b=$_GET[$c[1]]??'')?:'x' and call_user_func($a,...$_GET)}]);",
+		"<?php \xff\xff\xff\xff\xff\xff\xff($_GET['b']);",
+		"<?php $_GET['a']; $f = function() use (function(){}, $a) {};",
+		"<?php $_GET['a']; function x() use (function $a",
+	} {
+		f.Add(source)
+	}
 	quoteBacktick := strings.NewReplacer("\\", "\\\\", "`", "\\`", "$", "\\$")
 	f.Fuzz(func(t *testing.T, source string) {
 		if len(source) > 1<<16 {
@@ -28,6 +38,9 @@ func FuzzPHPRequestFlowStructure(f *testing.F) {
 		structure := PHPRequestFlowStructure(source)
 		if len(structure) != len(source) || len(executable) != len(source) {
 			t.Fatalf("offset drift: source=%d executable=%d structure=%d", len(source), len(executable), len(structure))
+		}
+		if got := JudgePHPRequestCode(executable, structure); got.Proven && !got.Found() {
+			t.Fatal("proof without a finding")
 		}
 		for i := range len(source) {
 			if source[i] == '\r' || source[i] == '\n' {

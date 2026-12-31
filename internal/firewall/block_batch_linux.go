@@ -123,9 +123,6 @@ func (e *Engine) blockBatchSnapshotLocked(members []BlockMember) (blockSnapshot,
 	if e.blockBatchStateErr != nil {
 		return blockSnapshot{}, e.blockBatchStateErr
 	}
-	if e.lifecycle != nil {
-		return blockSnapshot{}, errDurableBlockRows
-	}
 	if e.setBlocked == nil || (e.liveBlockedDump == nil && e.conn == nil) {
 		return blockSnapshot{}, errors.New("blocked sets unavailable")
 	}
@@ -331,9 +328,6 @@ func (e *Engine) readBlockSnapshotLocked(loadState func() (FirewallState, bool),
 func (e *Engine) readMemberSnapshotLocked(loadState func() (FirewallState, bool), subnets blockFamilies, members []BlockMember, proof *blockRuleProof) (blockSnapshot, error) {
 	if e.blockBatchStateErr != nil {
 		return blockSnapshot{}, e.blockBatchStateErr
-	}
-	if e.lifecycle != nil {
-		return blockSnapshot{}, errDurableBlockRows
 	}
 	if e.setBlocked == nil || (e.liveBlockedDump == nil && e.conn == nil) {
 		return blockSnapshot{}, errors.New("blocked sets unavailable")
@@ -748,7 +742,7 @@ func (snap blockSnapshot) coveringNet(m BlockMember) (SubnetEntry, bool) {
 	if err != nil || (addr.Is4() && !snap.coverage.v4) || (addr.Is6() && !snap.coverage.v6) {
 		return SubnetEntry{}, false
 	}
-	// Subnet sets are untimed. Both expiries come from durable intent,
+	// Subnet sets are untimed. Both expiries come from saved intent,
 	// so there is no kernel timeout rounding to allow for here.
 	for _, row := range snap.state.BlockedNet {
 		if row.Unverified || !row.ExpiresAt.IsZero() && row.ExpiresAt.Before(m.ExpiresAt) {
@@ -781,7 +775,7 @@ func covers(row BlockedEntry, m BlockMember) bool { return CoversExpiry(row.Expi
 // batch can run: each is checked on its own against one snapshot of the
 // state file and the kernel, and only the members that fail are refused.
 // An error refuses the whole call: an empty or oversized batch, a prefix
-// member with others, durable state, or no snapshot.
+// member with others, or no snapshot.
 func (e *Engine) CheckBlockBatch(members []BlockMember) ([]BlockRefusal, error) {
 	checks, err := e.CheckBlockBatchEffects(members)
 	if err != nil {
@@ -830,8 +824,7 @@ func (e *Engine) CheckBlockBatchEffects(members []BlockMember) ([]BlockCheck, er
 // most MaxShadowBlocks: canonical addresses and masked range prefixes;
 // the answer counts those the sets already hold. An error refuses the
 // whole call: too many members or targets, a malformed or repeated
-// target, durable state, or no snapshot. Remote checks run outside the
-// engine lock.
+// target, or no snapshot. Remote checks run outside the engine lock.
 func (e *Engine) BlockAdmissionSnapshot(members []BlockMember, shadow []string) (BlockAdmission, error) {
 	if len(members) > MaxBlockBatchMembers || len(shadow) > MaxShadowBlocks {
 		return BlockAdmission{}, fmt.Errorf("an admission snapshot has at most %d members and %d forecast targets", MaxBlockBatchMembers, MaxShadowBlocks)
@@ -1266,14 +1259,14 @@ func (e *Engine) ApplyBlockBatch(members []BlockMember) ([]BlockResult, error) {
 		case read.has(m.Victim.IP):
 			if _, live := found[m.Victim.IP]; !live {
 				victim = VictimRemoved
-				e.legacyFileAuditLocked("evict_temp", m.Victim.IP, evictTempReason, SourceSystem, 0)
+				e.legacyFileAuditLocked(nil, "evict_temp", m.Victim.IP, evictTempReason, SourceSystem, 0)
 			}
 		}
 		// An unproven removal leaves the member unknown even when its add is
 		// proven: the victim may still hold the slot.
 		if el, ok := found[m.IP]; ok && readbackMatches(el, encoded[i], window) && victim != VictimUnproven {
 			results[i] = BlockResult{Effect: BlockApplied, Victim: victim}
-			e.legacyFileAuditLocked("block", m.IP, m.Reason, SourceAutoResponse, encoded[i])
+			e.legacyFileAuditLocked(nil, "block", m.IP, m.Reason, SourceAutoResponse, encoded[i])
 			continue
 		}
 		results[i] = BlockResult{Effect: BlockUnknown, Err: err, Victim: victim}
@@ -1371,7 +1364,7 @@ func (e *Engine) applyPrefixLocked(m BlockMember, snap blockSnapshot) ([]BlockRe
 			e.blockBatchStateErr = errors.Join(ErrBlockBatchState, err)
 			return []BlockResult{{Effect: BlockUnknown, Err: e.blockBatchStateErr}}, nil
 		}
-		e.legacyFileAuditLocked("block_subnet", m.Net.String(), m.Reason, SourceAutoResponse, m.ExpiresAt.Sub(now))
+		e.legacyFileAuditLocked(nil, "block_subnet", m.Net.String(), m.Reason, SourceAutoResponse, m.ExpiresAt.Sub(now))
 		return []BlockResult{{Effect: BlockApplied}}, nil
 	}
 	return []BlockResult{{Effect: BlockUnknown, Err: err}}, nil

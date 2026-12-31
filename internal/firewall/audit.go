@@ -3,12 +3,14 @@ package firewall
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/pidginhost/csm/internal/actionlog"
+	"github.com/pidginhost/csm/internal/atomicio"
 )
 
 const maxAuditFileSize = 10 * 1024 * 1024 // 10 MB
@@ -22,6 +24,9 @@ type AuditEntry struct {
 	Source    string    `json:"source,omitempty"`
 	Duration  string    `json:"duration,omitempty"`
 }
+
+// evictTempReason is the reason every eviction record gives.
+const evictTempReason = "temp deny limit reached; evicted soonest-expiring entry"
 
 // AppendAudit writes an audit entry to the JSONL audit log.
 // Rotates the log when it exceeds 10 MB.
@@ -48,14 +53,30 @@ func appendAudit(statePath, action, ip, reason, source string, duration time.Dur
 		entry.Duration = duration.String()
 	}
 
-	path := filepath.Join(statePath, "audit.jsonl")
-	data, err := json.Marshal(entry)
-	if err != nil {
-		return
+	if err := writeAudit(statePath, []AuditEntry{entry}, false); err != nil {
+		// Without this log, perm/disk-full/inode-exhaust modes drop the
+		// audit entry with no operator-visible signal.
+		log.Printf("firewall: %v", err)
 	}
-	data = append(data, '\n')
+}
+
+// A journaled eviction and its replacement share one append and one sync.
+// The journal can acknowledge them only after the file and its name are safe.
+func writeAudit(statePath string, entries []AuditEntry, durable bool) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	var data []byte
+	for _, entry := range entries {
+		line, err := json.Marshal(entry)
+		if err != nil {
+			return err
+		}
+		data = append(append(data, line...), '\n')
+	}
 
 	// Rotate if file exceeds max size
+	path := filepath.Join(statePath, "audit.jsonl")
 	if info, statErr := os.Stat(path); statErr == nil && info.Size() > maxAuditFileSize {
 		_ = os.Rename(path, path+".1")
 	}
@@ -63,27 +84,35 @@ func appendAudit(statePath, action, ip, reason, source string, duration time.Dur
 	// #nosec G304 -- path is filepath.Join under operator-configured statePath.
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
-		// Without this log, perm/disk-full/inode-exhaust modes drop the
-		// audit entry with no operator-visible signal -- the Write/Close
-		// branches below already log, so a silent Open path was the only
-		// remaining hole in the audit pipeline.
-		log.Printf("firewall: audit open failed for %s: %v", path, err)
-		return
+		return fmt.Errorf("audit open failed for %s: %w", path, err)
 	}
-	// A failed check must not cost the record.
-	if partial, _ := actionlog.EndsInPartialLine(f); partial {
+	// A failed check must not cost a best-effort record. The journal
+	// can retry later instead of appending to a possibly torn line.
+	partial, err := actionlog.EndsInPartialLine(f)
+	if err != nil && durable {
+		_ = f.Close()
+		return fmt.Errorf("audit read failed for %s: %w", path, err)
+	}
+	if partial {
 		data = append([]byte{'\n'}, data...)
 	}
 	if _, writeErr := f.Write(data); writeErr != nil {
 		_ = f.Close()
-		log.Printf("firewall: audit write failed for %s: %v", path, writeErr)
-		return
+		return fmt.Errorf("audit write failed for %s: %w", path, writeErr)
 	}
-	// Close error on a writable file is the disk-full / fsync signal --
-	// without it, a dropped audit entry leaves no record anywhere.
+	if durable {
+		if err := f.Sync(); err != nil {
+			_ = f.Close()
+			return fmt.Errorf("audit sync failed for %s: %w", path, err)
+		}
+	}
 	if closeErr := f.Close(); closeErr != nil {
-		log.Printf("firewall: audit close failed for %s: %v", path, closeErr)
+		return fmt.Errorf("audit close failed for %s: %w", path, closeErr)
 	}
+	if durable {
+		return atomicio.SyncParentDir(statePath)
+	}
+	return nil
 }
 
 // ReadAuditLog returns the last N audit entries from the log.

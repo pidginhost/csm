@@ -76,6 +76,7 @@ func TestDaemonForecastOwnerStartsAfterConfigPublication(t *testing.T) {
 	cfg := publishTestConfig(t, "firewall:\n  enabled: true\nauto_response:\n  enabled: true\n  block_ips: true\n  dry_run: true\n")
 	cfg.StatePath = dir
 	d := New(cfg, st, nil, "")
+	defer d.fwJournal.close()
 	opts := testAdmissionOptions(d, db)
 	if opts.Blocks == nil || opts.Blocks() != nil || opts.Policy == nil || opts.Policy().Allows == nil {
 		t.Fatal("forecast owner lacks a coherent policy or unpublished engine boundary")

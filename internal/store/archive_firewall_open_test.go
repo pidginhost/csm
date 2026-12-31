@@ -10,15 +10,18 @@ import (
 )
 
 func TestArchiveImportFirewallWithoutPersistedFreelist(t *testing.T) {
-	for _, pending := range []bool{false, true} {
+	for _, damaged := range []bool{false, true} {
 		name := "accepted"
-		if pending {
+		if damaged {
 			name = "refused"
 		}
 		t.Run(name, func(t *testing.T) {
-			sourcePath, source := firewallJournalHost(t, completeFirewallState(), "batch-a", true, true, "member-1", "member-2")
+			sourcePath, source := firewallSnapshotHost(t, completeFirewallState(), "from-archive")
 			archive := exportFirewallArchive(t, source, sourcePath)
-			targetPath, target := firewallJournalHost(t, targetFirewallState(), "batch-t", !pending, !pending, "member-8", "member-9")
+			targetPath, target := firewallSnapshotHost(t, targetFirewallState(), "local")
+			if damaged {
+				damageFirewallSnapshot(t, target)
+			}
 			target.bolt.NoFreelistSync = true
 			if err := target.bolt.Update(func(tx *bolt.Tx) error {
 				return tx.Bucket([]byte(fwRollbackBucket)).Put([]byte(fwRollbackKey), []byte("local pending"))
@@ -30,9 +33,9 @@ func TestArchiveImportFirewallWithoutPersistedFreelist(t *testing.T) {
 			}
 			before := readFirewallImportImage(t, targetPath)
 			err := importFirewallArchive(archive, targetPath)
-			if pending {
-				if !errors.Is(err, firewall.ErrStateConflict) {
-					t.Fatalf("pending target refusal = %v", err)
+			if damaged {
+				if !errors.Is(err, firewall.ErrStateCorrupt) {
+					t.Fatalf("damaged target refusal = %v", err)
 				}
 				assertFirewallImportUnchanged(t, targetPath, before)
 				return

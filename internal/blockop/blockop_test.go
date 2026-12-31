@@ -320,3 +320,121 @@ func TestBlockWithPendingAuditCountsAsLive(t *testing.T) {
 		t.Fatalf("live blocks stayed at %s", before)
 	}
 }
+
+type undoFirewall struct {
+	*blockoptest.Firewall
+	rec firewall.JournalRecord
+	err error
+}
+
+func (f *undoFirewall) UndoJournaled(string) (firewall.JournalRecord, error) { return f.rec, f.err }
+func (f *undoFirewall) IsBlocked(string) bool                                { return false }
+
+// An address an undo unblocks must not be blocked again from its old
+// threat record. One it leaves blocked keeps the record.
+func TestUndoDropsTheEvidenceOfAReleasedBlock(t *testing.T) {
+	const released, evicted = "192.0.2.10", "192.0.2.11"
+	db, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := store.Global()
+	store.SetGlobal(db)
+	t.Cleanup(func() { store.SetGlobal(previous); _ = db.Close() })
+	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
+	for _, ip := range []string{released, evicted} {
+		if addErr := checks.GetThreatDB().AddTemporaryUntil(ip, "automatic block", time.Now().Add(time.Hour)); addErr != nil {
+			t.Fatal(addErr)
+		}
+	}
+	fw := &undoFirewall{Firewall: &blockoptest.Firewall{}, err: errors.Join(firewall.ErrActionAuditPending, errors.New("disk busy")), rec: firewall.JournalRecord{
+		Request: firewall.ActionRequest{ID: "u1", Operation: "unblock", Target: released},
+		Before:  firewall.JournalRows{Blocked: []firewall.BlockedEntry{{IP: released}}},
+		After:   firewall.JournalRows{Blocked: []firewall.BlockedEntry{{IP: evicted}}},
+	}}
+	a := blockop.Begin(fw, nil)
+	defer a.End()
+	rec, res, err := a.UndoChange("a1")
+	if err != nil || rec.Request.ID != "u1" || res.IP != released || !bool(res.AuditPending) || len(res.Failures) != 0 {
+		t.Fatalf("%+v, %+v, %v", rec, res, err)
+	}
+	for ip, want := range map[string]bool{released: false, evicted: true} {
+		if _, live := checks.GetThreatDB().LookupMatch(ip); live != want {
+			t.Errorf("threat record of %s live = %t, want %t", ip, live, want)
+		}
+	}
+	fw.err = firewall.ErrActionStale
+	if _, _, err := a.UndoChange("a1"); !errors.Is(err, firewall.ErrActionStale) {
+		t.Fatal(err)
+	}
+	limited := blockoptest.Firewall{}
+	a.End()
+	b := blockop.Begin(&limited, nil)
+	defer b.End()
+	if _, _, err := b.UndoChange("a1"); !errors.Is(err, blockop.ErrUnavailable) {
+		t.Fatal(err)
+	}
+}
+
+func TestUndoInvalidatesEveryTouchedAddress(t *testing.T) {
+	const target, victim, other = "192.0.2.10", "192.0.2.11", "192.0.2.12"
+	db, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := store.Global()
+	store.SetGlobal(db)
+	t.Cleanup(func() { store.SetGlobal(previous); _ = db.Close() })
+	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
+	blocks := func(ip string) firewall.JournalRows {
+		return firewall.JournalRows{Blocked: []firewall.BlockedEntry{{IP: ip}}}
+	}
+	for _, tc := range []struct {
+		op            string
+		before, after firewall.JournalRows
+		released      string
+	}{
+		{"unblock", blocks(target), blocks(victim), target},
+		{"block", blocks(victim), blocks(target), victim},
+		{"allow", firewall.JournalRows{}, firewall.JournalRows{Allowed: []firewall.AllowedEntry{{IP: target}}}, target},
+		{"remove_port_allow", firewall.JournalRows{PortAllowed: []firewall.PortAllowEntry{{IP: target, Port: 443, Proto: "tcp"}}}, firewall.JournalRows{}, ""},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			for _, ip := range []string{target, victim, other} {
+				if err := checks.GetThreatDB().AddTemporaryUntil(ip, "automatic", time.Now().Add(time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.AppendUndoEntry(ip, store.UndoEntry{Targets: []string{ip}, Inverse: "release"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			req := firewall.ActionRequest{Operation: tc.op, Target: target}
+			if tc.op == "remove_port_allow" {
+				req.Target += ":443/tcp"
+			}
+			fw := &undoFirewall{Firewall: &blockoptest.Firewall{}, err: firewall.ErrActionAuditPending,
+				rec: firewall.JournalRecord{Request: req, Before: tc.before, After: tc.after}}
+			a := blockop.Begin(fw, nil)
+			defer a.End()
+			_, res, err := a.UndoChange("a")
+			if err != nil || len(res.Failures) != 0 || !res.AuditPending {
+				t.Fatalf("undo: %+v, %v", res, err)
+			}
+			if blockop.ActionMutex().TryLock() {
+				blockop.ActionMutex().Unlock()
+				t.Fatal("operator lock released before End")
+			}
+			for _, ip := range []string{target, victim, other} {
+				wantUndo := ip == other || ip == victim && tc.op != "block" && tc.op != "unblock"
+				if _, ok, err := db.LatestUndoEntry(ip); err != nil || ok != wantUndo {
+					t.Errorf("Web UI undo entry for %s: %v, %v, want %v", ip, ok, err, wantUndo)
+				}
+				_, stored, err := db.ReadPermanentBlock(ip)
+				_, live := checks.GetThreatDB().LookupMatch(ip)
+				if err != nil || stored != live || live != (tc.released != ip) {
+					t.Errorf("threat for %s: stored %t, live %t, %v", ip, stored, live, err)
+				}
+			}
+		})
+	}
+}

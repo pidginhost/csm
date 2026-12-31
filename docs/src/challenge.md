@@ -583,7 +583,7 @@ Partial restore:
 | `--only=baseline` | Restores only the file-hash state. Useful after a full re-install where firewall and history should stay fresh. |
 | `--only=firewall` | Merges the firewall buckets into an existing daemon. Useful for cloning blocklists across a cluster. |
 
-With `--only=firewall`, a durable firewall journal and its snapshot in the archive replace the target's. The restore refuses while either side has a durable firewall action unresolved or its audit undelivered.
+With `--only=firewall`, a firewall state snapshot in the archive's main database replaces the target's. The restore refuses a snapshot it cannot read on either side.
 
 #### Scheduled backups
 

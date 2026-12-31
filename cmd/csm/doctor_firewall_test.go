@@ -72,6 +72,48 @@ func TestDoctorReportsFirewallStateSetAside(t *testing.T) {
 	}
 }
 
+func TestDoctorAndStatusReportFirewallJournal(t *testing.T) {
+	const kept = "/var/lib/csm/firewall/firewall.db.unreadable"
+	for _, tc := range []struct {
+		name        string
+		managed     bool
+		fault, path string
+	}{
+		{"healthy", true, "", ""},
+		{"cannot write", true, "write failed", ""},
+		{"replaced", true, "", kept},
+		{"startup failed", false, "open failed", kept},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			automation := health.AutomationStatus{
+				FirewallEnabled: true, FirewallManaged: tc.managed,
+				FirewallJournalError: tc.fault, FirewallJournalSetAside: tc.path,
+			}
+			payload, err := json.Marshal(control.StatusResult{Snapshot: &health.Snapshot{
+				StartedAt: time.Now(), StoreHealthy: true, Watchers: map[string]bool{"file": true}, Automation: automation,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := buildDoctorReport(func() (*config.Config, error) { return validDoctorConfig(), nil }, func() ([]byte, error) { return payload, nil }, integrityOK)
+			fault, failed := findDoctorCheck(report, "firewall action journal")
+			if failed != (tc.fault != "") || failed && (fault.Status != "fail" || !strings.Contains(fault.Message, tc.fault) ||
+				strings.Contains(fault.Fix, "every ten minutes") != tc.managed) {
+				t.Errorf("journal diagnosis: %+v", fault)
+			}
+			history, damaged := findDoctorCheck(report, "firewall action history")
+			if damaged != (tc.path != "") || damaged && (history.Status != "warn" || !strings.Contains(history.Message, tc.path)) {
+				t.Errorf("journal history: %+v", history)
+			}
+			status := captureStdout(t, func() { printAutomationStatusHuman(automation) })
+			if strings.Contains(status, "firewall journal") != (failed || damaged) ||
+				!strings.Contains(status, tc.fault) || strings.Contains(status, kept) != damaged {
+				t.Errorf("status: %s", status)
+			}
+		})
+	}
+}
+
 // Without a readable ledger when the firewall started, the automatic rows
 // it restored carry no proof: a warning until a restart reads it.
 func TestDoctorWarnsFirewallLedgerUnreadable(t *testing.T) {

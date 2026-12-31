@@ -13,19 +13,46 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - CSM checks WordPress plugins, Composer packages and npm packages against daily advisories by default and emails critical alerts for active plugins. Set a public key for custom mirrors.
 - The daily summary counts each mailbox's first use of satellite, in-flight or Outlook networks without suspending mail or blocking addresses.
+- A public advisory page now lists CSM security problems with severity, affected and fixed versions, and what to do. Release pages link to it.
+- PHP Shield now covers Debian, Ubuntu, RHEL-family and Remi PHP, and picks up PHP versions installed later. Hosts with it enabled start blocking after the upgrade, so allow `/opt/csm/` in `open_basedir` first.
+- `csm action undo <id>` reverses a firewall change if nothing about its target changed since; `csm actions` shows the IDs.
+- Backups and store exports now keep the history of firewall changes.
+- After a crash, CSM tells you whether an interrupted firewall change took effect.
 
 ### Changed
 
 - CSM reports each new mailbox country once across logins and sends, even when the activity spans midnight.
+- `csm disable --php-shield` now reports an error when a drop-in file still enables PHP Shield. Set it to false in that file.
+- Dry run now also previews file, process, permission, WP-Cron and database responses instead of making the change. To keep them active, set `auto_response.dry_run: false` and reload.
+- CSM warns when a firewall change or restart took effect but its log record is still pending.
 
 ### Fixed
 
+- In dry run, the action log lists each package permission fix once a day instead of at every scan.
 - Travelling, satellite or in-flight internet and Outlook's cloud sync no longer suspend a mailbox only because it was used from two new countries.
 - Mailbox alerts now follow the times in the mail logs and keep new incidents separate from released ones.
+- CSM no longer raises critical malware alerts for the public PHP developer tools PHPStan, ApiGen and Deployer.
+- CSM no longer quarantines plugins just for checking a callback or letting visitors choose between fixed commands.
+- PHP Shield lets more legitimate requests through when plugins store callbacks for later or reuse names in separate functions.
+- Mail alerts report the same local delivery for every recipient of a large mailing list.
+- CSM no longer pairs crawler checks with unrelated redirects in other sections.
+- On a quiet server, a mail, SSH, FTP or haproxy journal entry is no longer sometimes held back until another program logs something.
+- After a reboot and a clock correction, CSM no longer counts journal entries twice or misses new login attempts while catching up.
+- Enabling or disabling PHP Shield restarts all affected PHP-FPM services that share their settings.
 
 ### Security
 
+- PHP content checks now read files in any text encoding.
+- Install and deploy instructions now download scripts to a new private folder and run only a complete copy you reviewed.
 - With automatic quarantine on, CSM now quarantines WordPress backdoor plugins that create a hidden administrator. Delete the unknown administrator yourself.
+- CSM reports more `.htaccess` rules that send only search engine crawlers to another site.
+- With automatic quarantine on, CSM now quarantines more PHP web shells and droppers that match its shipped YARA rules. Plugins that only store malware signatures stay in place.
+- CSM now reports small web shells that run a function or shell command chosen by the visitor, and quarantines them when automatic quarantine is on.
+- Mail filter checks now also report filters that send a copy of incoming mail outside in a new message or an automatic reply.
+- Forwarder checks now read the lists that aliases include and report external addresses and commands in them. Review any include reported as unchecked.
+- Mail scanning no longer mistakes text that the mail server stores with a queued message for its headers.
+- PHP Shield now also blocks scripts that copy, pad or pipe a function name from the visitor before calling it.
+- CSM keeps security plugins active when it cannot confirm that PHP Shield will load them on every PHP version.
 
 ## [4.26.0] - 2026-12-30
 

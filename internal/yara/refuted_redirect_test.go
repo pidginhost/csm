@@ -358,6 +358,110 @@ func TestCrawlerRedirectExpressions(t *testing.T) {
 	}
 }
 
+// A rule can let everyone but the crawler out, so that a redirect without a
+// condition reaches only the crawler.
+func TestCrawlerRedirectAfterVisitorsLeft(t *testing.T) {
+	const (
+		test     = "RewriteCond %{HTTP_USER_AGENT} !Googlebot\n"
+		leave    = test + "RewriteRule ^ - [L]\n"
+		redirect = "RewriteRule ^ https://spam.example/ [R=302,L]\n"
+		module   = "<IfModule mod_rewrite.c>\n"
+		script   = `$s = "RewriteCond %{HTTP_USER_AGENT} !Googlebot\nRewriteRule `
+	)
+	for name, tc := range map[string]struct {
+		content string
+		want    bool
+	}{
+		"visitors leave":              {leave + redirect, true},
+		"leave with END":              {test + "RewriteRule ^(.*)$ - [NC,END]\n" + redirect, true},
+		"leave for a page":            {test + "RewriteRule .* /index.php [L,QSA]\n" + redirect, true},
+		"visitors refused":            {test + "RewriteRule ^ - [F]\n" + redirect, true},
+		"skip that never runs":        {test + "RewriteRule ^ - [S=1,L]\n" + redirect, true},
+		"list of crawlers":            {"RewriteCond %{HTTP_USER_AGENT} \"!(Googlebot|bingbot|Slurp)\" [NC]\nRewriteRule ^ - [L]\n" + redirect, true},
+		"two crawler tests":           {test + "RewriteCond %{HTTP_USER_AGENT} !bingbot\nRewriteRule ^ - [L]\n" + redirect, true},
+		"browser words of a crawler":  {"RewriteCond %{HTTP_USER_AGENT} \"!Mozilla.*Googlebot\"\nRewriteRule ^ - [L]\n" + redirect, true},
+		"other rules in between":      {leave + "RewriteRule ^old$ /new [L]\nRewriteCond %{REQUEST_URI} !^/x\n" + redirect, true},
+		"rewrite module":              {module + leave + "</IfModule>\n" + redirect, true},
+		"empty section in between":    {leave + "<IfModule a.c>\n</IfModule>\n" + redirect, true},
+		"outer test after inner list": {leave + "<Files other.html>\n" + leave + "</Files>\n" + redirect, true},
+		"outer test after optional":   {leave + "<IfModule a.c>\n" + leave + "</IfModule>\n" + redirect, true},
+		"pending test in optional":    {"<IfDefine BOTS>\n" + test + "</IfDefine>\nRewriteRule ^ - [L]\n" + redirect, true},
+		"test in nested optional":     {"<IfDefine BOTS>\n<IfModule a.c>\n" + test + "</IfModule>\n</IfDefine>\nRewriteRule ^ - [L]\n" + redirect, true},
+		"condition around own list":   {test + "<Files other.html>\nRewriteRule ^ - [F]\n</Files>\nRewriteRule ^ - [L]\n" + redirect, true},
+		"own section in between":      {leave + "<Files x.txt>\nRewriteRule ^ - [F]\n</Files>\n" + redirect, true},
+		"both in a section":           {"<IfModule a.c>\n" + leave + redirect + "</IfModule>\n", true},
+		"refusal in a section":        {leave + "<IfModule a.c>\nRewriteRule ^ - [F]\n</IfModule>\n" + redirect, true},
+		"name on two lines":           {"RewriteCond %{HTTP_USER_AGENT} !Google\\\nbot\nRewriteRule ^ - [L]\n" + redirect, true},
+		"written by PHP":              {script + `^ - [L]\nRewriteRule ^ https://spam.example/ [R=302,L]\n";`, true},
+		"written by PHP, two strings": {"<?php fwrite($f, 'RewriteCond %{HTTP_USER_AGENT} !Googlebot'.\"\\n\".'RewriteRule ^ - [L]'.\"\\n\".'RewriteRule ^ https://spam.example/ [R,L]');", true},
+
+		"one folder":                {test + "RewriteRule ^shop/ - [L]\n" + redirect, false},
+		"home page only":            {test + "RewriteRule ^$ - [L]\n" + redirect, false},
+		"every page but the home":   {test + "RewriteRule . - [L]\n" + redirect, false},
+		"second condition":          {test + "RewriteCond %{REQUEST_URI} ^/shop/\nRewriteRule ^ - [L]\n" + redirect, false},
+		"second condition first":    {"RewriteCond %{HTTPS} on\n" + leave + redirect, false},
+		"browsers stay as well":     {"RewriteCond %{HTTP_USER_AGENT} !(Mozilla|Googlebot)\nRewriteRule ^ - [L]\n" + redirect, false},
+		"crawler leaves":            {crawlerTest + "RewriteRule ^ - [L]\n" + redirect, false},
+		"other visitors leave":      {"RewriteCond %{HTTP_USER_AGENT} !Mobile\nRewriteRule ^ - [L]\n" + redirect, false},
+		"visitors only start over":  {test + "RewriteRule ^ /a [N]\n" + redirect, false},
+		"chain to the redirect":     {test + "RewriteRule ^ - [L,C]\n" + redirect, false},
+		"chain before the test":     {"RewriteRule ^shop/ - [C]\n" + leave + redirect, false},
+		"skip before the test":      {"RewriteRule ^shop/ - [S=1]\n" + leave + redirect, false},
+		"everyone leaves after":     {leave + "RewriteRule ^ - [F]\n" + redirect, false},
+		"own host":                  {leave + "RewriteRule ^ https://%{HTTP_HOST}/m [R,L]\n", false},
+		"rendering service":         {leave + "RewriteRule ^(.*)$ https://render.example/$1 [P,L]\n", false},
+		"leave in a skipped module": {"<IfModule a.c>\n" + leave + "</IfModule>\n" + redirect, false},
+		"leave for other files":     {"<Files x.txt>\n" + leave + "</Files>\n" + redirect, false},
+		"redirect in own section":   {leave + "<Files old.html>\n" + redirect + "</Files>\n", false},
+		"unrelated inner redirect":  {crawlerTest + "<Files old.html>\n" + redirect + "</Files>\nRewriteRule ^ - [F]\n", false},
+		"unrelated inner test":      {"<Files old.html>\n" + test + "</Files>\nRewriteRule ^ - [L]\n" + redirect, false},
+		"unrelated expression":      {crawlerTest + "<If \"true\">\n" + redirect + "</If>\nRewriteRule ^ - [F]\n", false},
+		"optional with other test":  {"<IfDefine BOTS>\n" + test + "RewriteCond %{HTTPS} on\n</IfDefine>\nRewriteRule ^ - [L]\n" + redirect, false},
+		"consumed inside optional":  {crawlerTest + "<IfModule a.c>\nRewriteRule ^ - [F]\n" + redirect + "</IfModule>\n", false},
+		"another host":              {"<VirtualHost *:80>\n" + leave + "</VirtualHost>\n<VirtualHost *:81>\n" + redirect + "</VirtualHost>\n", false},
+		"leave in a comment":        {test + "# note \\\nRewriteRule ^ - [L]\nRewriteRule ^a - [L]\n" + redirect, false},
+		"folder written by PHP":     {script + `^shop/ - [L]\nRewriteRule ^ https://www.example.com/ [R=302,L]\n";`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := !MatchRefuted("spam_htaccess_redirect", []byte(tc.content)); got != tc.want {
+				t.Errorf("match = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCrawlerRedirectContinuedCommentSections(t *testing.T) {
+	const before = "<Files page>\n# note \\\n" + `</Files>\n`
+	const after = `\n<Files other>` + "\n</Files>\nRewriteRule ^ https://other.example/ [R]\n"
+	if !crawlerRedirect([]byte(crawlerTest + before + "RewriteRule ^ - [F]" + after)) {
+		t.Error("comment consumed the outer test")
+	}
+	if crawlerRedirect([]byte(before + "RewriteCond %{HTTP_USER_AGENT} Googlebot" + after)) {
+		t.Error("comment added a test to the outer section")
+	}
+}
+
+func TestCrawlerRedirectCopiedSections(t *testing.T) {
+	const redirect = "RewriteRule ^ https://other.example/ [R,L]\n"
+	const stop = "RewriteRule ^ - [F]\n"
+	for name, tc := range map[string]struct {
+		content string
+		want    bool
+	}{
+		"rule inside":      {crawlerTest + "<Files page>\n" + redirect + "</Files>\n" + stop, false},
+		"test inside":      {"<Files page>\n" + crawlerTest + "</Files>\n" + redirect, false},
+		"independent stop": {crawlerTest + "<Directory /site>\n" + stop + "</Directory>\n" + redirect, true},
+		"both inside":      {"<Files page>\n" + crawlerTest + redirect + "</Files>\n", true},
+	} {
+		copied := strings.ReplaceAll(tc.content, "\n", `\n`)
+		for _, src := range []string{copied, "$s = '" + copied + "';", "$s = \"" + copied + "\";"} {
+			if got := crawlerRedirect([]byte(src)); got != tc.want {
+				t.Errorf("%s in %q: match = %v, want %v", name, src, got, tc.want)
+			}
+		}
+	}
+}
+
 // Every directive below reaches to the end of the line.
 func TestCrawlerRedirectStaysLinear(t *testing.T) {
 	const test = `"RewriteCond HTTP_USER_AGENT Googlebot `
@@ -387,6 +491,10 @@ func TestCrawlerRedirectStaysLinear(t *testing.T) {
 		"written line":                 strings.Repeat(`\nrewritecond http_user_agent googlebot\nrewriterule ^\n http://a.test/ [p]`, 2_083),
 		"white space":                  strings.Repeat(" ", 100_000) + "RewriteCond" + strings.Repeat(" ", 100_000),
 		"continuation":                 strings.Repeat(crawlerTest+"RewriteRule a \\\n", 3_166),
+		"rules after visitors left":    "RewriteCond %{HTTP_USER_AGENT} !Googlebot\nRewriteRule ^ - [L]\n" + strings.Repeat("RewriteRule ^a /b [NC,E=A:1]\n", 20_000),
+		"tests for visitors":           strings.Repeat("RewriteCond %{HTTP_USER_AGENT} !Googlebot|"+strings.Repeat("a|", 200)+"\n", 1_500),
+		"open sections":                strings.Repeat("<Files a>\n<IfModule b>\nRewriteRule ^ - [L]\n", 15_000),
+		"names in pieces":              strings.Repeat("RewriteCond %{HTTP_USER_AGENT} Google\\\nbot\nRewriteRule ^ - [F]\n", 8_000),
 	} {
 		// Counting coverage is far slower. Other jobs run the full size.
 		if testing.CoverMode() != "" {

@@ -14,8 +14,8 @@ const (
 	SourceConfig       = "config"
 )
 
-// A durable request keeps the pipeline name for admission and replay. The
-// block list and firewall audit group these pipelines under auto-response.
+// A request keeps the name of the pipeline that made it. The block list and
+// firewall audit group these pipelines under auto-response.
 func (req ActionRequest) blockEntrySource() string {
 	if req.Automatic {
 		switch req.Source {

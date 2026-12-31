@@ -510,3 +510,53 @@ func TestFirewallSnapshotRefusedWritesAreNotUncertain(t *testing.T) {
 	}
 	assertFirewallSnapshot(t, s, completeFirewallState(), 1)
 }
+
+func TestFirewallSnapshotKeepsActionRows(t *testing.T) {
+	db := openSnapshotDB(t)
+	state := completeFirewallState()
+	state.Blocked[0].ActionID, state.Blocked[0].Unverified = "act_one", true
+	if _, err := db.ReplaceFirewallState(0, state); err != nil {
+		t.Fatal(err)
+	}
+	assertFirewallSnapshot(t, db, state, 1)
+	state.Blocked[1].ActionID = "bad\xff"
+	if _, err := db.ReplaceFirewallState(1, state); err == nil {
+		t.Fatal("an action ID that cannot round-trip was stored")
+	}
+}
+
+func TestFirewallSnapshotVersionPrecedesSchema(t *testing.T) {
+	for name, fields := range map[string]string{
+		"revision type":   `"revision":"future","collections":[]`,
+		"collection type": `"revision":1,"collections":{}`,
+	} {
+		for _, version := range []uint64{1, 2} {
+			t.Run(fmt.Sprintf("%s/version%d", name, version), func(t *testing.T) {
+				db := openSnapshotDB(t)
+				if _, err := db.ReplaceFirewallState(0, completeFirewallState()); err != nil {
+					t.Fatal(err)
+				}
+				raw := []byte(fmt.Sprintf(`{"version":%d,%s}`, version, fields))
+				if err := db.bolt.Update(func(tx *bolt.Tx) error {
+					return tx.Bucket([]byte(firewallSnapshotBucket)).Put([]byte(firewallSnapshotKey), raw)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				before := db.WriteTxID()
+				_, revision, readErr := db.ReadFirewallState()
+				if revision != 0 {
+					t.Errorf("unreadable snapshot returned revision %d", revision)
+				}
+				_, writeErr := db.ReplaceFirewallState(1, completeFirewallState())
+				for _, err := range []error{readErr, writeErr} {
+					if !errors.Is(err, firewall.ErrStateCorrupt) || errors.Is(err, firewall.ErrStateUnsupported) != (version == 2) {
+						t.Errorf("version %d read or replaced as %v", version, err)
+					}
+				}
+				if db.WriteTxID() != before {
+					t.Fatal("unreadable snapshot was changed")
+				}
+			})
+		}
+	}
+}

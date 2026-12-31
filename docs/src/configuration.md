@@ -478,7 +478,7 @@ auto_response:
   # Outside dry run, with the firewall on, the ledger caps the IP blocks it applies.
   # See Automatic response admission in the API reference.
   # max_blocks_per_hour: 0
-  enforce_permissions: false            # auto-chmod 644 world/group-writable PHP files; outside dry run, also remove setuid/setgid bits system packages do not ship
+  enforce_permissions: false            # auto-chmod 644 world/group-writable PHP files; also remove setuid/setgid bits system packages do not ship
   fix_wp_cron: false                    # on perf_wp_cron findings, auto-disable WP-Cron and install a per-user system cron
   http_scanner_action: "challenge"      # response for http_scanner_profile: "challenge" (default) routes to the PoW page, "block" bans the IP
   block_cpanel_logins: false            # allow blocks for webmail brute force, API authentication failures and realtime FTP authentication failures. Successful cPanel logins never trigger a block or challenge.
@@ -498,7 +498,7 @@ auto_response:
     down_grace: "10m"                   # continuously-down duration before restart
     max_restarts_per_hour: 3            # hourly restart-attempt cap
     restart_command: "/usr/local/cpanel/scripts/restartsrv_dovecot"
-  dry_run: true                         # safe default; previews IP blocks, web-exposed-file virtual patches, mailbox suspensions and mail holds, removal of added setuid/setgid bits and new ld.so.preload entries, and re-applying lost hardening fixes
+  dry_run: true                         # safe default; records what the switches above would do and changes nothing. Mail auth recovery, AF_ALG re-assertion and php_relay do not follow it
   verdict_callback:
     enabled: false                      # call panel before each auto-block
     url: ""                             # POST target for verdict requests
@@ -616,7 +616,10 @@ php_shield:
   # the sender or evaluated code. A web request reaching such an eval() is
   # still reported at Warning. An ownership check that fails or times out
   # keeps the event at High, and a hung check does not delay later events.
-  enabled: false                        # receive PHP Shield events and emit alerts
+  # Receives PHP Shield events and emits alerts. With the Shield installed, CSM
+  # also loads it into every supported PHP version that has no Shield setting
+  # yet and restarts that PHP. Install it with csm enable --php-shield.
+  enabled: false
   # Accounts where the Shield reports what it would block instead of
   # blocking it. Only root can set this; an account cannot opt itself out.
   # Applied when CSM starts.
@@ -1132,9 +1135,9 @@ disabled_checks: []                     # e.g. [waf_status, waf_rules, waf_detec
 retention:
   enabled: false                        # opt-in; when true, a daily sweep prunes old entries
   findings_days: 90                     # keep active findings this long (0 disables the findings sweep)
-  history_days: 30                      # keep findings-history entries and proven firewall
-                                        # outcomes this long; it also sets how far back a
-                                        # durable firewall action can be undone
+  history_days: 30                      # keep findings-history entries and finished firewall
+                                        # changes this long; it also limits how far back
+                                        # csm action undo can go
   reputation_days: 180                  # keep IP reputation/attack entries this long
   sweep_interval: "24h"                 # how often the retention goroutine runs
   compact_min_size_mb: 128              # startup compaction floor; 0 disables auto-compaction

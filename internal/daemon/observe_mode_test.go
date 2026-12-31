@@ -69,6 +69,7 @@ func TestObserveModeReloadRejectsHostActionWithoutRewriting(t *testing.T) {
 	d := newDaemonForReloadTest(t, cfg)
 	edited := *cfg
 	edited.AutoResponse.CopyFailKillProcess = true
+	edited.AutoResponse.DryRun = new(false)
 	if err = config.Save(&edited); err != nil {
 		t.Fatal(err)
 	}

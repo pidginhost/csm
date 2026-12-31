@@ -42,7 +42,7 @@ func TestNonLinuxStubMutatorsReturnErrUnsupportedPlatform(t *testing.T) {
 		{"RemoveAllowIP", e.RemoveAllowIP("203.0.113.5")},
 		{"RemoveAllowIPBySrc", e.RemoveAllowIPBySource("203.0.113.5", "cli")},
 		{"BlockSubnet", e.BlockSubnet("203.0.113.0/24", "r", 0)},
-		{"BlockSubnetRequest", e.BlockSubnetRequest(ActionRequest{Target: "203.0.113.0/24", Source: SourceCLI}, nil)},
+		{"BlockSubnetRequest", e.BlockSubnetRequest(ActionRequest{Target: "203.0.113.0/24", Source: SourceCLI})},
 		{"ValidateSubnetBlock", e.ValidateSubnetBlock("203.0.113.0/24")},
 		{"UnblockSubnet", e.UnblockSubnet("203.0.113.0/24")},
 		{"UnblockSubnetIfUnchanged", e.UnblockSubnetIfUnchanged(SubnetEntry{CIDR: "203.0.113.0/24"})},
@@ -68,6 +68,10 @@ func TestNonLinuxStubBlockIPOutcomeErrors(t *testing.T) {
 	}
 	if outcome != BlockOutcomeNoop {
 		t.Errorf("BlockIPOutcome outcome = %q, want noop", outcome)
+	}
+	outcome, err = e.BlockIPRequest(ActionRequest{Target: "203.0.113.5", Automatic: true, LoginSpray: true, TTL: time.Hour})
+	if !errors.Is(err, ErrUnsupportedPlatform) || outcome != BlockOutcomeNoop {
+		t.Errorf("BlockIPRequest = %q, %v, want noop and ErrUnsupportedPlatform", outcome, err)
 	}
 }
 

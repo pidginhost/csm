@@ -3,7 +3,6 @@
 package firewall
 
 import (
-	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -40,17 +39,12 @@ func TestReportProtectedUsesCurrentAllows(t *testing.T) {
 		t.Fatal("used stale cache after a read error")
 	}
 
-	current := FirewallState{}
-	e.lifecycle = &Lifecycle{Store: committedStateOnlyStore{current: &current}}
+	writeRawFirewallState(t, e, FirewallState{})
 	if reportRefused(e, addr) {
-		t.Fatal("ignored readable committed state")
+		t.Fatal("ignored readable saved state")
 	}
-	current.PortAllowed = []PortAllowEntry{{IP: ip, Port: 22, Proto: "tcp"}}
+	writeRawFirewallState(t, e, FirewallState{PortAllowed: []PortAllowEntry{{IP: ip, Port: 22, Proto: "tcp"}}})
 	if !reportRefused(e, addr) {
-		t.Fatal("missed committed port allow")
-	}
-	e.lifecycle.Store = unreadableSprayStore{err: errors.New("state unavailable")}
-	if !reportRefused(e, net.ParseIP("203.0.113.1")) {
-		t.Fatal("reported without committed state")
+		t.Fatal("missed saved port allow")
 	}
 }

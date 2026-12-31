@@ -47,6 +47,7 @@ func TestQuarantineMetadataFailureKeepsOriginal(t *testing.T) {
 				cfg := &config.Config{StatePath: t.TempDir()}
 				cfg.AutoResponse.Enabled = true
 				cfg.AutoResponse.QuarantineFiles = true
+				cfg.AutoResponse.DryRun = new(false)
 				actions := AutoQuarantineFiles(cfg, []alert.Finding{{Check: "backdoor_binary", Severity: alert.Critical, FilePath: source, Message: "detected test content"}})
 				if len(actions) != 0 {
 					t.Errorf("metadata failure reported successful automatic quarantine: %+v", actions)

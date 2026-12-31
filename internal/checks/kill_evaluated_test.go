@@ -53,6 +53,7 @@ func TestAutoKillProcessesSkipsEvaluatedFindings(t *testing.T) {
 				table.cmdlines = map[int]string{4242: "lsphp:/tmp/task.php\x00"}
 				cfg := &config.Config{}
 				cfg.AutoResponse.Enabled, cfg.AutoResponse.KillProcesses = true, true
+				cfg.AutoResponse.DryRun = new(false)
 				findings := []alert.Finding{{Check: check, Severity: alert.Critical, PID: 4242, Timestamp: time.Now()}}
 
 				if actions := AutoKillProcesses(ctx, cfg, findings); len(actions) != wantActions {
@@ -93,6 +94,7 @@ func TestAutoKillProcessesReevaluatesStoredAndFreshFindings(t *testing.T) {
 	t.Cleanup(func() { osFS = oldFS })
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.KillProcesses = true, true
+	cfg.AutoResponse.DryRun = new(false)
 	original := alert.Finding{Check: "suspicious_process", Severity: alert.Critical, PID: 4242, Timestamp: time.Now()}
 	findings := []alert.Finding{original}
 
@@ -131,6 +133,7 @@ func TestRunParallelProcessResponseSurvivesDelivery(t *testing.T) {
 			cfg := &config.Config{StatePath: t.TempDir()}
 			cfg.AutoResponse.Enabled = mode != "disabled"
 			cfg.AutoResponse.KillProcesses = mode != "kill disabled"
+			cfg.AutoResponse.DryRun = new(false)
 			checks := []namedCheck{{
 				"synthetic_process",
 				func(context.Context, *config.Config, *state.Store) []alert.Finding {

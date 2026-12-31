@@ -63,6 +63,8 @@ func TestAPIStatusCarriesHealthSnapshotContract(t *testing.T) {
 			FirewallRulesLeftError:        "fixture table list failure",
 			FirewallStateSetAside:         "/var/lib/csm/firewall/state.json.unreadable-20260512T100000Z",
 			FirewallLedgerError:           "fixture ledger damage",
+			FirewallJournalError:          "fixture journal write failure",
+			FirewallJournalSetAside:       "/var/lib/csm/firewall/firewall.db.unreadable-20260512T100000Z",
 			FirewallLocalPortLocks:        []int{8080},
 			FirewallLocalPortLockUIDs:     map[int][]uint32{8080: {0, 33}},
 			FirewallSMTPBlock:             &health.FirewallSMTPBlock{Ports: []int{25}, UIDs: []uint32{0}, IPv6: true},

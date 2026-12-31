@@ -23,6 +23,12 @@ const controlDialTimeout = 2 * time.Second
 // an operator stuck against a wedged daemon sees the failure quickly.
 const controlReadTimeout = 5 * time.Minute
 
+// controlReadTimeoutIPFile is the response ceiling for one batch of an
+// address file. Every address is saved to disk several times, which takes
+// minutes on a slow disk with many blocks. Giving up early would leave the
+// daemon working on the batch and the rest of the file unsent.
+const controlReadTimeoutIPFile = 30 * time.Minute
+
 // controlReadTimeoutTierRun is the response ceiling for `csm run-*`
 // commands. These are synchronous RPCs that drive the daemon's tier
 // scanner over every account on the host; on large cPanel servers
@@ -180,13 +186,18 @@ func requireDaemon(cmd string, args any) json.RawMessage {
 // ceiling. Used by tier-run paths that legitimately exceed the default.
 func requireDaemonWithTimeout(cmd string, args any, readTimeout time.Duration) json.RawMessage {
 	result, err := sendControlWithTimeout(cmd, args, readTimeout)
-	if err != nil {
-		if errors.Is(err, errDaemonNotRunning) {
-			fmt.Fprintln(os.Stderr, "csm: daemon not running (start with: systemctl start csm)")
-			os.Exit(2)
-		}
-		fmt.Fprintf(os.Stderr, "csm: %v\n", err)
-		os.Exit(1)
-	}
+	exitOnControlError(err)
 	return result
+}
+
+func exitOnControlError(err error) {
+	if err == nil {
+		return
+	}
+	if errors.Is(err, errDaemonNotRunning) {
+		fmt.Fprintln(os.Stderr, "csm: daemon not running (start with: systemctl start csm)")
+		os.Exit(2)
+	}
+	fmt.Fprintf(os.Stderr, "csm: %v\n", err)
+	os.Exit(1)
 }

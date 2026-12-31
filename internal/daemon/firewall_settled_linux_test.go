@@ -70,6 +70,7 @@ func (g *settledGate) start(remove func(*firewall.Engine, []string) (int, error)
 	g.t.Helper()
 	restored := map[string]bool{}
 	d := New(g.cfg, nil, nil, "")
+	defer stopTestFirewall(d)
 	d.startFirewallUsing(firewallStartupOps{
 		newEngine: firewall.NewEngine,
 		unproven:  func([]string) ([]string, error) { return []string{g.settled, g.held}, nil },
@@ -88,7 +89,9 @@ func (g *settledGate) start(remove func(*firewall.Engine, []string) (int, error)
 		},
 		delays: []time.Duration{0},
 	})
-	close(d.stopCh)
+	if _, err := d.fwJournal.status(); err != nil {
+		g.t.Fatalf("startup with the previous journal: %v", err)
+	}
 	data, err := os.ReadFile(g.statePath)
 	if err != nil {
 		g.t.Fatal(err)
@@ -171,6 +174,7 @@ func TestFirewallStartupKeepsRowsWhenSettledCannotBeRead(t *testing.T) {
 	removed := false
 	restored := map[string]bool{}
 	d := New(g.cfg, nil, nil, "")
+	defer stopTestFirewall(d)
 	d.startFirewallUsing(firewallStartupOps{
 		newEngine:  firewall.NewEngine,
 		unproven:   func([]string) ([]string, error) { return []string{g.settled, g.held}, nil },
@@ -182,7 +186,6 @@ func TestFirewallStartupKeepsRowsWhenSettledCannotBeRead(t *testing.T) {
 		},
 		delays: []time.Duration{0},
 	})
-	close(d.stopCh)
 	if removed || len(restored) != 2 || restored[g.settledIP] || restored[g.heldIP] {
 		t.Fatalf("removed %t, restored %v; want nothing removed or restored", removed, restored)
 	}
@@ -228,6 +231,7 @@ func TestFirewallStartupCrashAfterRemoval(t *testing.T) {
 			}
 		}()
 		d := New(g.cfg, nil, nil, "")
+		defer d.fwJournal.close()
 		_, err := d.prepareFirewall(g.cfg.Firewall, firewallStartupOps{
 			newEngine: firewall.NewEngine,
 			unproven:  func([]string) ([]string, error) { return []string{g.settled, g.held}, nil },
@@ -264,6 +268,7 @@ func TestFirewallStartupRemovalRequiresBootClock(t *testing.T) {
 	g := newSettledGate(t)
 	cause := errors.New("fixture boot read unavailable")
 	d := New(g.cfg, nil, nil, "")
+	t.Cleanup(d.fwJournal.close)
 	_, err := d.prepareFirewall(g.cfg.Firewall, firewallStartupOps{
 		newEngine: firewall.NewEngine,
 		unproven:  func([]string) ([]string, error) { return []string{g.settled, g.held}, nil },

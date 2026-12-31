@@ -22,9 +22,6 @@ func (e *Engine) SetCloudflareRanges(ipv4, ipv6 []string) {
 func (e *Engine) UpdateCloudflareSet(ipv4, ipv6 []string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := e.lifecycleReadyLocked(); err != nil {
-		return err
-	}
 
 	// Require both sets -- FlushSet/SetAddElements panic on a nil set, and
 	// neither exists before createSets has run.

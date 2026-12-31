@@ -35,6 +35,7 @@ import (
 	"github.com/pidginhost/csm/internal/integrity"
 	"github.com/pidginhost/csm/internal/obs"
 	"github.com/pidginhost/csm/internal/parseworker"
+	"github.com/pidginhost/csm/internal/phpshield"
 	"github.com/pidginhost/csm/internal/phptaintworker"
 	"github.com/pidginhost/csm/internal/sdnotify"
 	"github.com/pidginhost/csm/internal/signatures"
@@ -130,6 +131,8 @@ func main() {
 		os.Exit(runConfigWrite(os.Stdin, os.Stderr))
 	case auditd.DeployCommand:
 		os.Exit(runAuditRulesDeploy(auditd.Deploy, os.Stderr))
+	case phpshield.SyncCommand:
+		os.Exit(runPHPShieldSync(os.Stderr))
 	case "install":
 		runInstall()
 	case "uninstall":
@@ -280,7 +283,8 @@ Commands:
   systemd-roots Print a validated systemd drop-in for account write access (--found-sites: for web server sites)
   privileges    Print what CSM does that needs privilege, and the key that stops each one (--json, --markdown)
   actions       Print what CSM did to this host (--since, --op, --limit, --json)
-  action show <id>  Print one admission candidate and its attempts as JSON
+  action show <id>  Print one automatic response or firewall change as JSON
+  action undo <id>  Undo one recorded firewall change, if nothing changed since
   selftest      Scan a bundle of known samples and report what the installed rules catch (--json)
   doctor        Run health diagnostics (add "challenge" for challenge setup; --json for machine output)
   backup <out>  Bundle csm.yaml + /etc/csm/conf.d + state into a tar.gz archive
@@ -924,6 +928,12 @@ func printAutomationStatusHuman(a health.AutomationStatus) {
 	}
 	if a.FirewallConfigDiffers {
 		fmt.Println("firewall settings: the file differs from the running settings and may apply at the next daemon start")
+	}
+	if a.FirewallJournalError != "" {
+		fmt.Printf("firewall journal: %s\n", a.FirewallJournalError)
+	}
+	if a.FirewallJournalSetAside != "" {
+		fmt.Printf("firewall journal: damaged file kept at %s\n", a.FirewallJournalSetAside)
 	}
 	if a.LastAction != nil {
 		fmt.Printf("last automation:  %s at %s - %s\n",

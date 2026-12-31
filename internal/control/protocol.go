@@ -52,10 +52,8 @@ const (
 	CmdFirewallRestart        = "firewall.restart"
 	CmdFirewallApplyConfirmed = "firewall.apply_confirmed"
 	CmdFirewallConfirm        = "firewall.confirm"
-	// Durable firewall actions. Actions lists what recovery could not settle,
-	// and ActionResolve records the outcome an operator established by hand.
-	CmdFirewallActions       = "firewall.actions"
-	CmdFirewallActionResolve = "firewall.action_resolve"
+	// CmdFirewallActions lists the firewall changes without a settled outcome.
+	CmdFirewallActions = "firewall.actions"
 
 	CmdFirewallRollbackStatus = "firewall.rollback_status"
 	CmdFirewallRollbackRevert = "firewall.rollback_revert"
@@ -101,8 +99,11 @@ const (
 	CmdIncidentsBulkStatus = "incidents.bulk_status"
 
 	// CmdActionShow reads one admitted candidate and its attempts from the
-	// admission ledger by candidate or action ID.
+	// admission ledger by candidate or action ID, or one firewall change
+	// from the firewall journal.
 	CmdActionShow = "action.show"
+	// CmdActionUndo undoes one change recorded in the firewall journal.
+	CmdActionUndo = "action.undo"
 
 	// Full-scan job commands (uncapped-full-scan feature).
 	CmdScanEnqueue = "scan.enqueue"
@@ -246,15 +247,6 @@ type FirewallGrepArgs struct {
 // "use the handler default" (currently 50 lines, matching the old CLI).
 type FirewallAuditArgs struct {
 	Limit int `json:"limit"`
-}
-
-// FirewallActionResolveArgs carries an operator decision about one durable
-// firewall action. Outcome is "applied" or "rejected", in the operator's own
-// terms; Note records the evidence they went on.
-type FirewallActionResolveArgs struct {
-	ID      string `json:"id"`
-	Outcome string `json:"outcome"`
-	Note    string `json:"note,omitempty"`
 }
 
 // FirewallApplyConfirmedArgs mirrors the CLI's minutes argument.
@@ -573,6 +565,11 @@ type PHPRelayThawRequest struct {
 
 type PHPRelayThawResponse struct {
 	Stderr string `json:"stderr,omitempty"`
+}
+
+// ActionUndoArgs names the firewall change CmdActionUndo undoes.
+type ActionUndoArgs struct {
+	ID string `json:"id"`
 }
 
 // ActionShowArgs names the candidate or action CmdActionShow reads.

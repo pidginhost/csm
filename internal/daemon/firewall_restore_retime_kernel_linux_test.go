@@ -37,6 +37,7 @@ func kernelBlockedElement(t *testing.T, conn *nftables.Conn, ip string) (*nftabl
 // row's time again when the window has rolled back.
 func TestKernelRolledBackWindowRetimesTheStartedEngine(t *testing.T) {
 	isolatedNetns(t)
+	useJournalSink(t)
 	const ip = "203.0.113.75"
 	unproven := false
 	d, _, _ := gatedFirewall(t, &unproven)

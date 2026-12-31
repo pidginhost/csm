@@ -98,9 +98,9 @@ var (
 // removedFileRestoredFinding says how the bytes came back (origin) and how
 // to keep the file while the removal is remembered.
 func removedFileRestoredFinding(path string, removed checks.RemovedFile, procInfo string, pid int32, origin string) alert.Finding {
-	policy := "With automatic file quarantine enabled, CSM removes these bytes again when they reappear at this path."
+	policy := "With automatic file quarantine enabled and dry run off, CSM removes these bytes again when they reappear at this path."
 	if removed.Action == "clean" && filepath.Base(path) == ".htaccess" {
-		policy = "With automatic .htaccess cleaning enabled, CSM removes eligible directives again when they reappear at this path."
+		policy = "With automatic .htaccess cleaning enabled and dry run off, CSM removes eligible directives again when they reappear at this path."
 	}
 	return alert.Finding{
 		Severity: alert.Critical,

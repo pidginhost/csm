@@ -3,8 +3,10 @@ package daemon
 import (
 	"fmt"
 
+	"github.com/pidginhost/csm/internal/blockop"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
+	csmlog "github.com/pidginhost/csm/internal/log"
 )
 
 // gatedFirewallConfig is the effective firewall configuration, with the
@@ -84,5 +86,16 @@ func (d *Daemon) reloadFirewall() error {
 	if err := rejectPendingFirewallConfirmation(confirmFile); err != nil {
 		return err
 	}
-	return applyFirewallEngine(d)
+	return settleFirewallApply(applyFirewallEngine(d))
+}
+
+// Background applies have no control reply to carry the warning. A retry
+// or rollback here would replace a ruleset that is already live.
+func settleFirewallApply(err error) error {
+	var pending firewall.PendingAudit
+	failure := pending.Settle(err)
+	if pending {
+		csmlog.Warn("firewall ruleset " + blockop.AuditPendingWarning)
+	}
+	return failure
 }

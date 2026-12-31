@@ -267,7 +267,10 @@ func TestPrivateReleaseReportsOnlyCompletedSteps(t *testing.T) {
 					t.Setenv("PATH", t.TempDir())
 					omittedAction = "flushed cPanel login history"
 				}
-				actions, err := s.releaseIP(ip, ipRelease{})
+				actions, pending, err := s.releaseIP(ip, ipRelease{})
+				if pending {
+					t.Fatal("unexpected pending audit")
+				}
 				if (err != nil) != wantErr {
 					t.Fatalf("release error = %v, want error = %v", err, wantErr)
 				}

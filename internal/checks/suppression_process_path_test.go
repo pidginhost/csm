@@ -33,6 +33,7 @@ func TestScanHonorsProgramSuppressionBeforeSignaling(t *testing.T) {
 	}
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.KillProcesses = true, true
+	cfg.AutoResponse.DryRun = new(false)
 	withActionSink(t)
 	calls := withSimulatedProcessSignal(t)
 	withMockOS(t, &procMock{uid: "1001", exe: "/tmp/other", uptime: 1000, startTick: 1})
