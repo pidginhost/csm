@@ -9,6 +9,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/stalwartapi"
 	"github.com/pidginhost/csm/internal/store"
 )
@@ -145,9 +146,17 @@ func TestStartupScanWithoutUsableRelease(t *testing.T) {
 			at := now.Add(time.Hour)
 			r.ReleasedAt = &at
 		}},
+		"clock moved back before the new burst": {want: true, row: func(r *store.MailboxSuspension) {
+			at := now.Add(time.Hour)
+			r.SuspendedAt, r.ReleasedAt = now.Add(-30*time.Minute), &at
+		}},
 		// Lifted outside CSM, abused again, and only then noticed.
 		"noticed during new abuse": {want: true, row: func(r *store.MailboxSuspension) {
 			at := now.Add(-8*time.Minute - 30*time.Second)
+			r.SuspendedAt, r.ReleasedAt, r.ReleasedBy = now.Add(-30*time.Minute), &at, releasedOutsideCSM
+		}},
+		"noticed after new abuse": {want: true, row: func(r *store.MailboxSuspension) {
+			at := now.Add(-time.Minute)
 			r.SuspendedAt, r.ReleasedAt, r.ReleasedBy = now.Add(-30*time.Minute), &at, releasedOutsideCSM
 		}},
 		"another mailbox released": {want: true, row: func(r *store.MailboxSuspension) {
@@ -223,6 +232,8 @@ func TestReplayKeepsReleaseWindow(t *testing.T) {
 	countries := map[string]string{"192.0.2.10": "US", "192.0.2.11": "BR", "192.0.2.12": "VN", "192.0.2.13": "DE"}
 	for name, ptr := range map[string]string{"cloud relay": retroTestPTR, "sender profile": "host.example.net"} {
 		t.Run(name, func(t *testing.T) {
+			// On cPanel the startup scan owns cloud relay replay.
+			useHost(t, platform.PanelNone, platform.MTAExim)
 			cpanelMailboxHost(t)
 			if ptr != retroTestPTR {
 				stubGeo(t, countries)
@@ -266,6 +277,7 @@ func TestReplayKeepsReleaseWindow(t *testing.T) {
 // A release dated ahead of a clock that moved back must not hide a burst.
 func TestReplayCountsSendsBeforeReleaseAhead(t *testing.T) {
 	const mailbox = "real@victim.example"
+	useHost(t, platform.PanelNone, platform.MTAExim)
 	db, _ := cpanelMailboxHost(t)
 	now := time.Now()
 	if _, err := db.UpdateMailboxEvidence(mailbox, func(e *store.MailboxEvidence) { e.ClearedAt = now.Add(time.Hour) }); err != nil {

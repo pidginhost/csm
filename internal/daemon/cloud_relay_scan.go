@@ -57,6 +57,7 @@ var CloudRelayScanPath = platform.EximMainLog
 // uses a per-user persistent marker in the global store to avoid
 // re-emitting the same finding on successive restarts.
 func ScanEximHistoryForCloudRelay(cfg *config.Config, logPath string, now time.Time, lookback time.Duration) []alert.Finding {
+	started := time.Now()
 	if logPath == "" {
 		logPath = CloudRelayScanPath
 	}
@@ -75,9 +76,8 @@ func ScanEximHistoryForCloudRelay(cfg *config.Config, logPath string, now time.T
 		}
 	}
 
-	since := now.Add(-lookback)
 	byUser := make(map[string]*cloudRelayScanAccumulator)
-	lifted := make(map[string]bool)
+	scan := cloudRelayScan{since: now.Add(-lookback), now: now, started: started, byUser: byUser, releases: make(map[string]cloudRelayCutoff)}
 
 	// Use bufio.Reader rather than bufio.Scanner: an exim line can
 	// occasionally exceed whatever fixed Scanner buffer we set (e.g.
@@ -98,7 +98,7 @@ func ScanEximHistoryForCloudRelay(cfg *config.Config, logPath string, now time.T
 				line = line[:len(line)-1]
 				ref = stream
 			}
-			processCloudRelayScanRecord(line, cfg, since, byUser, lifted, cloudRelayRecord{stream: ref, offset: lineStart})
+			scan.record(line, cfg, cloudRelayRecord{stream: ref, offset: lineStart})
 		}
 		if rerr == nil {
 			continue
@@ -137,7 +137,7 @@ func ScanEximHistoryForCloudRelay(cfg *config.Config, logPath string, now time.T
 
 		// Persistent dedup: skip if we've already fired for this user
 		// and no new event has landed since then.
-		if alreadyReportedRetro(user, acc.latestEvent) {
+		if alreadyReportedRetro(user, acc.latestEvent, now) {
 			continue
 		}
 		sourceIP := acc.sourceIP
@@ -177,10 +177,11 @@ func ScanEximHistoryForCloudRelay(cfg *config.Config, logPath string, now time.T
 			// Exim's H=... [ip] of the authenticated session.
 			Attribution: admission.AttributionPeer,
 			// The record behind sourceIP.
-			Observation: acc.source,
-			LastSendAt:  acc.latestEvent,
-			Mailbox:     mailbox,
-			Domain:      domain,
+			Observation:    acc.source,
+			LastSendAt:     acc.latestEvent,
+			MailReleaseKey: acc.release,
+			Mailbox:        mailbox,
+			Domain:         domain,
 		})
 		stampMailAccountOwner(findings[len(findings)-1:], user)
 
@@ -194,18 +195,33 @@ func ScanEximHistoryForCloudRelay(cfg *config.Config, logPath string, now time.T
 // an authenticated cloud-PTR acceptance within the lookback window,
 // records it under the AUTH user in `byUser`.
 func processCloudRelayScanLine(line string, cfg *config.Config, since time.Time, byUser map[string]*cloudRelayScanAccumulator) {
-	processCloudRelayScanRecord(line, cfg, since, byUser, map[string]bool{}, cloudRelayRecord{})
+	now := time.Now()
+	scan := cloudRelayScan{since: since, now: now, started: now, byUser: byUser, releases: make(map[string]cloudRelayCutoff)}
+	scan.record(line, cfg, cloudRelayRecord{})
 }
 
-// processCloudRelayScanRecord is processCloudRelayScanLine for a line read
-// at rec, which the finding names when the send comes from a burst address.
-func processCloudRelayScanRecord(line string, cfg *config.Config, since time.Time, byUser map[string]*cloudRelayScanAccumulator, lifted map[string]bool, rec cloudRelayRecord) {
+type cloudRelayScan struct {
+	since, now time.Time
+	started    time.Time
+	byUser     map[string]*cloudRelayScanAccumulator
+	releases   map[string]cloudRelayCutoff
+}
+
+type cloudRelayCutoff struct {
+	release *time.Time
+	through time.Time
+	// If we cannot date the release, a burst from before the suspension
+	// can still be reported alone. Never mix it with the next window.
+	splitAt time.Time
+}
+
+func (scan cloudRelayScan) record(line string, cfg *config.Config, rec cloudRelayRecord) {
 	if !strings.Contains(line, " <= ") || !strings.Contains(line, "A=dovecot_") {
 		return
 	}
 	// A stamp without a zone is in the zone of the caller's clock.
-	ts, ok := eximlog.LineTime(line, since.Location())
-	if !ok || ts.Before(since) {
+	ts, ok := eximlog.LineTime(line, scan.since.Location())
+	if !ok || ts.Before(scan.since) || ts.After(scan.now) {
 		return
 	}
 	user := extractAuthUser(line)
@@ -224,8 +240,13 @@ func processCloudRelayScanRecord(line string, cfg *config.Config, since time.Tim
 		return
 	}
 
+	byUser := scan.byUser
 	acc, exists := byUser[user]
 	if !exists {
+		cutoff := scan.mailboxRelease(user)
+		if !ts.After(cutoff.through) {
+			return
+		}
 		if len(byUser) >= cloudRelayScanMaxUsers {
 			pruneCloudRelayScanUsers(byUser, ts)
 		}
@@ -236,11 +257,17 @@ func processCloudRelayScanRecord(line string, cfg *config.Config, since time.Tim
 			return
 		}
 		acc = newCloudRelayScanAccumulator()
-		acc.releasedAt = scannedMailboxRelease(user, lifted)
+		acc.cloudRelayCutoff = cutoff
 		byUser[strings.Clone(user)] = acc
-	}
-	if !ts.After(acc.releasedAt) {
+	} else if !ts.After(acc.through) {
 		return
+	}
+	if acc.splitAt.After(acc.through) && ts.After(acc.splitAt) {
+		cutoff := cloudRelayCutoff{release: acc.release, through: acc.splitAt}
+		if acc.total > 0 {
+			*acc = *newCloudRelayScanAccumulator()
+		}
+		acc.cloudRelayCutoff = cutoff
 	}
 	// Concurrent deliveries can reach the log out of timestamp order.
 	// Keep each cursor with its event without retaining the whole line.
@@ -258,35 +285,48 @@ func processCloudRelayScanRecord(line string, cfg *config.Config, since time.Tim
 	}
 }
 
-// scannedMailboxRelease returns the time up to which a release settled the
-// mailbox's sends, or zero. Without a confirmed release every send counts.
-// lifted remembers the mail server's answer for each open suspension.
-func scannedMailboxRelease(user string, lifted map[string]bool) time.Time {
+// A status request can take seconds. Cache the cutoff we actually checked
+// for all spellings, not an answer to apply to later suspensions.
+func (scan cloudRelayScan) mailboxRelease(user string) cloudRelayCutoff {
 	db := store.Global()
 	if db == nil {
-		return time.Time{}
+		return cloudRelayCutoff{}
 	}
 	backend := activeMailBackend
-	rec, ok, err := db.GetMailboxSuspension(store.MailboxSuspensionID(backend.name(), user))
-	if err != nil || !ok {
-		return time.Time{}
+	id := store.MailboxSuspensionID(backend.name(), user)
+	if cutoff, ok := scan.releases[id]; ok {
+		return cutoff
 	}
-	if rec.ReleasedAt == nil {
-		// Every spelling of a mailbox asks, and each status call takes time.
-		if _, asked := lifted[rec.ID]; !asked {
-			live, _ := backend.active([]store.MailboxSuspension{rec})
-			still, known := live[rec.ID]
-			lifted[rec.ID] = known && !still
+	release := mailLogRelease(db, user)
+	rec, through := release.record, release.through(scan.now)
+	cutoff := cloudRelayCutoff{through: through}
+	suspended := usableReleaseTime(rec.SuspendedAt, scan.now)
+	open := rec.ID != "" && rec.ReleasedAt == nil && rec.ReleasedBy == ""
+	if open {
+		live, err := backend.active([]store.MailboxSuspension{rec})
+		if still, known := live[rec.ID]; err == nil && known && !still {
+			release.record.ReleasedBy = releasedOutsideCSM
+			cutoff.through = maxTime(through, suspended)
+		} else {
+			// A hold can be lifted between this check and the response.
+			cutoff.splitAt = suspended
 		}
-		if !lifted[rec.ID] {
-			return time.Time{}
+	} else if rec.ReleasedAt != nil && rec.ReleasedAt.After(scan.now) {
+		// A release completed during a slow scan can be newer than the
+		// log window without being a future date from a clock step.
+		if rec.ReleasedBy != releasedOutsideCSM && !rec.ReleasedAt.Before(scan.started) && !rec.ReleasedAt.After(time.Now()) {
+			cutoff.through = *rec.ReleasedAt
+		} else {
+			cutoff.splitAt = suspended
 		}
-	} else if rec.ReleasedBy != releasedOutsideCSM {
-		return usableReleaseTime(*rec.ReleasedAt)
 	}
-	// Lifted outside CSM: a recorded time is only when CSM noticed, and abuse
-	// may have resumed before. Only sends the suspension answered are settled.
-	return usableReleaseTime(rec.SuspendedAt)
+	cutoff.release = release.key()
+	// Always keep status replies. Their number is bounded by the stored
+	// open suspensions, independent of how many names appear in the log.
+	if open || (rec.ID != "" || !through.IsZero()) && len(scan.releases) < cloudRelayScanMaxUsers {
+		scan.releases[id] = cutoff
+	}
+	return cutoff
 }
 
 // cloudRelayRecord is where a mainlog line sits: the file's stream, empty for
@@ -322,8 +362,7 @@ type cloudRelayScanEvent struct {
 }
 
 type cloudRelayScanAccumulator struct {
-	// Sends up to a release were already answered, as in realtime.
-	releasedAt  time.Time
+	cloudRelayCutoff
 	pending     []cloudRelayScanEvent
 	events      []cloudRelayScanEvent
 	ipCounts    map[string]int
@@ -547,7 +586,7 @@ func maxCloudRelayBurst(events []cloudRelayScanEvent) (int, int, time.Time, stri
 // alreadyReportedRetro returns true when the latest event for this user
 // is older than or equal to the persisted marker (meaning: nothing new
 // since we last alerted).
-func alreadyReportedRetro(user string, latestEvent time.Time) bool {
+func alreadyReportedRetro(user string, latestEvent, now time.Time) bool {
 	db := store.Global()
 	if db == nil {
 		return false
@@ -557,7 +596,7 @@ func alreadyReportedRetro(user string, latestEvent time.Time) bool {
 		return false
 	}
 	prev, err := time.Parse(time.RFC3339, raw)
-	if err != nil {
+	if err != nil || prev.After(now) {
 		return false
 	}
 	return !latestEvent.After(prev)
