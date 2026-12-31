@@ -71,6 +71,26 @@ func (j *firewallJournal) isOpen() bool {
 	return j.db != nil || j.closed
 }
 
+// copyError says why the files older versions read are behind.
+func (j *firewallJournal) copyError() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.db == nil {
+		return nil
+	}
+	return j.db.CopyError()
+}
+
+// repairCopy writes the files older versions read again if they are behind.
+// The store logs a failure once, and status shows it until it clears.
+func (j *firewallJournal) repairCopy() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.db != nil && j.db.CopyError() != nil {
+		_ = j.db.RefreshCopy()
+	}
+}
+
 // status is the place of a damaged journal and the open fault.
 func (j *firewallJournal) status() (setAside string, err error) {
 	j.mu.Lock()
@@ -159,6 +179,7 @@ func (j *firewallJournal) maintain(engine *firewall.Engine, before time.Time) {
 
 // maintainFirewallJournal runs on the maintenance tick.
 func (d *Daemon) maintainFirewallJournal() {
+	defer d.fwJournal.repairCopy()
 	engine := d.fwEngine
 	if engine == nil {
 		if fw := config.EffectiveFirewallConfig(d.cfg); fw == nil || !fw.Enabled {

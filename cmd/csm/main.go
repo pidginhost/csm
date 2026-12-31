@@ -939,6 +939,9 @@ func printAutomationStatusHuman(a health.AutomationStatus) {
 	if a.FirewallJournalError != "" {
 		fmt.Printf("firewall journal: %s\n", a.FirewallJournalError)
 	}
+	if a.FirewallCopyError != "" {
+		fmt.Printf("firewall copy:    behind for older versions: %s\n", a.FirewallCopyError)
+	}
 	if a.FirewallJournalSetAside != "" {
 		fmt.Printf("firewall journal: damaged file kept at %s\n", a.FirewallJournalSetAside)
 	}

@@ -309,3 +309,27 @@ func TestDoctorAndStatusReportRolledBackSettingsOnDisk(t *testing.T) {
 		}
 	}
 }
+
+// Every block is saved, but an older version would not see the latest ones.
+func TestDoctorAndStatusReportFirewallCopy(t *testing.T) {
+	for _, fault := range []string{"", "writing state.json: no space left on device"} {
+		for _, enabled := range []bool{true, false} {
+			automation := health.AutomationStatus{FirewallEnabled: enabled, FirewallManaged: enabled, FirewallCopyError: fault}
+			payload, err := json.Marshal(control.StatusResult{Snapshot: &health.Snapshot{
+				StartedAt: time.Now(), StoreHealthy: true, Watchers: map[string]bool{"file": true}, Automation: automation,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := buildDoctorReport(func() (*config.Config, error) { return validDoctorConfig(), nil }, func() ([]byte, error) { return payload, nil }, integrityOK)
+			check, found := findDoctorCheck(report, "firewall copy for older versions")
+			if found != (fault != "") || found && (check.Status != "warn" || !strings.Contains(check.Message, fault) || !strings.Contains(check.Fix, "prepare-downgrade")) {
+				t.Errorf("enabled %t, fault %q: %+v", enabled, fault, check)
+			}
+			status := captureStdout(t, func() { printAutomationStatusHuman(automation) })
+			if strings.Contains(status, "firewall copy:") != (fault != "") || !strings.Contains(status, fault) {
+				t.Errorf("status: %s", status)
+			}
+		}
+	}
+}

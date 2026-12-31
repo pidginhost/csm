@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -71,5 +72,62 @@ func TestStartupRecoversADamagedDatabase(t *testing.T) {
 	if d.fwSettledFinding == nil || !strings.Contains(d.fwSettledFinding.Message, "restored from its copy") ||
 		status.FirewallStateSetAside != "" || status.FirewallJournalSetAside == "" {
 		t.Fatalf("finding %+v, status %+v", d.fwSettledFinding, status)
+	}
+}
+
+// Changes go on while the copy for older versions cannot be written. Status
+// says so until the regular check has written it again.
+func TestFirewallCopyErrorUntilTheRegularCheck(t *testing.T) {
+	unproven := false
+	d, state, start := gatedFirewall(t, &unproven)
+	start()
+	if err := d.AutomationStatus().FirewallCopyError; err != "" {
+		t.Fatalf("copy error after a clean start: %s", err)
+	}
+	if err := errors.Join(os.Remove(state), os.MkdirAll(filepath.Join(state, "in the way"), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	rows, revision, err := d.fwJournal.db.ReadFirewallState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows.Blocked = append(rows.Blocked, firewall.BlockedEntry{IP: "192.0.2.77", Reason: "test"})
+	if _, err = d.fwJournal.db.ReplaceFirewallState(revision, rows); err != nil {
+		t.Fatalf("change without a copy: %v", err)
+	}
+	d.maintainFirewallJournal()
+	if err := d.AutomationStatus().FirewallCopyError; !strings.Contains(err, "state.json") {
+		t.Fatalf("copy error = %q", err)
+	}
+	if err := os.RemoveAll(state); err != nil {
+		t.Fatal(err)
+	}
+	d.maintainFirewallJournal()
+	if err := d.AutomationStatus().FirewallCopyError; err != "" {
+		t.Fatalf("copy error after the check: %s", err)
+	}
+	if rows := readStartupRows(t, state); !slices.ContainsFunc(rows, func(b firewall.BlockedEntry) bool { return b.IP == "192.0.2.77" }) {
+		t.Fatalf("copy lacks the block: %+v", rows)
+	}
+}
+
+// A host with the firewall off keeps its saved lists, and their copy.
+func TestUnusedFirewallRepairsItsCopy(t *testing.T) {
+	unproven := false
+	d, state, _ := gatedFirewall(t, &unproven)
+	d.cfg.Firewall.Enabled = false
+	d.openUnusedFirewall(nil)
+	if err := errors.Join(os.Remove(state), os.MkdirAll(filepath.Join(state, "in the way"), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.fwJournal.db.RefreshCopy(); err == nil || d.AutomationStatus().FirewallCopyError == "" {
+		t.Fatalf("blocked copy = %v, status %q", err, d.AutomationStatus().FirewallCopyError)
+	}
+	if err := os.RemoveAll(state); err != nil {
+		t.Fatal(err)
+	}
+	d.maintainFirewallJournal()
+	if err := d.AutomationStatus().FirewallCopyError; err != "" || len(readStartupRows(t, state)) != 3 {
+		t.Fatalf("copy error after the check: %q", err)
 	}
 }

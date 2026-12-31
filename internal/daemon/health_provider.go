@@ -302,6 +302,9 @@ func (d *Daemon) AutomationStatus() health.AutomationStatus {
 			}
 		}
 	}
+	if err := d.fwJournal.copyError(); err != nil {
+		out.FirewallCopyError = err.Error()
+	}
 	if cfg != nil {
 		out.FirewallRulesLeft, out.FirewallRulesLeftError = d.firewallRulesLeft(out.FirewallEnabled)
 	}

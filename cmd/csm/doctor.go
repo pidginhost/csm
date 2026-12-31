@@ -196,6 +196,15 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 	report.Checks = append(report.Checks, queueDoctorChecks(sr.Snapshot.Queues, sr.Snapshot.Automation)...)
 	report.Checks = append(report.Checks, admissionDoctorChecks(sr.Snapshot.Admission, sr.Snapshot.StartedAt)...)
 
+	if fault := sr.Snapshot.Automation.FirewallCopyError; fault != "" {
+		report.Checks = append(report.Checks, DoctorCheck{
+			Name:    "firewall copy for older versions",
+			Status:  "warn",
+			Message: "the firewall works, but an older CSM version would miss the latest blocks and allows: " + fault,
+			Fix:     "check free space and firewall folder permissions; CSM tries again every ten minutes. Before a downgrade, stop CSM and run `csm store prepare-downgrade`",
+		})
+	}
+
 	if automation := sr.Snapshot.Automation; automation.FirewallEnabled {
 		check := DoctorCheck{Name: "firewall managed", Status: "ok"}
 		if !automation.FirewallManaged {
@@ -211,7 +220,7 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 			report.Checks = append(report.Checks, DoctorCheck{
 				Name:    "firewall state",
 				Status:  "fail",
-				Message: "the firewall state file could not be read at startup; it was kept at " + automation.FirewallStateSetAside + " and its blocked and allowed addresses could not be restored",
+				Message: "the firewall state file could not be read at startup; it was kept at " + automation.FirewallStateSetAside + ". Blocks and allows found only in that file are not in place",
 				Fix:     "review the kept file, add back the entries that must stay, then restart csm.service to clear this check",
 			})
 		}
@@ -233,8 +242,8 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 			report.Checks = append(report.Checks, DoctorCheck{
 				Name:    "firewall action history",
 				Status:  "warn",
-				Message: "CSM kept the damaged firewall action journal at " + automation.FirewallJournalSetAside + ". The journal does not change blocks or allows",
-				Fix:     "review the kept file if the history matters, then restart csm.service to clear this check",
+				Message: "CSM kept the damaged firewall database at " + automation.FirewallJournalSetAside + ". Its action history is not in use; the firewall state finding says what became of the blocks and allows",
+				Fix:     "read the firewall state alert from the last start, then restart csm.service to clear this check",
 			})
 		}
 		if automation.FirewallLedgerError != "" {
