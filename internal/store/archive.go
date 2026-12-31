@@ -23,28 +23,23 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// Opening without O_TRUNC lets us reject a second name for a state file
-// before changing it, including a hard link outside the state directory.
+// openArchiveOutput creates path as a new file. An existing one is replaced,
+// not written to: another account may own it or have it open. A second name of
+// some other file is refused, it can belong to the state being archived. The
+// owner is not checked, a network share can map root to another account.
 func openArchiveOutput(path string, perm os.FileMode) (*os.File, error) {
-	// #nosec G304 G703 -- operator-supplied export destination, verified before use.
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, perm)
-	if err != nil {
+	info, err := os.Lstat(path)
+	if err == nil {
+		if !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 {
+			return nil, fmt.Errorf("%s exists and is a link or not a regular file", path)
+		}
+		err = os.Remove(path)
+	}
+	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	info, err := f.Stat()
-	if err == nil {
-		err = checkDatabaseOwner(info)
-	}
-	if err == nil {
-		err = f.Chmod(perm)
-	}
-	if err == nil {
-		err = f.Truncate(0)
-	}
-	if err != nil {
-		return nil, errors.Join(err, f.Close())
-	}
-	return f, nil
+	// #nosec G304 G703 -- operator-supplied export destination, created here.
+	return os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, perm)
 }
 
 func writeFileNoFollow(path string, data []byte, perm os.FileMode) (err error) {

@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -563,6 +564,43 @@ func TestExportDoesNotAddRowsSavedAfterAnEmptySnapshot(t *testing.T) {
 		names := archiveEntryNames(t, archive)
 		if names[journalEntry] != journal || names[firewallStateEntry] || names["state/firewall/lease.json"] {
 			t.Errorf("journal %t: the archive picked up a later save: %v", journal, names)
+		}
+	}
+}
+
+// The destination can be on a share that maps root to another account, and
+// can already exist. An archive is a new file either way: whoever made or
+// still has the old one open gets nothing of it.
+func TestExportReplacesAnExistingOutput(t *testing.T) {
+	db := openStateLedger(t, settledHost(t, "source"))
+	archive := filepath.Join(t.TempDir(), "copy")
+	for _, path := range []string{archive, archive + ".sha256"} {
+		if err := os.WriteFile(path, []byte("old"), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		if os.Geteuid() == 0 {
+			if err := os.Chown(path, 65534, 65534); err != nil {
+				t.Fatal(err)
+			}
+		}
+		held, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if data, err := io.ReadAll(held); err != nil || string(data) != "old" {
+				t.Errorf("a holder of the old %s reads %d bytes, %v", filepath.Base(path), len(data), err)
+			}
+			_ = held.Close()
+		}()
+	}
+	if _, err := db.Export(ExportOptions{StatePath: filepath.Dir(db.path), DstPath: archive}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{archive, archive + ".sha256"} {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != 0o600 || int(info.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() || info.Size() < 10 {
+			t.Errorf("%s: %+v, %v", path, info, err)
 		}
 	}
 }
