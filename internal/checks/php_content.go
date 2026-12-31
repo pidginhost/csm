@@ -3300,7 +3300,7 @@ func phpAssignmentOperator(code string, pos int) (int, bool, bool, bool) {
 	}
 	if pos+2 < len(code) {
 		op := code[pos : pos+3]
-		if op == "??=" || op == "<<=" || op == ">>=" {
+		if op == "??=" || op == "<<=" || op == ">>=" || op == "**=" {
 			return 3, false, false, true
 		}
 	}
@@ -3377,7 +3377,8 @@ func countPHPConcatOperators(expr string) int {
 // Once nested calls spend the scan budget, the whole line stands for the
 // callables in it.
 func phpCallUserFuncTargetArgs(line string) []string {
-	lower := strings.ToLower(line)
+	// Search offsets must still index the original, possibly non-UTF-8 line.
+	lower := lowerASCII(line)
 	var args []string
 	scanned := 0
 	for _, name := range []string{"call_user_func_array", "call_user_func"} {
@@ -3393,7 +3394,7 @@ func phpCallUserFuncTargetArgs(line string) []string {
 			if !isPHPFuncNameBoundary(line, pos, next) {
 				continue
 			}
-			i := skipPHPSpaceString(line, next)
+			i := skipPHPWhitespace(line, next)
 			if i >= len(line) || line[i] != '(' {
 				continue
 			}
@@ -3415,62 +3416,18 @@ func phpCallUserFuncTargetArgs(line string) []string {
 func isPHPFuncNameBoundary(s string, start, end int) bool {
 	if start > 0 {
 		prev := s[start-1]
-		if isIdentCont(prev) || prev == '>' || prev == ':' {
+		if isPHPNameByte(prev) || prev == '>' || prev == ':' {
 			return false
 		}
 	}
-	return end >= len(s) || !isIdentCont(s[end])
-}
-
-func skipPHPSpaceString(s string, i int) int {
-	for i < len(s) && isPHPSpace(s[i]) {
-		i++
-	}
-	return i
+	return end >= len(s) || !isPHPNameByte(s[end])
 }
 
 func firstPHPCallArgument(s string, start int) (string, bool) {
-	start = skipPHPSpaceString(s, start)
-	i := start
-	depth := 0
-	var quote byte
-	escaped := false
-	for i < len(s) {
-		c := s[i]
-		if quote != 0 {
-			if escaped {
-				escaped = false
-				i++
-				continue
-			}
-			if c == '\\' {
-				escaped = true
-				i++
-				continue
-			}
-			if c == quote {
-				quote = 0
-			}
-			i++
-			continue
-		}
-
-		switch c {
-		case '"', '\'':
-			quote = c
-		case '(', '[', '{':
-			depth++
-		case ')':
-			if depth == 0 {
-				return s[start:i], true
-			}
-			depth--
-		case ',':
-			if depth == 0 {
-				return s[start:i], true
-			}
-		}
-		i++
+	start = skipPHPWhitespace(s, start)
+	end := phpExpressionEnd(s, start)
+	if end < len(s) && (s[end] == ',' || s[end] == ')') {
+		return s[start:end], true
 	}
 	return "", false
 }

@@ -227,6 +227,33 @@ func TestPHPContentReportsRequestCode(t *testing.T) {
 	}
 }
 
+// A PHP file can use any byte encoding. The callback starts at the same
+// byte in the original line even if Unicode case folding would resize it.
+func TestPHPContentCallbackOffsets(t *testing.T) {
+	for _, prefix := range []string{strings.Repeat("\xff", 32), "\u212a"} {
+		src := "<?php /* " + prefix + " */ CaLl_UsEr_FuNc($_GET['a'], $_POST['b']);"
+		got := analyzePHPString(t, src)
+		if got.check != "obfuscated_php" || got.severity != alert.Critical {
+			t.Errorf("callback after %q: %s %v", prefix, got.check, got.severity)
+		}
+		if args := phpCallUserFuncTargetArgs(src); len(args) != 1 || args[0] != "$_GET['a']" {
+			t.Errorf("callback after %q: got %q", prefix, args)
+		}
+	}
+}
+
+func TestPHPContentCallbackTargets(t *testing.T) {
+	for _, target := range []string{"$_GET['filter']", "[$reader, 'format']", "$reader->{$method}", "trim($row['a,b'])"} {
+		line := "call_user_func_array(" + target + ", $_POST);"
+		if args := phpCallUserFuncTargetArgs(line); len(args) != 1 || args[0] != target {
+			t.Errorf("%s: got %q", line, args)
+		}
+	}
+	if args := phpCallUserFuncTargetArgs("\u00e9call_user_func($filter, $text);"); len(args) != 0 {
+		t.Errorf("a different function supplied a callback: %q", args)
+	}
+}
+
 // Passing the whole request to a function, or writing to it, can limit what the
 // request names. It can also change nothing, so the call is reported without proof.
 func TestPHPRequestCodeRequestPassedOnOrWritten(t *testing.T) {
