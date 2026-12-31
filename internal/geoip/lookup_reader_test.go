@@ -299,6 +299,99 @@ func TestSlowReaderDoesNotHoldUpEveryLine(t *testing.T) {
 	}
 }
 
+// A lookup that began before a pause says nothing about the reader since then.
+func TestLateAnswerDoesNotEndAPause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &lookupReader{}
+		db := Open(r, countryDir(t, "RO"))
+		defer db.Close()
+		r.answer = func(_ context.Context, _ *os.File, addrs []netip.Addr) ([]Info, error) {
+			if addrs[0] != netip.MustParseAddr("192.0.2.1") {
+				return nil, errors.New("worker died")
+			}
+			time.Sleep(time.Second)
+			return []Info{{IP: addrs[0].String(), Country: "RO"}}, nil
+		}
+		late := make(chan Info)
+		go func() { late <- db.Lookup("192.0.2.1") }()
+		time.Sleep(time.Millisecond)
+		db.Lookup("192.0.2.2")
+		if got := <-late; got.Country != "RO" {
+			t.Errorf("late answer: %+v", got)
+		}
+		r.answer = nil
+		if got := db.Lookup("192.0.2.3"); !got.Unavailable {
+			t.Errorf("%+v, want the pause to last", got)
+		}
+		time.Sleep(lookupPause)
+		if got := db.Lookup("192.0.2.3"); got.Country != "RO" {
+			t.Errorf("after the pause: %+v", got)
+		}
+	})
+}
+
+// Lookups that began together run out of time one after the other. The later
+// ones must not outlast the worker start that the first one caused.
+func TestWorkerStartEndsAPauseForAllCallers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &lookupReader{}
+		db := Open(r, countryDir(t, "RO"))
+		defer db.Close()
+		r.answer = func(ctx context.Context, _ *os.File, addrs []netip.Addr) ([]Info, error) {
+			if len(addrs) == 0 {
+				time.Sleep(3 * time.Second)
+				return nil, nil
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		go db.Lookup("192.0.2.1")
+		time.Sleep(time.Second)
+		db.Lookup("192.0.2.2")
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		r.answer = nil
+		if got := db.Lookup("192.0.2.3"); got.Country != "RO" {
+			t.Errorf("%+v, want an answer from the started worker", got)
+		}
+	})
+}
+
+// A reader that only gives slow answers is no better than one that fails: the
+// host must not wait for it for ever.
+func TestSlowReaderIsNotAnEndlessInterruption(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &lookupReader{}
+		db := Open(r, countryDir(t, "RO"))
+		defer db.Close()
+		took := lookupWait - time.Millisecond
+		r.answer = func(_ context.Context, _ *os.File, addrs []netip.Addr) ([]Info, error) {
+			time.Sleep(took)
+			return []Info{{IP: addrs[0].String(), Country: "RO"}}, nil
+		}
+		addr := netip.MustParseAddr("2001:db8::1")
+		lookUpFor := func(d time.Duration) {
+			for began := time.Now(); time.Since(began) < d; time.Sleep(time.Second) {
+				db.Lookup(addr.String())
+				addr = addr.Next()
+			}
+		}
+		lookUpFor(time.Minute)
+		if !db.Interrupted() {
+			t.Error("a short slowdown is no interruption")
+		}
+		lookUpFor(recoveryWait)
+		if db.Interrupted() {
+			t.Error("still an interruption after recoveryWait")
+		}
+		took = time.Millisecond
+		lookUpFor(lookupPause + time.Second)
+		if !db.Interrupted() {
+			t.Error("quick answers did not end the slowdown")
+		}
+	})
+}
+
 // The old database may be what makes the reader fail. An update that cannot be
 // asked about yet still replaces it, or it would stay until the next download.
 func TestReloadWithoutAnAnswer(t *testing.T) {

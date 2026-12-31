@@ -53,7 +53,7 @@ type DB struct {
 	// pausedUntil is when lookups ask the reader again after a failure.
 	pausedUntil time.Time
 	nextWarmUp  time.Time
-	failingFrom time.Time // zero while the reader works
+	failingFrom time.Time // zero while the reader works at its normal pace
 	answered    bool
 	// slowWait is the time slow answers took since slowFrom, up to slowTo.
 	slowWait         time.Duration
@@ -341,13 +341,21 @@ func (db *DB) ask(ctx context.Context, addrs []netip.Addr, found func(netip.Addr
 	for first := true; first || len(addrs) > 0; first = false {
 		batch := addrs[:min(len(addrs), MaxLookupBatch)]
 		addrs = addrs[len(batch):]
+		began := time.Now()
 		got, err := db.reader.Lookup(ctx, city, asn, batch)
 		if err != nil {
 			return err
 		}
 		db.mu.Lock()
-		db.answered, db.pausedUntil = true, time.Time{}
-		if !db.failingFrom.IsZero() {
+		db.answered = true
+		// An answer asked for before the pause does not show that the reader
+		// works again.
+		if pausedAt := db.pausedUntil.Add(-lookupPause); !began.Before(pausedAt) {
+			db.pausedUntil = time.Time{}
+		}
+		// Nor does a slow one: a reader that only gives those would never
+		// count as failing for long.
+		if !db.failingFrom.IsZero() && time.Since(began) < slowAnswer {
 			db.failingFrom = time.Time{}
 			fmt.Fprintf(os.Stderr, "geoip: lookups work again\n")
 		}
@@ -396,7 +404,11 @@ func (db *DB) pause(err error) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	now := time.Now()
-	db.pausedUntil = now.Add(lookupPause)
+	// A lookup that began before the pause does not extend it. The worker start
+	// below may already be on its way to end it.
+	if !now.Before(db.pausedUntil) {
+		db.pausedUntil = now.Add(lookupPause)
+	}
 	if db.failingFrom.IsZero() {
 		db.failingFrom = now
 		fmt.Fprintf(os.Stderr, "geoip: lookups answer unknown until the reader works again: %q\n", err)
