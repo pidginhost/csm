@@ -23,11 +23,11 @@ func withKnownProxyPrefixes(t *testing.T, prefixes ...string) {
 		set = append(set, netip.MustParsePrefix(p))
 	}
 	prev := knownProxyPrefixes
-	prevLookup := CurrentASNLookup()
+	prevLookup := asnLookup.Load()
 	knownProxyPrefixes = set
 	t.Cleanup(func() {
 		knownProxyPrefixes = prev
-		SetASNLookup(prevLookup)
+		asnLookup.Store(prevLookup)
 	})
 }
 
@@ -248,7 +248,71 @@ func TestUnresolvedNetworkKeepsQueuedBlocks(t *testing.T) {
 	}
 	c := admission.Candidate{Key: admission.CandidateKey{Kind: admission.KindBlockIP, Target: target}, Entry: admission.EntryScan}
 	SetASNResolver(func(string) (uint, string, bool) { return 0, "", false })
-	if BlocksAProxy(cfg, c, func() []admission.Evidence { return []admission.Evidence{root} }) {
+	if BlocksAProxy(cfg, c, nil, func() []admission.Evidence { return []admission.Evidence{root} }) {
+		t.Error("an outage ended a queued block")
+	}
+}
+
+func TestUnknownNetworkCannotIdentifyAPeer(t *testing.T) {
+	withKnownProxyPrefixes(t)
+	t.Cleanup(ResetWebPeersForTest())
+	cfg := &config.Config{}
+	cfg.Thresholds.HTTPASNCrawlReverseProxyASNs = []uint{64512}
+	SetASNResolver(func(string) (uint, string, bool) { return 64512, "Edge", false })
+	peer := netip.MustParseAddr("203.0.113.31")
+	if KnownProxyPeer(peer.String(), cfg) || !MayBeKnownProxy(peer.String(), cfg) {
+		t.Error("an unresolved network was trusted or exposed to a block")
+	}
+	if n, org := CurrentASNLookup()(peer.String()); n != 0 || org != "" {
+		t.Errorf("outbound classification used an unknown network %d %q", n, org)
+	}
+	SetASNResolver(func(string) (uint, string, bool) { return 0, "", false })
+	client := netip.MustParseAddr("192.0.2.10")
+	other := netip.MustParseAddr("192.0.2.11")
+	now := time.Now()
+	ObserveWebPeer(now, client, client, cfg)
+	ObserveWebPeer(now, other, other, cfg)
+	if got := ObserveWebPeer(now, peer, client, cfg); got != PeerUnknown {
+		t.Errorf("unresolved relay classified as %s", got)
+	}
+	if got := WebPeerVerdict(client, now); got != PeerUnknown {
+		t.Errorf("earlier direct visit or unresolved relay established %s", got)
+	}
+	if got := WebPeerVerdict(other, now); got != PeerDirect {
+		t.Errorf("unrelated direct visit changed to %s", got)
+	}
+}
+
+func TestUnresolvedPartialCrawlStillProtectsRange(t *testing.T) {
+	withKnownProxyPrefixes(t)
+	SetASNResolver(func(string) (uint, string, bool) { return 0, "", false })
+	cfg := &config.Config{}
+	cfg.Thresholds.HTTPASNCrawlReverseProxyASNs = []uint{64512}
+	const ip = "203.0.113.9"
+	a := &asnCrawlASN{ips: map[string]scanRecord{ip: {}}}
+	got := (&domlogStats{}).asnCrawlConstituents("account", a, []string{"203.0.113.0/24"}, cfg)
+	if len(got) != 1 || got[0].Address != ip {
+		t.Fatalf("possible edge missing from crawl evidence: %+v", got)
+	}
+	if _, edge, _, _ := selectCrawlConstituents(got, cfg, &WebPeerBatch{}, time.Time{}); !edge {
+		t.Error("possible edge did not hold the range")
+	}
+}
+
+func TestQueuedRecheckNeverCallsTheWorker(t *testing.T) {
+	withKnownProxyPrefixes(t)
+	cfg := &config.Config{}
+	cfg.Thresholds.HTTPASNCrawlReverseProxyASNs = []uint{64512}
+	target, err := admission.CanonicalAddress("203.0.113.31", admission.Caps{IPv6: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := admission.Candidate{Key: admission.CandidateKey{Kind: admission.KindBlockIP, Target: target}}
+	SetASNResolver(func(string) (uint, string, bool) {
+		t.Error("worker called inside the ledger write transaction")
+		return 0, "", false
+	})
+	if BlocksAProxy(cfg, c, nil, func() []admission.Evidence { return nil }) {
 		t.Error("an outage ended a queued block")
 	}
 }

@@ -110,29 +110,32 @@ func NewGeoIPReader(cfg RemoteConfig) (*GeoIPReader, error) {
 
 // Unpack implements geoip.Reader.
 func (r *GeoIPReader) Unpack(ctx context.Context, archive, out *os.File, edition string) error {
-	_, err := r.call(ctx, geoipUpdateSlot, OpUnpackGeoIP, GeoIPUnpackArgs{Edition: edition}, nil, archive, out)
+	_, err := r.call(ctx, geoipUpdateSlot, OpUnpackGeoIP, GeoIPUnpackArgs{Edition: edition}, archive, out)
 	return err
 }
 
 // Verify implements geoip.Reader.
 func (r *GeoIPReader) Verify(ctx context.Context, db *os.File) error {
-	_, err := r.call(ctx, geoipUpdateSlot, OpVerifyGeoIP, struct{}{}, nil, db)
+	_, err := r.call(ctx, geoipUpdateSlot, OpVerifyGeoIP, struct{}{}, db)
 	return err
 }
 
 // Lookup implements geoip.Reader.
 func (r *GeoIPReader) Lookup(ctx context.Context, city, asn *os.File, addrs []netip.Addr) ([]geoip.Info, error) {
+	if city == nil && asn == nil || len(addrs) > geoip.MaxLookupBatch {
+		return nil, fmt.Errorf("invalid GeoIP lookup with %d addresses", len(addrs))
+	}
 	var files []*os.File
 	for _, f := range []*os.File{city, asn} {
 		if f != nil {
 			files = append(files, f)
 		}
 	}
-	return r.call(ctx, geoipLookupSlot, OpLookupGeoIP, GeoIPLookupArgs{City: city != nil, ASN: asn != nil, Addrs: addrs}, addrs, files...)
+	return r.call(ctx, geoipLookupSlot, OpLookupGeoIP, GeoIPLookupArgs{City: city != nil, ASN: asn != nil, Addrs: addrs}, files...)
 }
 
-// call returns one checked answer for each of addrs.
-func (r *GeoIPReader) call(ctx context.Context, slot int, op string, args any, addrs []netip.Addr, files ...*os.File) ([]geoip.Info, error) {
+// call returns one checked answer for each address of a lookup.
+func (r *GeoIPReader) call(ctx context.Context, slot int, op string, args any, files ...*os.File) ([]geoip.Info, error) {
 	payload, err := json.Marshal(args)
 	if err != nil {
 		return nil, err
@@ -140,12 +143,23 @@ func (r *GeoIPReader) call(ctx context.Context, slot int, op string, args any, a
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(r.lifetime, cancel)()
+	lookup, _ := args.(GeoIPLookupArgs)
 	var res GeoIPResult
 	_, _, err = r.pool.Call(ctx, slot, workerproc.Frame{Op: op, Payload: payload}, files,
 		func(reply workerproc.Frame, _ []*os.File) (bool, error) {
-			res = GeoIPResult{}
-			if json.Unmarshal(reply.Payload, &res) != nil {
+			// A slice would allocate an Info for every {} that fits in a
+			// frame. Decode at most one batch, then compare the encoding
+			// with exactly the requested count to catch extras and omissions.
+			var wire struct {
+				Infos   [geoip.MaxLookupBatch]geoip.Info `json:"infos"`
+				Refused string                           `json:"refused"`
+			}
+			if json.Unmarshal(reply.Payload, &wire) != nil {
 				return false, fmt.Errorf("invalid %s reply", op)
+			}
+			res = GeoIPResult{Refused: wire.Refused}
+			if res.Refused == "" && len(lookup.Addrs) > 0 {
+				res.Infos = wire.Infos[:len(lookup.Addrs)]
 			}
 			// Unmarshal alone accepts duplicate keys, other casing and nulls.
 			canonical, _ := json.Marshal(res)
@@ -153,16 +167,16 @@ func (r *GeoIPReader) call(ctx context.Context, slot int, op string, args any, a
 				return false, fmt.Errorf("noncanonical %s reply", op)
 			}
 			if res.Refused != "" {
-				if len(res.Infos) != 0 {
-					return false, fmt.Errorf("refused %s reply came with answers", op)
-				}
 				return false, checkText(res.Refused, maxIncomplete)
 			}
-			if len(res.Infos) != len(addrs) {
-				return false, fmt.Errorf("%s reply has %d answers, want %d", op, len(res.Infos), len(addrs))
-			}
 			for i, info := range res.Infos {
-				if wrong := geoip.CheckInfo(addrs[i], info); wrong != nil {
+				if !lookup.City && (info.Country != "" || info.CountryName != "" || info.City != "" || info.Network != "") {
+					return false, fmt.Errorf("%s reply has location data without a location database", op)
+				}
+				if !lookup.ASN && (info.ASN != 0 || info.ASOrg != "") {
+					return false, fmt.Errorf("%s reply has ASN data without a network database", op)
+				}
+				if wrong := geoip.CheckInfo(lookup.Addrs[i], info); wrong != nil {
 					return false, fmt.Errorf("%s reply: %w", op, wrong)
 				}
 			}

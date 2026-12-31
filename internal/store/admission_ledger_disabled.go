@@ -10,6 +10,27 @@ import (
 // errNothingDisabled rolls back a pass that changed nothing.
 var errNothingDisabled = errors.New("no queued response is disabled")
 
+// QueuedBlockIPs returns the addresses a policy may need to resolve before
+// RefuseDisabled. No transaction or ledger lock spans the lookup.
+func (l *AdmissionLedger) QueuedBlockIPs() ([]string, error) {
+	var ips []string
+	err := l.db.bolt.View(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(admissionQueueBucket)).ForEach(func(k, _ []byte) error {
+			c, err := loadCandidate(tx, admission.CandidateID(k))
+			if err != nil {
+				return err
+			}
+			if c.State == admission.StateQueued && c.Key.Kind == admission.KindBlockIP {
+				if addr, ok := c.Key.Target.Addr(); ok {
+					ips = append(ips, addr.String())
+				}
+			}
+			return nil
+		})
+	})
+	return ips, err
+}
+
 // RefuseDisabled ends queued responses the current policy forbids before
 // capacity scheduling. Like queue revalidation, it visits at most the
 // durable queue bound. It cannot touch in-flight attempts or let disabled

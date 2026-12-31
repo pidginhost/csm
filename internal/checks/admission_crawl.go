@@ -16,6 +16,9 @@ import (
 // WebPeerBatch shares a single settled read across the crawl ranges of
 // one autoblock cycle. Each observation still needs its own verdict.
 type WebPeerBatch struct {
+	networks proxyNetworks
+	single   bool // share network data only, not the peer log read
+	recheck  bool // a derived block always asks again before it acts
 	latest   time.Time
 	required atomic.Bool
 	once     sync.Once
@@ -115,7 +118,7 @@ func selectCrawlConstituents(in []alert.SprayConstituent, cfg *config.Config, ba
 		// A forwarded line can still name an address with a direct visit.
 		// The scan marks an address seen both ways with no attribution.
 		visited := c.Attribution == admission.AttributionUnknown || peer.mayBeDirect
-		isEdge := edge < 0 && MayBeKnownProxy(c.Address, cfg)
+		isEdge := edge < 0 && batch.mayBeKnownProxy(c.Address, cfg)
 		forwardedOnly := checkChain && !peer.mayBeDirect
 		proxiedOnly := checkClient && peer.verdict == PeerProxied
 		edgeHold = edgeHold || isEdge

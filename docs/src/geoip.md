@@ -27,7 +27,7 @@ You can also enter the credentials on the Settings page. A save warns about data
 - CSM does not read `GeoIP2-Domain`, `GeoIP2-Connection-Type` or `GeoIP2-Anonymous-IP`. A configuration that names them stays valid.
 - CSM downloads the databases on first use.
 - CSM updates them every 24 hours. The interval is configurable.
-- An update checks the database records and lookup tree even when the download date is unchanged. CSM downloads a missing or damaged database again.
+- An update checks the database records and lookup tree even when the download date is unchanged. CSM downloads a missing or damaged database again. If the check cannot run, CSM keeps the installed database.
 - Downloads and lookups run in unprivileged [workers](service-confinement.md#parse-worker-units), which need root and systemd. See [When lookups are not available](#when-lookups-are-not-available).
 - For detailed ISP and organization information, CSM queries RDAP. It caches successful lookups for 24 hours and failures for 10 minutes.
 
@@ -51,10 +51,10 @@ The workers cannot run without systemd or without root, or on RHEL 8 with SELinu
 
 Country blocking keeps its current address lists.
 
-A lookup waits at most 2 seconds. When a worker fails, or its slow answers add up to 4 seconds within 30 seconds, CSM answers new lookups with "unknown" for 30 seconds and then tries again. Answers it already has stay in use for up to an hour. During an interruption of up to 10 minutes:
+A lookup waits at most 2 seconds, including for a batch of addresses. If the worker stops partway through a batch, CSM keeps completed answers and reports the rest as unavailable. When a worker fails, or its slow answers add up to 4 seconds within 30 seconds, CSM answers new lookups with "unknown" for 30 seconds and then tries again. Cached answers stay in use for up to an hour or until a database reload.
 
-- CSM does not block a web client automatically when it cannot tell whether the address is a CDN edge. Blocks already queued are not affected.
-- A mailbox login that cannot be placed adds nothing to the login history. CSM remembers its address until a restart, so that later mail from the same country does not count against the mailbox. This applies to longer interruptions too.
+- For up to 10 minutes after the ASN lookup stops working, CSM withholds new automatic web blocks when it cannot rule out a configured CDN edge. This includes blocks of a range containing a possible edge. Blocks already queued are not affected. A host with only a City or Country database uses the built-in edge ranges as usual.
+- A mailbox login that cannot be placed adds no country to the login history. A newer webmail login clears the previous origin even when the lookup fails. CSM remembers up to 10,000 mailbox and address pairs in memory until restart. A login can explain later sends from its country for 30 days. This applies to longer interruptions too.
 
 ## CLI
 

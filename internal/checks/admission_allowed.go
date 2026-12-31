@@ -59,8 +59,9 @@ func AutomaticResponseAllowed(cfg *config.Config, kind admission.Kind, entry adm
 // BlocksAProxy reports whether queued block c would block a trusted proxy
 // under cfg, or a known CDN or website-firewall edge that one of its roots
 // may have seen relaying other people's requests, as the mint refuses it.
-// roots loads c's root evidence and is read only for an edge.
-func BlocksAProxy(cfg *config.Config, c admission.Candidate, roots func() []admission.Evidence) bool {
+// networks contains confirmed ASNs for this turn. roots loads c's root
+// evidence and is read only for an edge.
+func BlocksAProxy(cfg *config.Config, c admission.Candidate, networks map[string]uint, roots func() []admission.Evidence) bool {
 	addr, ok := c.Key.Target.Addr()
 	if c.Key.Kind != admission.KindBlockIP || !ok {
 		return false
@@ -69,9 +70,9 @@ func BlocksAProxy(cfg *config.Config, c admission.Candidate, roots func() []admi
 	if IsTrustedProxy(ip, cfg) {
 		return true
 	}
-	// Not MayBeKnownProxy: the mint asked that, and a lookup outage must not
-	// end queued blocks for good.
-	if !KnownProxyPeer(ip, cfg) {
+	// An outage must not end queued blocks for good. Never call the
+	// resolver here: the ledger holds its write transaction.
+	if !builtinProxy(addr.Unmap()) && !proxyNetwork(proxyASNs(cfg), networks[ip]) {
 		return false
 	}
 	for _, e := range roots() {

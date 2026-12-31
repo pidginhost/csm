@@ -3662,7 +3662,11 @@ func (d *Daemon) startWebUI() {
 		srv.SetSigCount(scanner.RuleCount())
 	}
 
+	// A control socket reload may already have published the databases.
+	d.geoipMu.Lock()
 	d.webServer = srv
+	srv.SetGeoIPDB(d.geoipDB)
+	d.geoipMu.Unlock()
 	srv.SetMFA(d.webMFA)
 	srv.SetFindingSink(d.enqueueWebUIFinding)
 	srv.SetHealthProvider(d)
@@ -4239,6 +4243,9 @@ func (d *Daemon) applyIncidentBlock(ip, reason string, timeout time.Duration, fi
 		OnCustomerExpiry: root.OnCustomerExpiry,
 	})
 	d.recordAppliedBlocks(res.Findings)
+	if errors.Is(err, checks.ErrBlockNetworkUnavailable) {
+		return false, nil
+	}
 	// Evidence that rules the address out settles the request: the correlator
 	// latches it once instead of having it refused on every merge.
 	if errors.Is(err, checks.ErrBlockRefusedOnEvidence) {
@@ -4282,44 +4289,58 @@ func truncateStr(s string, max int) string {
 	return s[:max]
 }
 
-func (d *Daemon) initGeoIP() {
-	dbDir := filepath.Join(d.cfg.StatePath, "geoip")
-	db := geoip.Open(d.geoipReader, dbDir, d.cfg.GeoIP.Editions...)
-	if db != nil {
-		d.geoipDB = db
-		setGeoIPDB(db) // make available to log watcher handlers for country filtering
-		if d.webServer != nil {
-			d.webServer.SetGeoIPDB(db)
-		}
+// initGeoIP publishes the first handle and reports whether this call
+// installed it. Never wait for a worker with the publication lock held.
+func (d *Daemon) initGeoIP() (*geoip.DB, bool) {
+	select {
+	case <-d.stopCh:
+		return nil, false
+	default:
 	}
-}
-
-// publishGeoIP reloads existing GeoIP databases or creates a new DB
-// if databases were downloaded for the first time.
-// Mutex-protected: safe to call from geoipUpdater goroutine and SIGHUP handler concurrently.
-func (d *Daemon) publishGeoIP() {
+	d.geoipMu.Lock()
+	db := d.geoipDB
+	d.geoipMu.Unlock()
+	if db != nil {
+		return db, false
+	}
+	dbDir := filepath.Join(d.cfg.StatePath, "geoip")
+	db = geoip.OpenFresh(d.geoipReader, dbDir, d.cfg.GeoIP.Editions...)
+	if db == nil {
+		return nil, false
+	}
 	d.geoipMu.Lock()
 	defer d.geoipMu.Unlock()
-
+	select {
+	case <-d.stopCh:
+		db.Close()
+		return nil, false
+	default:
+	}
 	if d.geoipDB != nil {
-		if err := d.geoipDB.Reload(); err != nil {
-			fmt.Fprintf(os.Stderr, "[%s] GeoIP reload error: %v\n", ts(), err)
-		} else {
-			fmt.Fprintf(os.Stderr, "[%s] GeoIP databases reloaded\n", ts())
-		}
+		db.Close()
+		return d.geoipDB, false
+	}
+	d.geoipDB = db
+	setGeoIPDB(db)
+	if d.webServer != nil {
+		d.webServer.SetGeoIPDB(db)
+	}
+	return db, true
+}
+
+// A concurrent first open may have started before this update. Reload
+// the winning handle so it includes the files just installed.
+func (d *Daemon) publishGeoIP() {
+	db, fresh := d.initGeoIP()
+	if db == nil {
 		return
 	}
-
-	// First-time: no DB existed at startup, try to open freshly downloaded files
-	dbDir := filepath.Join(d.cfg.StatePath, "geoip")
-	db := geoip.OpenFresh(d.geoipReader, dbDir, d.cfg.GeoIP.Editions...)
-	if db != nil {
-		d.geoipDB = db
-		setGeoIPDB(db)
-		if d.webServer != nil {
-			d.webServer.SetGeoIPDB(db)
-		}
+	if fresh {
 		fmt.Fprintf(os.Stderr, "[%s] GeoIP databases loaded for the first time\n", ts())
+	} else if err := db.Reload(); err != nil {
+		fmt.Fprintf(os.Stderr, "[%s] GeoIP reload error: %v\n", ts(), err)
+	} else {
+		fmt.Fprintf(os.Stderr, "[%s] GeoIP databases reloaded\n", ts())
 	}
 }
 
@@ -4382,7 +4403,7 @@ func (d *Daemon) doGeoIPUpdate() {
 		d.cfg.GeoIP.LicenseKey,
 		editions,
 	)
-	if results == nil {
+	if results == nil || ctx.Err() != nil {
 		return
 	}
 

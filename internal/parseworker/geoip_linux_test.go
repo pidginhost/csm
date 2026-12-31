@@ -10,9 +10,11 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pidginhost/csm/internal/geoip"
@@ -242,6 +244,89 @@ func TestGeoIPLyingLookupIsRejected(t *testing.T) {
 	}
 }
 
+func TestGeoIPLookupChecksFullBatchLength(t *testing.T) {
+	db := feedFile(t, []byte("x"))
+	addrs := make([]netip.Addr, geoip.MaxLookupBatch)
+	infos := make([]geoip.Info, len(addrs)+1)
+	addr := netip.MustParseAddr("192.0.2.1")
+	for i := range infos {
+		if i < len(addrs) {
+			addrs[i] = addr
+		}
+		infos[i].IP = addr.String()
+		addr = addr.Next()
+	}
+	for _, count := range []int{len(addrs) - 1, len(addrs), len(addrs) + 1} {
+		payload, err := json.Marshal(GeoIPResult{Infos: infos[:count]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := fuzzGeoIPReader(t, payload).Lookup(t.Context(), db, nil, addrs)
+		if count == len(addrs) {
+			if err != nil || !slices.Equal(got, infos[:count]) {
+				t.Errorf("full batch returned %d answers: %v", len(got), err)
+			}
+		} else if got != nil || workerproc.FailureReason(err) != workerproc.ReasonProtocol {
+			t.Errorf("%d answers for %d addresses: got %d, %v", count, len(addrs), len(got), err)
+		}
+	}
+}
+
+func TestGeoIPLookupOnlyAcceptsFieldsFromSuppliedDatabases(t *testing.T) {
+	addr := netip.MustParseAddr("192.0.2.1")
+	db := feedFile(t, []byte("x"))
+	for name, tc := range map[string]struct {
+		city, asn *os.File
+		info      geoip.Info
+	}{
+		"country":      {nil, db, geoip.Info{Country: "RO"}},
+		"country name": {nil, db, geoip.Info{CountryName: "Romania"}},
+		"city":         {nil, db, geoip.Info{City: "Iasi"}},
+		"prefix":       {nil, db, geoip.Info{Network: "192.0.2.0/24"}},
+		"ASN":          {db, nil, geoip.Info{ASN: 64512}},
+		"organization": {db, nil, geoip.Info{ASOrg: "Example"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.info.IP = addr.String()
+			payload, err := json.Marshal(GeoIPResult{Infos: []geoip.Info{tc.info}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := fuzzGeoIPReader(t, payload)
+			got, err := r.Lookup(t.Context(), tc.city, tc.asn, []netip.Addr{addr})
+			if got != nil || workerproc.FailureReason(err) != workerproc.ReasonProtocol {
+				t.Errorf("accepted a field from a missing database: %+v, %v", got, err)
+			}
+			got, err = r.Lookup(t.Context(), db, db, []netip.Addr{addr})
+			if err != nil || len(got) != 1 || got[0] != tc.info {
+				t.Errorf("with both databases: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestGeoIPLookupRejectsImpossibleRequestsBeforeLaunch(t *testing.T) {
+	addr := netip.MustParseAddr("192.0.2.1")
+	db := feedFile(t, []byte("x"))
+	tooMany := make([]netip.Addr, geoip.MaxLookupBatch+1)
+	for i := range tooMany {
+		tooMany[i] = addr
+	}
+	r := fuzzGeoIPReader(t, []byte(`{}`))
+	for _, city := range []*os.File{nil, db} {
+		addrs := tooMany
+		if city == nil {
+			addrs = nil
+		}
+		if _, err := r.Lookup(t.Context(), city, nil, addrs); err == nil {
+			t.Errorf("accepted %d addresses with city %v", len(addrs), city != nil)
+		}
+	}
+	if got := r.pool.Stats()[geoipLookupSlot].Spawns; got != 0 {
+		t.Errorf("started %d workers for invalid requests", got)
+	}
+}
+
 // Lookups go on with a new worker after one dies, and the database outlives
 // a reload.
 func TestGeoIPLookupsSurviveWorkerDeathAndReload(t *testing.T) {
@@ -288,6 +373,49 @@ func TestGeoIPReaderStops(t *testing.T) {
 	if err := r.Verify(context.Background(), feedFile(t, []byte("x"))); err == nil || errors.Is(err, geoip.ErrRefused) {
 		t.Errorf("err = %v after Stop", err)
 	}
+}
+
+func TestGeoIPReaderStopCancelsActiveAndQueuedCalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := feedFile(t, []byte("x"))
+		r, err := NewGeoIPReader(RemoteConfig{Launch: func(int) workerproc.Launcher {
+			return func(ctx context.Context) (workerproc.Process, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		done := make(chan error, 4)
+		for range 2 {
+			go func() { done <- r.Verify(ctx, db) }()
+			go func() {
+				_, err := r.Lookup(ctx, db, nil, nil)
+				done <- err
+			}()
+		}
+		synctest.Wait()
+		if q := r.QueueStatuses(time.Now())["requests"]; q.InFlight != 2 || q.Depth != 2 {
+			t.Errorf("before stop: %+v", q)
+		}
+		if err := r.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		for range 4 {
+			if err := <-done; !errors.Is(err, context.Canceled) && !errors.Is(err, workerproc.ErrStopped) {
+				t.Errorf("call after stop: %v", err)
+			}
+		}
+		if q := r.QueueStatuses(time.Now())["requests"]; q.InFlight != 0 || q.Depth != 0 {
+			t.Errorf("after stop: %+v", q)
+		}
+		if _, err := db.Stat(); err != nil {
+			t.Errorf("reader closed the caller's file: %v", err)
+		}
+	})
 }
 
 func FuzzGeoIPRequest(f *testing.F) {

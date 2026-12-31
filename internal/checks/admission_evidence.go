@@ -71,8 +71,11 @@ func webAddressRefusal(f alert.Finding, producer admission.ProducerID, batch *We
 	// A known CDN or website-firewall edge carries every visitor behind it:
 	// blocking it as one of them is never an automatic response, whatever
 	// else is wrong with the finding.
-	if mayBeProxyEdge(f.Attribution, producer) && MayBeKnownProxy(f.SourceIP, config.Active()) {
+	if mayBeProxyEdge(f.Attribution, producer) && batch.mayBeKnownProxy(f.SourceIP, config.Active()) {
 		return proxyPeerRefusal()
+	}
+	if batch != nil && batch.single {
+		batch = nil
 	}
 	// When the web server may replace the logged address, only the peer log
 	// can verify it. An unknown state is treated the same way.

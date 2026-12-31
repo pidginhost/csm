@@ -212,7 +212,7 @@ type Correlator struct {
 	cfg         CorrelatorConfig
 	incidents   map[string]*Incident
 	byKey       map[string]string
-	pending     map[string]pendingFinding
+	pending     map[string]incomingFinding
 	// A nil pending value keeps the in-flight slot occupied but discards
 	// its result after an incident closes, even if it is reopened meanwhile.
 	pendingSprayBlocks    map[string]*blockCall
@@ -228,12 +228,12 @@ type Correlator struct {
 	lastPersistAt map[string]time.Time
 }
 
-// pendingFinding is a finding seen for a key that has not yet met the
-// open threshold. Stored only on the create path; merge into open
-// incidents stays unconditional.
-type pendingFinding struct {
-	finding alert.Finding
-	at      time.Time
+// Keep a pending finding with its original evidence. Preparing a root
+// may wait for a GeoIP worker and must happen before taking the lock.
+type incomingFinding struct {
+	alert.Finding
+	at   time.Time
+	root *PreparedRoot
 }
 
 // NewCorrelator returns a ready Correlator. Nothing to start; this type
@@ -248,7 +248,7 @@ func NewCorrelator(cfg CorrelatorConfig) *Correlator {
 		persistence:           newPersistQueue(),
 		incidents:             map[string]*Incident{},
 		byKey:                 map[string]string{},
-		pending:               map[string]pendingFinding{},
+		pending:               map[string]incomingFinding{},
 		pendingSprayBlocks:    map[string]*blockCall{},
 		pendingIncidentBlocks: map[string]*blockCall{},
 		blockSaves:            map[string]*queuedPersist{},
@@ -280,6 +280,11 @@ func (c *Correlator) OnFinding(f alert.Finding) (string, bool, error) {
 	if key.Host == "" && src != "" && c.cfg.IsWhitelisted != nil && c.cfg.IsWhitelisted(src) {
 		return "", false, nil
 	}
+	in := incomingFinding{Finding: f}
+	if src != "" && c.cfg.Root != nil && c.cfg.AddressEvidence != nil && c.cfg.AddressEvidence(f.Check, f.Severity) {
+		root := c.cfg.Root(f)
+		in.root = &root
+	}
 	var afterUnlock func()
 	c.mu.Lock()
 	defer func() {
@@ -291,6 +296,7 @@ func (c *Correlator) OnFinding(f alert.Finding) (string, bool, error) {
 
 	keyStr := keyString(key)
 	now := c.now()
+	in.at = now
 
 	// Credential-spray super-incident path. When one source IP brute-forces
 	// many distinct mailboxes/accounts inside the merge window, collapse
@@ -302,7 +308,7 @@ func (c *Correlator) OnFinding(f alert.Finding) (string, bool, error) {
 		switch decision {
 		case sprayDecisionOpen:
 			sprayKey := Key{RemoteIP: src}
-			id, created := c.promoteOrCreateSprayLocked(sprayKey, f, now, hits)
+			id, created := c.promoteOrCreateSprayLocked(sprayKey, in, hits)
 			c.spray.BindIncident(src, id)
 			c.counters.sprayOpenedTotal.Add(1)
 			if cb := c.maybeBlockSprayLocked(c.incidents[id], src, hits, now, "spray opened"); cb != nil {
@@ -316,7 +322,7 @@ func (c *Correlator) OnFinding(f alert.Finding) (string, bool, error) {
 				// Fold the finding and apply the spray-specific escalation
 				// before a single persist so the escalating finding does not
 				// write the blob twice (mutate + escalate in one write).
-				transition := c.mutateWithFindingLocked(inc, f, now)
+				transition := c.mutateWithFindingLocked(inc, in)
 				c.counters.findingsMergedTotal.Add(1)
 				if hits >= c.spray.cfg.SeverityEscalateAt && inc.Severity < alert.Critical {
 					from := inc.Severity
@@ -364,7 +370,7 @@ func (c *Correlator) OnFinding(f alert.Finding) (string, bool, error) {
 		// Only closing the incident ends that episode, including after restore.
 		if inc := c.incidents[id]; inc != nil && (now.Sub(inc.UpdatedAt) <= incidentMergeWindow ||
 			inc.AutoBlock.Count > 0 || inc.BlockRequest.IP != "" || c.blockCallLocked(inc) != nil) {
-			c.mergeLocked(inc, f, now, true)
+			c.mergeLocked(inc, in, true)
 			delete(c.pending, keyStr)
 			if cb := c.maybeBlockIncidentLocked(inc, now, "merge"); cb != nil {
 				afterUnlock = cb
@@ -382,24 +388,24 @@ func (c *Correlator) OnFinding(f alert.Finding) (string, bool, error) {
 	if c.openThreshold > 1 {
 		if pf, ok := c.pending[keyStr]; ok && now.Sub(pf.at) <= incidentMergeWindow {
 			delete(c.pending, keyStr)
-			id := c.createIncidentLocked(key, keyStr, pf.finding, pf.at)
+			id := c.createIncidentLocked(key, keyStr, pf)
 			inc := c.incidents[id]
 			// The second finding is what satisfied the open threshold, so it
 			// is part of incident creation and must be durable even if it
 			// lands inside the bookkeeping debounce window.
-			c.mergeAndPersistLocked(inc, f, now, true)
+			c.mergeAndPersistLocked(inc, in, true)
 			if cb := c.maybeBlockIncidentLocked(inc, now, "threshold promote"); cb != nil {
 				afterUnlock = cb
 			}
 			return id, true, nil
 		}
 		if !opensIncidentImmediately(f) {
-			c.pending[keyStr] = pendingFinding{finding: f, at: now}
+			c.pending[keyStr] = in
 			return "", false, nil
 		}
 	}
 
-	id := c.createIncidentLocked(key, keyStr, f, now)
+	id := c.createIncidentLocked(key, keyStr, in)
 	delete(c.pending, keyStr)
 	if cb := c.maybeBlockIncidentLocked(c.incidents[id], now, "incident opened"); cb != nil {
 		afterUnlock = cb
@@ -414,7 +420,8 @@ func (c *Correlator) OnFinding(f alert.Finding) (string, bool, error) {
 // incident Open with nothing able to merge into or close it. An active
 // incident already holding the key is promoted in place, keeping its
 // findings and timeline. Caller must hold c.mu.
-func (c *Correlator) promoteOrCreateSprayLocked(key Key, f alert.Finding, now time.Time, hits int) (string, bool) {
+func (c *Correlator) promoteOrCreateSprayLocked(key Key, in incomingFinding, hits int) (string, bool) {
+	now := in.at
 	if existingID, ok := c.byKey[keyString(key)]; ok {
 		if inc, live := c.incidents[existingID]; live && incidentStatusActive(inc.Status) {
 			fromKind := inc.Kind
@@ -438,20 +445,20 @@ func (c *Correlator) promoteOrCreateSprayLocked(key Key, f alert.Finding, now ti
 			})
 			// A kind change must be durable, not left to the bookkeeping
 			// debounce.
-			c.mergeAndPersistLocked(inc, f, now, true)
+			c.mergeAndPersistLocked(inc, in, true)
 			return existingID, false
 		}
 	}
-	return c.createSprayIncidentLocked(key, f, now, hits), true
+	return c.createSprayIncidentLocked(key, in, hits), true
 }
 
 // createSprayIncidentLocked builds a credential_spray incident keyed on
 // the source IP. Caller must hold c.mu. Severity is HIGH at trip and
 // escalates to CRITICAL once the merge path observes
 // SpraySuppressionConfig.SeverityEscalateAt distinct mailboxes.
-func (c *Correlator) createSprayIncidentLocked(key Key, f alert.Finding, now time.Time, hits int) string {
+func (c *Correlator) createSprayIncidentLocked(key Key, in incomingFinding, hits int) string {
 	id := newIncidentID()
-	sev := f.Severity
+	sev, now := in.Severity, in.at
 	if sev < alert.High {
 		sev = alert.High
 	}
@@ -476,7 +483,7 @@ func (c *Correlator) createSprayIncidentLocked(key Key, f alert.Finding, now tim
 	keyStr := keyString(key)
 	c.byKey[keyStr] = id
 	c.counters.createdTotal.Add(1)
-	c.mergeLocked(inc, f, now, false)
+	c.mergeLocked(inc, in, false)
 	return id
 }
 
@@ -484,7 +491,8 @@ func (c *Correlator) createSprayIncidentLocked(key Key, f alert.Finding, now tim
 // and seeds it with the given finding via mergeLocked. Caller must hold
 // c.mu. mergeLocked is the single source of truth for Persist
 // invocations, avoiding double-fire on create.
-func (c *Correlator) createIncidentLocked(key Key, keyStr string, f alert.Finding, now time.Time) string {
+func (c *Correlator) createIncidentLocked(key Key, keyStr string, in incomingFinding) string {
+	f, now := in.Finding, in.at
 	id := newIncidentID()
 	displayMailbox, displayDomain := displayMailboxDomain(f.Mailbox, f.Domain)
 	if displayMailbox == "" && displayDomain == "" {
@@ -508,7 +516,7 @@ func (c *Correlator) createIncidentLocked(key Key, keyStr string, f alert.Findin
 	c.incidents[id] = inc
 	c.byKey[keyStr] = id
 	c.counters.createdTotal.Add(1)
-	c.mergeLocked(inc, f, now, false)
+	c.mergeLocked(inc, in, false)
 	return id
 }
 
@@ -706,20 +714,20 @@ func (c *Correlator) Snapshot() []Incident {
 // the caller already created the incident and is using mergeLocked only
 // to seed the first finding -- in that case the create path owns the
 // "did a new incident appear" tally.
-func (c *Correlator) mergeLocked(inc *Incident, f alert.Finding, now time.Time, merged bool) {
-	c.mergeLockedWithPersistence(inc, f, now, merged, false)
+func (c *Correlator) mergeLocked(inc *Incident, in incomingFinding, merged bool) {
+	c.mergeLockedWithPersistence(inc, in, merged, false)
 }
 
-func (c *Correlator) mergeAndPersistLocked(inc *Incident, f alert.Finding, now time.Time, merged bool) {
-	c.mergeLockedWithPersistence(inc, f, now, merged, true)
+func (c *Correlator) mergeAndPersistLocked(inc *Incident, in incomingFinding, merged bool) {
+	c.mergeLockedWithPersistence(inc, in, merged, true)
 }
 
-func (c *Correlator) mergeLockedWithPersistence(inc *Incident, f alert.Finding, now time.Time, merged, forcePersist bool) {
+func (c *Correlator) mergeLockedWithPersistence(inc *Incident, in incomingFinding, merged, forcePersist bool) {
 	if merged {
 		c.counters.findingsMergedTotal.Add(1)
 	}
-	transition := c.mutateWithFindingLocked(inc, f, now)
-	c.persistAfterMergeLocked(inc, now, merged, transition || forcePersist)
+	transition := c.mutateWithFindingLocked(inc, in)
+	c.persistAfterMergeLocked(inc, in.at, merged, transition || forcePersist)
 }
 
 // mutateWithFindingLocked folds f into inc and reports whether the fold caused
@@ -728,7 +736,8 @@ func (c *Correlator) mergeLockedWithPersistence(inc *Incident, f alert.Finding, 
 // persistAfterMergeLocked. Splitting mutation from persistence lets the
 // credential_spray path apply its own escalation before a single persist,
 // avoiding a redundant second write.
-func (c *Correlator) mutateWithFindingLocked(inc *Incident, f alert.Finding, now time.Time) (transition bool) {
+func (c *Correlator) mutateWithFindingLocked(inc *Incident, in incomingFinding) (transition bool) {
+	f, now := in.Finding, in.at
 	// Re-classify before appending so timeline-aware compound rules
 	// see the unchanged history; the new finding is passed in
 	// explicitly so its Check participates in the compound check.
@@ -767,12 +776,11 @@ func (c *Correlator) mutateWithFindingLocked(inc *Incident, f alert.Finding, now
 			// A mint refusal can still reach legacy. Its attestation ages
 			// from the observation too, even without a prepared root.
 			observed := cmp.Or(f.Observation.ObservedAt, f.Timestamp, now)
-			if c.cfg.Root != nil {
-				root := c.cfg.Root(f)
+			if root := in.root; root != nil {
 				_, refused := admission.ReasonOf(root.Err)
 				ev.RootVerdict = rootVerdict{Checked: root.Check() != "" || refused, Cause: admission.CauseOf(root.Err), Attribution: f.Attribution}
 				if ev.RootVerdict.Checked {
-					ev.root = &root
+					ev.root = root
 				}
 				if root.Check() != "" {
 					observed = root.ObservedAt()

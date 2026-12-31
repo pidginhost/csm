@@ -401,8 +401,8 @@ func (s *domlogStats) asnCrawlConstituents(scopeKey string, a *asnCrawlASN, cidr
 				}
 			} else if c.Observation == (alert.Observation{}) {
 				// The peer log can still show a visit for an incomplete
-				// request. Without it only a known edge matters here.
-				if (c.LastSeen.IsZero() || !batch.needsWebPeerLog()) && !KnownProxyPeer(ip, cfg) {
+				// request. Without it a possible edge still holds the range.
+				if (c.LastSeen.IsZero() || !batch.needsWebPeerLog()) && !MayBeKnownProxy(ip, cfg) {
 					continue
 				}
 				c.Attribution = admission.AttributionHTTPPeer

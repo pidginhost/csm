@@ -200,11 +200,7 @@ func (d *Daemon) planCentralAction(store *reporting.CentralStore, action reporti
 		return centralQueuedAction{}, false
 	}
 	a := centralQueuedAction{decision: dec, ip: ip, findingID: alert.FindingID(f), rootFinding: f, address: checks.WebAddressFor(f)}
-	if !a.address.MayRewrite() {
-		// An empty batch cannot wait on the alert hook even if a reload
-		// starts requiring verification between the check and the mint.
-		a.root, a.rootErr = checks.PrepareAdmissionRoot(f, &checks.WebPeerBatch{})
-	}
+	a.root, a.rootErr = a.address.PrepareQueuedRoot(f)
 	return a, true
 }
 

@@ -45,7 +45,7 @@ func TestBlocksAProxy(t *testing.T) {
 		{"challenge of an edge", block(admission.KindChallenge, "198.51.100.7"), []admission.Evidence{httpRoot}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := BlocksAProxy(cfg, tc.c, func() []admission.Evidence { return tc.roots }); got != tc.want {
+			if got := BlocksAProxy(cfg, tc.c, nil, func() []admission.Evidence { return tc.roots }); got != tc.want {
 				t.Fatalf("BlocksAProxy = %v, want %v", got, tc.want)
 			}
 		})
@@ -62,7 +62,7 @@ func TestBlocksAProxyReadsRootsOnlyForAnEdge(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := admission.Candidate{Key: admission.CandidateKey{Kind: admission.KindBlockIP, Target: target}, Entry: admission.EntryScan}
-	BlocksAProxy(&config.Config{}, c, func() []admission.Evidence {
+	BlocksAProxy(&config.Config{}, c, nil, func() []admission.Evidence {
 		t.Fatal("roots read for an ordinary address")
 		return nil
 	})
@@ -114,7 +114,7 @@ func TestQueuedProxyRecheckMatchesEveryProducer(t *testing.T) {
 				withKnownProxyPrefixes(t, "198.51.100.0/24")
 				_, _, edgeErr := AdmissionEvidence(f)
 				refused := admission.CauseOf(edgeErr) == admission.CauseProxyPeer
-				if got := BlocksAProxy(&config.Config{}, c, func() []admission.Evidence { return []admission.Evidence{root} }); got != refused {
+				if got := BlocksAProxy(&config.Config{}, c, nil, func() []admission.Evidence { return []admission.Evidence{root} }); got != refused {
 					t.Fatalf("recheck refuses %v, the mint refuses as an edge %v (%v)", got, refused, edgeErr)
 				}
 				mintable++
@@ -165,26 +165,25 @@ func TestQueuedProxyRecheckAcrossEntriesAndRoots(t *testing.T) {
 			{"session then http", roots(sshRoot, httpRoot), true},
 			{"http then session", roots(httpRoot, sshRoot), true},
 		} {
-			if got := BlocksAProxy(&config.Config{}, c, tc.roots); got != tc.want {
+			if got := BlocksAProxy(&config.Config{}, c, nil, tc.roots); got != tc.want {
 				t.Errorf("%v/%s: recheck = %v, want %v", entry, tc.name, got, tc.want)
 			}
 		}
 	}
 	withKnownProxyPrefixes(t)
 	c := admission.Candidate{Key: admission.CandidateKey{Kind: admission.KindBlockIP, Target: target}, Entry: admission.EntryScan}
-	SetASNLookup(func(string) (uint, string) { return 64512, "Edge" })
+	networks := map[string]uint{"203.0.113.31": 64512}
 	cfg := &config.Config{}
 	cfg.Thresholds.HTTPASNCrawlReverseProxyASNs = []uint{64512}
-	if !BlocksAProxy(cfg, c, roots(httpRoot)) {
+	if !BlocksAProxy(cfg, c, networks, roots(httpRoot)) {
 		t.Error("an address in a listed reverse-proxy network keeps its queued block")
 	}
-	if BlocksAProxy(&config.Config{}, c, roots(httpRoot)) {
+	if BlocksAProxy(&config.Config{}, c, networks, roots(httpRoot)) {
 		t.Error("an emptied reverse-proxy list still ends the queued block")
 	}
-	SetASNLookup(nil)
 	proxy := &config.Config{}
 	proxy.WebServer.TrustedProxies = []string{"203.0.113.31"}
-	if !BlocksAProxy(proxy, c, roots()) {
+	if !BlocksAProxy(proxy, c, nil, roots()) {
 		t.Error("a trusted proxy with unreadable roots keeps its queued block")
 	}
 	prefix, err := admission.CanonicalPrefix("203.0.113.0/24", admission.Caps{IPv6: true})
@@ -192,7 +191,7 @@ func TestQueuedProxyRecheckAcrossEntriesAndRoots(t *testing.T) {
 		t.Fatal(err)
 	}
 	subnet := admission.Candidate{Key: admission.CandidateKey{Kind: admission.KindBlockSubnet, Target: prefix}, Entry: admission.EntryMailSubnet}
-	if BlocksAProxy(proxy, subnet, roots(httpRoot)) {
+	if BlocksAProxy(proxy, subnet, nil, roots(httpRoot)) {
 		t.Error("a prefix target is tested as an address block")
 	}
 }
