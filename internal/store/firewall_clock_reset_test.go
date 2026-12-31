@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/safepath"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -92,7 +93,7 @@ func (h settleHost) olderFinish(t *testing.T) {
 		h.write(t, name, plain, err)
 	}
 	// It goes on with what its files hold now.
-	files, err := readFirewallFiles(h.dir)
+	files, err := h.files(t)
 	if err != nil || files.stateErr != nil || !files.state.Blocked[0].ExpiresAt.Equal(resetMark.Add(time.Hour-resetBack)) || !files.lease.Lease.Equal(resetMark.Add(-resetBack)) {
 		t.Fatalf("the older version goes on with %+v, %v", files, err)
 	}
@@ -115,7 +116,7 @@ func (h settleHost) wantReset(t *testing.T, rows firewall.FirewallState, clock f
 	if err != nil || ck == nil || *ck != clock {
 		t.Fatalf("clock = %+v, %v; want %+v", ck, err, clock)
 	}
-	files, err := readFirewallFiles(h.dir)
+	files, err := h.files(t)
 	if err != nil || files.stateStamp == nil || files.leaseStamp == nil || !reflect.DeepEqual(files.state, rows) || *files.lease != clock {
 		t.Fatalf("copies = %+v, %v", files, err)
 	}
@@ -178,7 +179,7 @@ func TestClockResetMovesOnceAcrossVersions(t *testing.T) {
 								h.olderMarker(t)
 							}
 							if copies == "failing" {
-								firewallCopyWrite = func(string, os.FileMode, []byte) error { return errors.New("disk full") }
+								firewallCopyWrite = func(*safepath.Dir, string, []byte) error { return errors.New("disk full") }
 								t.Cleanup(func() { firewallCopyWrite = nil })
 							}
 							err := firewall.FinishClockReset(h.path, &crashingStore{FirewallDB: d, at: at, after: after}, resetMark.Add(-resetBack))
@@ -207,7 +208,7 @@ func TestClockResetMovesOnceAcrossVersions(t *testing.T) {
 func TestOlderClockResetKeepsRowsItsCopyLacked(t *testing.T) {
 	for _, crash := range []int{0, 1, 2} {
 		h, d := newResetHost(t)
-		firewallCopyWrite = func(string, os.FileMode, []byte) error { return errors.New("disk full") }
+		firewallCopyWrite = func(*safepath.Dir, string, []byte) error { return errors.New("disk full") }
 		t.Cleanup(func() { firewallCopyWrite = nil })
 		later := resetClock(0)
 		later.Lease, later.SinceBoot = later.Lease.Add(time.Minute), 2*time.Minute
@@ -330,12 +331,12 @@ func TestPrepareClockResetNeedsCurrentCopies(t *testing.T) {
 		"missing rows":  func(h settleHost, _ *FirewallDB) { _ = os.Remove(filepath.Join(h.dir, "state.json")) },
 		"missing clock": func(h settleHost, _ *FirewallDB) { _ = os.Remove(filepath.Join(h.dir, "lease.json")) },
 		"outdated": func(h settleHost, d *FirewallDB) {
-			firewallCopyWrite = func(string, os.FileMode, []byte) error { return errors.New("disk full") }
+			firewallCopyWrite = func(*safepath.Dir, string, []byte) error { return errors.New("disk full") }
 			h.save(t, d, resetRows(0, "192.0.2.52"))
 			firewallCopyWrite = nil
 		},
 		"outdated clock": func(h settleHost, d *FirewallDB) {
-			firewallCopyWrite = func(string, os.FileMode, []byte) error { return errors.New("disk full") }
+			firewallCopyWrite = func(*safepath.Dir, string, []byte) error { return errors.New("disk full") }
 			if err := d.SaveLeaseCheckpoint(testClock(5)); err != nil {
 				t.Fatal(err)
 			}
@@ -464,5 +465,39 @@ func TestClockResetMovesTheWindow(t *testing.T) {
 	}
 	if rows, ours, err := firewall.DecodeStateFile(data); err != nil || ours != nil || !reflect.DeepEqual(rows, resetRows(resetBack)) {
 		t.Fatalf("window = %+v, stamp %v, %v", rows, ours, err)
+	}
+}
+
+func (h settleHost) files(t *testing.T) (firewallFiles, error) {
+	t.Helper()
+	root, err := openFirewallDir(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	return readFirewallFiles(root)
+}
+
+// Settling keeps the clock of a database whose rows are damaged. A reset it
+// did not take part in must not be undone that way.
+func TestClockResetHoldsBesideADamagedDatabase(t *testing.T) {
+	for _, early := range []bool{true, false} {
+		h, d := newResetHost(t)
+		if err := errors.Join(firewall.PrepareClockReset(h.path, d, resetBack, resetMark), d.Close()); err != nil {
+			t.Fatal(err)
+		}
+		damageFirewallDB(t, h.dir, func(tx *bolt.Tx) error {
+			b := tx.Bucket(firewallRowBuckets[0])
+			k, _ := b.Cursor().First()
+			return b.Put(k, []byte("{"))
+		})
+		if early { // as the daemon does before the ledger's clock ticks
+			if err := FinishFirewallClockReset(h.path, ledgerMoved); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := h.wantReset(t, resetRows(resetBack), resetClock(resetBack)); got.Recovered == nil {
+			t.Fatalf("early %t: the damage was not reported: %+v", early, got)
+		}
 	}
 }

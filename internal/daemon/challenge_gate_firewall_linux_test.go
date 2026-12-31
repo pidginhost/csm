@@ -64,6 +64,7 @@ func TestFirewallStartupOpensChallengePortOnlyBehindItsGate(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			stubChallengeGate(t, tc.gate, tc.err)
 			d := New(gatedChallengeConfig(t, 8439), nil, nil, "")
+			t.Cleanup(d.fwJournal.close)
 			var built *firewall.FirewallConfig
 			d.startFirewallUsing(firewallStartupOps{newEngine: func(fw *firewall.FirewallConfig, _ string, _ firewall.StateStore) (*firewall.Engine, error) {
 				built = fw
@@ -87,6 +88,7 @@ func TestFirewallRestartOpensOnlyTheGatedChallengePort(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			stubChallengeGate(t, &stubPortGate{}, nil)
 			d := New(gatedChallengeConfig(t, tc.gated), nil, nil, "")
+			t.Cleanup(d.fwJournal.close)
 			d.cfg.Challenge.PortGate.Enabled = tc.gated != 0
 			d.startFirewallUsing(firewallStartupOps{newEngine: func(*firewall.FirewallConfig, string, firewall.StateStore) (*firewall.Engine, error) {
 				return nil, errors.New("fixture stops here")

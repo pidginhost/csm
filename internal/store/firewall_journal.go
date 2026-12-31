@@ -25,6 +25,8 @@ import (
 // FirewallJournalName is the firewall database, beside state.json.
 const FirewallJournalName = "firewall.db"
 
+const firewallJournalTemp = ".csm-journal-"
+
 // FirewallJournalPath is its place below the state directory.
 const FirewallJournalPath = "firewall/" + FirewallJournalName
 
@@ -44,9 +46,9 @@ var (
 // in one root-only file, so a fault in it cannot reach csm.db.
 type FirewallDB struct {
 	db      *bolt.DB
-	dir     string     // where the copies go; empty for an archive's database
-	openAs  string     // its key in openFirewalls
-	rowsMu  sync.Mutex // one change of the rows or the copies at a time
+	dir     *safepath.Dir // pinned with the database, nil for an archive
+	openAs  string        // its key in openFirewalls
+	rowsMu  sync.Mutex    // one change of the rows or the copies at a time
 	rows    atomic.Pointer[firewallRows]
 	rowsErr error // a revision lookup must not advertise known corrupt rows
 	copies  firewallCopies
@@ -60,7 +62,12 @@ func (j *FirewallDB) Close() error {
 	openFirewalls.CompareAndDelete(j.openAs, j)
 	j.rows.Store(nil)
 	j.rowsErr = nil
-	return j.db.Close()
+	err := j.db.Close()
+	if j.dir != nil {
+		err = errors.Join(err, j.dir.Close())
+		j.dir = nil
+	}
+	return err
 }
 
 func (j *FirewallDB) updateJournal(fn func(*bolt.Tx) error) error {
@@ -610,7 +617,7 @@ func (j *FirewallDB) SnapshotArchive(out string) error {
 	defer func() { _ = dir.Close() }()
 	// Until disarmed, the copy needs a name that backup walkers skip
 	// and scheduled export recovery can distinguish from unrelated files.
-	f, err := dir.OpenFile(".csm-journal-"+rand.Text(), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := dir.OpenFile(firewallJournalTemp+rand.Text(), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -624,7 +631,7 @@ func (j *FirewallDB) SnapshotArchive(out string) error {
 	if err != nil {
 		err = errors.Join(err, f.Close())
 	} else {
-		err = disarmJournalFile(dir, f, out)
+		err = disarmJournalFile(dir, f, dir)
 	}
 	if err == nil {
 		err = dir.RenameTo(f.Name(), dir, FirewallJournalName)
@@ -647,7 +654,7 @@ func DisarmFirewallJournalSnapshot(path string) error {
 	if err != nil {
 		return err
 	}
-	if err = disarmJournalFile(dir, f, ""); damagedJournal(err) || errors.Is(err, firewall.ErrStateCorrupt) {
+	if err = disarmJournalFile(dir, f, nil); damagedJournal(err) || errors.Is(err, firewall.ErrStateCorrupt) {
 		return fmt.Errorf("%w: %w", ErrCorruptArchive, err)
 	}
 	return err
@@ -655,7 +662,7 @@ func DisarmFirewallJournalSnapshot(path string) error {
 
 // disarmJournalFile takes ownership of f. The copies of its rows go to copies,
 // if given.
-func disarmJournalFile(dir *safepath.Dir, f *os.File, copies string) error {
+func disarmJournalFile(dir *safepath.Dir, f *os.File, copies *safepath.Dir) error {
 	copied, _, err := openFirewallDB(dir, f, journalSnapshot)
 	if err != nil {
 		return err
@@ -679,9 +686,10 @@ func disarmJournalFile(dir *safepath.Dir, f *os.File, copies string) error {
 	if err == nil && pending {
 		err = copied.disarm(time.Now())
 	}
-	if err == nil && copies != "" {
+	if err == nil && copies != nil {
 		copied.dir = copies
 		err = copied.RefreshCopy()
+		copied.dir = nil // the caller closes it
 	}
 	return errors.Join(err, copied.Close())
 }

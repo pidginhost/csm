@@ -275,7 +275,7 @@ func firewallMutationPaths(t *testing.T, dir string) (map[string]firewallEffects
 var firewallNonMutating = []string{
 	"AppliedRuleset", "AttachJournal", "AutoBlockSoftAllowed", "BlockActionIDsForStartup",
 	"BlockActionsUnproven", "BlockAdmissionSnapshot", "BlockProtected", "BlockedCount",
-	"BlockedEntries", "BlockedSubnetCovering", "BlockedSubnets", "CheckBlockBatch",
+	"BlockedEntries", "BlockedSubnetCovering", "BlockedSubnets", "CaptureRuleset", "CheckBlockBatch",
 	"CheckBlockBatchEffects", "ClockHeld", "CloudflareCovers", "CloudflareIPs",
 	"CompareOpenActions", "Config", "DropInfraResolved", "FinishOpenActions",
 	"HeldBlockActions", "HoldBlockBatches", "HoldClock", "IsAllowed", "IsBlocked",

@@ -228,8 +228,9 @@ func (e *Engine) RefreshChangedCountrySets() error { return ErrUnsupportedPlatfo
 
 func (e *Engine) ProbeBlockState() error { return ErrUnsupportedPlatform }
 
-func (e *Engine) ResyncBlockGate() error { return nil }
-func (e *Engine) AppliedRuleset() string { return "" }
+func (e *Engine) ResyncBlockGate() error            { return nil }
+func (e *Engine) AppliedRuleset() string            { return "" }
+func (e *Engine) CaptureRuleset(func() error) error { return ErrUnsupportedPlatform }
 func (e *Engine) RestoreRuleset(_ string, _ func() error) (error, error) {
 	return ErrUnsupportedPlatform, nil
 }

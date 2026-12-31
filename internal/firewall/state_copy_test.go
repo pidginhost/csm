@@ -139,6 +139,8 @@ func TestEditedCopyIsNotOurs(t *testing.T) {
 		"time":        {"2026-01-02T03:04:05.678901234Z", "2026-01-02T03:04:05.678901235Z"},
 		"digest":      {`"sha256": "`, `"sha256": "0`},
 		"no store":    {`"store": "store-one"`, `"store": ""`},
+		"no revision": {`"revision": 7`, `"revision": 0`},
+		"bad stamp":   {`"revision": 7`, `"revision": "7"`},
 	} {
 		if !strings.Contains(data, edit[0]) {
 			t.Fatalf("%s: nothing to edit in\n%s", name, data)

@@ -173,13 +173,15 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 	if retime == nil {
 		retime = (*firewall.Engine).RetimeBlocks
 	}
-	setFirewallRestoreHooks(func() {
-		settleHeldFirewallRows(engine)
-		gateFirewallRows(engine, ops)
+	setFirewallRestoreHooks(func() error {
+		if err := gateFirewallRows(engine, ops); err != nil {
+			return err
+		}
 		d.dynDNSRestored = true
 		if d.dynDNS != nil {
 			d.dynDNS.Wake()
 		}
+		return nil
 	}, func() {
 		if err := retime(engine); err != nil {
 			csmlog.Warn("firewall blocks keep the timers of the restored ruleset", "err", err)
@@ -296,7 +298,7 @@ func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops
 	db, settled, openErr := d.fwJournal.start(d.cfg.StatePath, ops.open)
 	// Report what was found even when this attempt fails: the next one finds
 	// the files already settled.
-	d.noteFirewallSettled(settled)
+	d.noteFirewallSettled(settled, openErr == nil)
 	var state firewall.StateStore = db
 	if openErr != nil {
 		csmlog.Warn("firewall database unavailable", "err", openErr)
@@ -306,7 +308,9 @@ func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops
 	}
 	engine, err := ops.newEngine(effectiveFirewall, d.cfg.StatePath, state)
 	if err != nil {
-		return nil, fmt.Errorf("initializing firewall: %w", err)
+		// In particular, a constructor error cannot turn a preservation
+		// failure into a retryable start.
+		return nil, fmt.Errorf("initializing firewall: %w", errors.Join(openErr, err))
 	}
 	if from, held := ops.readClockHold(); held && !from.IsZero() {
 		csmlog.Warn("system clock is far ahead since boot and not synchronised; temporary blocks count elapsed time until it is")
@@ -365,8 +369,9 @@ func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops
 		}
 		d.fwCompared = true
 	}
-	settleHeldFirewallRows(engine)
-	gateFirewallRows(engine, ops)
+	if err = gateFirewallRows(engine, ops); err != nil {
+		return nil, err
+	}
 
 	err = settleFirewallApply(ops.apply(engine))
 	if err != nil {
@@ -387,7 +392,7 @@ func (d *Daemon) openUnusedFirewall(open firewallOpen) {
 		return
 	}
 	_, settled, err := d.fwJournal.start(d.cfg.StatePath, open)
-	d.noteFirewallSettled(settled)
+	d.noteFirewallSettled(settled, err == nil)
 	d.reportFirewallSettled()
 	if err != nil {
 		csmlog.Warn("firewall database unavailable", "err", err)
@@ -413,15 +418,30 @@ func (d *Daemon) reportFirewallSettled() {
 }
 
 // noteFirewallSettled keeps what an open found until startup reports it.
-func (d *Daemon) noteFirewallSettled(settled store.FirewallSettled) {
+func (d *Daemon) noteFirewallSettled(settled store.FirewallSettled, opened bool) {
 	d.fwRowsLost = d.fwRowsLost || settled.StartedEmpty
-	if settled.Imported {
+	if opened && settled.Imported {
 		csmlog.Info("firewall state taken over from state.json", "rows", settled.Rows)
 	}
-	if settled.Warning != "" {
+	if opened && settled.Warning != "" {
 		csmlog.Warn(settled.Warning)
 	}
 	finding, lost := firewallSettledFinding(settled)
+	if !opened && finding != nil {
+		// The plan identifies a source before the first database write.
+		// Report the evidence without claiming it was installed.
+		finding.Message = "firewall state recovery did not finish at startup"
+		finding.Details = "Check the firewall startup error before relying on the saved blocks and allows."
+		if settled.Recovered != nil {
+			finding.Details += fmt.Sprintf(" The copy was written at %s (revision %d).", settled.RecoveredAt.UTC().Format(time.RFC3339), settled.Recovered.Revision)
+		}
+		if len(settled.SetAside) != 0 {
+			finding.Details += " Files kept at " + strings.Join(settled.SetAside, ", ") + "."
+		}
+		if lost != "" {
+			finding.Details += " Abuse reports stay paused until CSM restarts."
+		}
+	}
 	d.fwStateAsideMu.Lock()
 	defer d.fwStateAsideMu.Unlock()
 	if finding != nil {
@@ -438,24 +458,30 @@ func (d *Daemon) firewallStateSetAside() string {
 	return d.fwStateAside
 }
 
-// settleHeldFirewallRows moves the rows an earlier clock hold left marked,
-// before the gate or Apply drops them as expired.
-func settleHeldFirewallRows(engine *firewall.Engine) {
+// A later successful read could expire a block before its held
+// deadline has moved. Retry here, then let startup or rollback retry.
+func settleHeldFirewallRows(engine *firewall.Engine) error {
 	if err := engine.SettleHeldRows(); err != nil {
-		// Apply retries a failed checkpoint read, but by then it may
-		// discard an unmoved block. Retry while the marks are still here.
 		if retryErr := engine.SettleHeldRows(); retryErr != nil {
-			csmlog.Warn("firewall blocks placed before the clock was synchronised may end early", "err", errors.Join(err, retryErr))
+			return fmt.Errorf("restoring held block timers: %w", errors.Join(err, retryErr))
 		}
 	}
+	return nil
 }
 
 // gateFirewallRows holds back, before Apply restores them, the rows whose
 // attempts the ledger has not proven applied. Without a readable ledger
 // nothing is proven: the rows are restored as before, the engine never
 // evicts them, and status reports why until the next start.
-func gateFirewallRows(engine *firewall.Engine, ops firewallStartupOps) {
+func gateFirewallRows(engine *firewall.Engine, ops firewallStartupOps) error {
+	if err := settleHeldFirewallRows(engine); err != nil {
+		return err
+	}
 	ids, stateErr := engine.BlockActionIDsForStartup()
+	if stateErr != nil {
+		// A later successful read cannot restore rows the ledger never saw.
+		return fmt.Errorf("reading saved firewall actions before restore: %w", stateErr)
+	}
 	read := ops.unproven
 	if read == nil {
 		read = readUnprovenBlockActions
@@ -464,10 +490,10 @@ func gateFirewallRows(engine *firewall.Engine, ops firewallStartupOps) {
 	if err != nil {
 		engine.SetBlockActionsUnproven(err)
 		csmlog.Warn("firewall restores automatic blocks without a readable ledger", "err", err)
-		return
+		return nil
 	}
-	if stateErr != nil || len(unproven) == 0 {
-		return // Apply preserves an unreadable state file.
+	if len(unproven) == 0 {
+		return nil
 	}
 	if _, markErr := engine.MarkBlockActionsUnverified(unproven); markErr != nil {
 		csmlog.Warn("firewall holds unproven blocks back in memory only", "err", markErr)
@@ -483,10 +509,10 @@ func gateFirewallRows(engine *firewall.Engine, ops firewallStartupOps) {
 	}
 	if err != nil {
 		csmlog.Warn("firewall keeps settled blocks held back until the ledger can be read", "err", err)
-		return
+		return nil
 	}
 	if len(settled) == 0 {
-		return
+		return nil
 	}
 	if ops.removeRows != nil {
 		_, err = ops.removeRows(engine, settled)
@@ -496,6 +522,7 @@ func gateFirewallRows(engine *firewall.Engine, ops firewallStartupOps) {
 	if err != nil {
 		csmlog.Warn("firewall keeps settled blocks held back until their rows can be removed", "err", err)
 	}
+	return nil
 }
 
 // seedFirewallLease gives the engine, before Apply restores timed blocks,

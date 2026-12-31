@@ -22,10 +22,10 @@ func (e *stateDurabilityError) Unwrap() error { return e.cause }
 // prior intent before returning so background cleanup retains its retry rows.
 // Both failures must be exposed if storage also refuses the rollback.
 func (e *Engine) persistFirewallIntent(prior, next FirewallState) error {
-	return persistStateIntent(&prior, &next, e.saveState)
+	return e.persistStateIntent(&prior, &next, e.saveState)
 }
 
-func persistStateIntent(prior, next *FirewallState, save func(*FirewallState) error) error {
+func (e *Engine) persistStateIntent(prior, next *FirewallState, save func(*FirewallState) error) error {
 	err := save(next)
 	if err == nil {
 		return nil
@@ -34,7 +34,17 @@ func persistStateIntent(prior, next *FirewallState, save func(*FirewallState) er
 	if !errors.As(err, &uncertain) {
 		return err
 	}
-	if restoreErr := save(prior); restoreErr != nil {
+	var restoreErr error
+	if commit, ok := errors.AsType[*StateCommitError](err); ok {
+		// The engine's view can have pruned, merged or canonicalized rows
+		// owned by different actions. Restore the actual prior revision.
+		state := commit.Previous
+		e.overlayUnverifiedBlockActionsLocked(&state)
+		restoreErr = e.writeStateLocked(state)
+	} else {
+		restoreErr = save(prior)
+	}
+	if restoreErr != nil {
 		return fmt.Errorf("partial failure: %w (state restore failed: %w)", err, restoreErr)
 	}
 	uncertain.restored = true

@@ -44,7 +44,6 @@ type Engine struct {
 	blockBatchesHeld       bool
 	blockRemovalPending    bool
 	stateReadErr           error // the last read of the saved rows failed
-	stateApplyErr          error // set while Apply installs base rules without rows
 	mu                     sync.Mutex
 	conn                   *nftables.Conn
 	// listTables, when set, replaces conn.ListTables (tests inject a
@@ -333,8 +332,9 @@ type FirewallState struct {
 	Allowed     []AllowedEntry   `json:"allowed"`
 	PortAllowed []PortAllowEntry `json:"port_allowed"`
 
-	// revision is the saved revision an engine read these rows at.
-	revision uint64
+	// A constructed state has no origin. A load can also observe a store
+	// with no rows yet, or fail before it gets a revision.
+	origin *stateOrigin
 }
 
 // portU16 converts an operator-configured int port to the uint16 nftables
@@ -676,7 +676,7 @@ func (e *Engine) dosExemptV6Lookup(reg uint32) []expr.Any {
 // ruleset was running before - the server is never left without a
 // firewall. Equally important: the new ruleset never appears with
 // EMPTY blocked sets between the table-swap and the persisted-state
-// load; an attacker IP from state.json is blocked from the moment
+// load. A saved block applies from the moment
 // the new table becomes the live one.
 func (e *Engine) Apply() (resultErr error) {
 	op := &journalOp{}
@@ -731,9 +731,7 @@ func (e *Engine) applyRulesetLocked() (resultErr error) {
 	// regression on a fresh install).
 	initial := e.computeInitialBlockStateLocked()
 	unreadable := e.stateFaultLocked()
-	e.stateApplyErr = unreadable
 	defer func() {
-		e.stateApplyErr = nil
 		if unreadable != nil && !errors.Is(resultErr, unreadable) {
 			resultErr = errors.Join(unreadable, resultErr)
 		}
@@ -763,6 +761,18 @@ func (e *Engine) applyRulesetLocked() (resultErr error) {
 	moduleUse{}.record(e.statePath, before)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errTableListing, err)
+	}
+	// Discovery may have waited while the saved rows were replaced. Refuse
+	// before queueing even the delete on the shared connection.
+	if unreadable == nil {
+		revision, readErr := e.stateStore().FirewallRevision()
+		if readErr != nil && !errors.Is(readErr, ErrStateUninitialized) {
+			e.stateReadErr = readErr
+			unreadable = e.stateFaultLocked()
+			initial = initialBlockState{}
+		} else if revision != e.stateCacheKey.revision {
+			return ErrStateConflict
+		}
 	}
 	var running *nftables.Table
 	for _, t := range tables {
@@ -861,7 +871,7 @@ func (e *Engine) createSets() error {
 	// blocks; there must be NO set-level default timeout: the kernel assigns
 	// the default to every element added without its own timeout (the netlink
 	// library omits zero element timeouts), so a default would silently expire
-	// permanent blocks (deny, promote) while state.json still says blocked.
+	// permanent blocks (deny, promote) while the database still says blocked.
 	e.setBlocked = &nftables.Set{
 		Table:      e.table,
 		Name:       "blocked_ips",
@@ -1278,8 +1288,13 @@ func (e *Engine) createInputChain() {
 	e.addSetMatchRuleV6(e.setAllowed6, expr.VerdictAccept)
 
 	// Rule 9: Port-specific allows (IP+port, e.g. MySQL access for specific IPs)
-	state := e.loadStateFile()
-	for _, pa := range state.PortAllowed {
+	// Use the very same snapshot as the initial set elements. A second
+	// load here could install port allows from a different revision.
+	var ports []PortAllowEntry
+	if e.stateReadErr == nil && e.stateCache != nil {
+		ports = e.stateCache.PortAllowed
+	}
+	for _, pa := range ports {
 		exprs := buildPortAllowExprs(pa, e.cfg.IPv6)
 		if exprs == nil {
 			continue
@@ -2826,12 +2841,8 @@ func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Dur
 		return BlockOutcomeNoop, nil
 	}
 
-	// Persist to state BEFORE adding the kernel element. state.json is the
-	// seed source on the next Apply, so a crash after this point but before the
-	// kernel add leaves a durable record that Apply re-applies. The previous
-	// ordering (kernel first, then state) left a window where a process kill
-	// produced a permanent kernel block with no state row: it never expired
-	// (timeout 0) yet a later state-seeded Apply would silently drop it.
+	// Save the block before adding the kernel element. After a crash
+	// Apply restores saved rows and drops any kernel-only blocks.
 	// Zero ExpiresAt means permanent.
 	at := e.leaseNowLocked()
 	entry := BlockedEntry{
@@ -2872,7 +2883,7 @@ func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Dur
 	// nf_tables treats NEWSETELEM without NLM_F_EXCL on an existing key as
 	// an acknowledged no-op that keeps the old timeout, so the element must be
 	// deleted and re-added in the same batch, as PromoteToPermanentBlock does;
-	// otherwise state.json and every CSM surface disagree with the kernel.
+	// otherwise the saved timeout disagrees with the kernel.
 	replaceExisting := !skipExisting && firewallStateHasBlocked(priorState, ip)
 	if !skipExisting && !replaceExisting {
 		// State is normally written before the kernel batch, but older builds
@@ -2925,21 +2936,21 @@ func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Dur
 	if replaceExisting {
 		if err := conn.SetDeleteElements(targetSet, []nftables.SetElement{{Key: key}}); err != nil {
 			if restoreErr := act.restored(e.restoreBlockStateAfterFailureLocked(priorState, ip)); restoreErr != nil {
-				return BlockOutcomeNoop, fmt.Errorf("replacing blocked element: %w (state restore failed: %v)", err, restoreErr)
+				return BlockOutcomeNoop, fmt.Errorf("replacing blocked element: %w (state restore failed: %w)", err, restoreErr)
 			}
 			return BlockOutcomeNoop, fmt.Errorf("replacing blocked element: %w", err)
 		}
 	}
 	if err := conn.SetAddElements(targetSet, elem); err != nil {
 		if restoreErr := act.restored(e.restoreBlockStateAfterFailureLocked(priorState, ip)); restoreErr != nil {
-			return BlockOutcomeNoop, fmt.Errorf("adding to blocked set: %w (state restore failed: %v)", err, restoreErr)
+			return BlockOutcomeNoop, fmt.Errorf("adding to blocked set: %w (state restore failed: %w)", err, restoreErr)
 		}
 		return BlockOutcomeNoop, fmt.Errorf("adding to blocked set: %w", err)
 	}
 	if evictTempIP != "" {
 		if err := conn.SetDeleteElements(evictSet, []nftables.SetElement{{Key: evictKey}}); err != nil {
 			if restoreErr := act.restored(e.restoreBlockStateAfterFailureLocked(priorState, ip)); restoreErr != nil {
-				return BlockOutcomeNoop, fmt.Errorf("evicting temp block %s: %w (state restore failed: %v)", evictTempIP, err, restoreErr)
+				return BlockOutcomeNoop, fmt.Errorf("evicting temp block %s: %w (state restore failed: %w)", evictTempIP, err, restoreErr)
 			}
 			return BlockOutcomeNoop, fmt.Errorf("evicting temp block %s: %w", evictTempIP, err)
 		}
@@ -2954,7 +2965,7 @@ func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Dur
 	act.recordBlockTimeout(timeout)
 	if flushErr != nil {
 		if restoreErr := act.restored(e.restoreBlockStateAfterFailureLocked(priorState, ip)); restoreErr != nil {
-			return BlockOutcomeNoop, fmt.Errorf("flushing: %w (state restore failed: %v)", flushErr, restoreErr)
+			return BlockOutcomeNoop, fmt.Errorf("flushing: %w (state restore failed: %w)", flushErr, restoreErr)
 		}
 		return BlockOutcomeNoop, fmt.Errorf("flushing: %w", flushErr)
 	}
@@ -3110,8 +3121,8 @@ func (e *Engine) blockIPTargetFromState(ip string, timeout time.Duration, skipEx
 
 	// Enforce deny IP limits. Prefer counts from the live nft set
 	// so an entry the kernel already expired no longer counts
-	// against the cap. Fall back to the cached state.json count
-	// (existing behaviour) if the live query is unavailable.
+	// against the cap. Fall back to the cached count if the live
+	// query is unavailable.
 	if e.cfg.DenyIPLimit > 0 || e.cfg.DenyTempIPLimit > 0 {
 		// A row of a family the firewall does not filter holds no element:
 		// it fills no slot and no block can replace it.
@@ -3450,13 +3461,13 @@ func (e *Engine) removeBlockedIPLocked(req ActionRequest, checked *FirewallState
 		return beginErr
 	}
 	defer act.finishFailure(&resultErr)
-	if err := persistStateIntent(&priorState, &nextState, save); err != nil {
+	if err := e.persistStateIntent(&priorState, &nextState, save); err != nil {
 		return fmt.Errorf("persisting unblock for %s: %w", ip, err)
 	}
 
 	if err := e.conn.SetDeleteElements(targetSet, []nftables.SetElement{{Key: key}}); err != nil {
 		if restoreErr := act.restored(save(&priorState)); restoreErr != nil {
-			return fmt.Errorf("removing from blocked set: %w (state restore failed: %v)", err, restoreErr)
+			return fmt.Errorf("removing from blocked set: %w (state restore failed: %w)", err, restoreErr)
 		}
 		return fmt.Errorf("removing from blocked set: %w", err)
 	}
@@ -3467,7 +3478,7 @@ func (e *Engine) removeBlockedIPLocked(req ActionRequest, checked *FirewallState
 			return act.finish(nil)
 		}
 		if restoreErr := act.restored(save(&priorState)); restoreErr != nil {
-			return fmt.Errorf("flushing: %w (state restore failed: %v)", err, restoreErr)
+			return fmt.Errorf("flushing: %w (state restore failed: %w)", err, restoreErr)
 		}
 		return fmt.Errorf("flushing: %w", err)
 	}
@@ -3475,7 +3486,7 @@ func (e *Engine) removeBlockedIPLocked(req ActionRequest, checked *FirewallState
 }
 
 // IsBlocked returns true if the IP is currently in the engine's blocked state.
-// Uses the persisted state file (which is cleaned of expired entries on load).
+// The engine drops expired entries when it loads the saved rows.
 //
 // The lookup is O(1) via the blockedIPIndex map populated from the
 // cached state. Linear scans over the parsed slice are gone -- on
@@ -3502,7 +3513,7 @@ func (e *Engine) IsBlocked(ip string) bool {
 }
 
 // IsAllowed reports whether ip is on the operator allowed_ips set, read from
-// the in-memory cache built from state.json. Mirrors IsBlocked, including the
+// the cache of saved rows. Mirrors IsBlocked, including the
 // canonical-form retry for IPv4-mapped IPv6 callers.
 func (e *Engine) IsAllowed(ip string) bool {
 	e.mu.Lock()
@@ -3535,12 +3546,10 @@ func ipSetIndexContains(index map[string]struct{}, ip string) bool {
 	return false
 }
 
-// IsBlockedLive queries the live nftables set, not the in-memory cache built
-// from state.json. The cache can drift from the kernel when nft auto-expires
-// entries faster than CSM rewrites state.json, or when an out-of-band flush
-// happens. Reconcile loops should consult this method so the local tracker
-// shrinks in lock-step with the kernel; per-packet hot paths should stay on
-// IsBlocked since this issues a netlink RTT.
+// IsBlockedLive queries the live nftables set. Expiry or an external flush
+// can remove an entry before the engine updates its cache. Reconciliation
+// needs the live answer. Use IsBlocked on per-packet paths to avoid a
+// netlink round trip.
 //
 // Malformed IPs are reported as absent. Netlink and engine-initialization
 // failures are returned so callers can keep their cached answer instead of
@@ -3554,7 +3563,7 @@ func (e *Engine) IsBlockedLive(ip string) (bool, error) {
 // livePermTempCountsLocked returns the count of permanent and temporary
 // entries across the blocked v4 + v6 nft sets. Used by blockIPTarget so
 // the deny limits trip against the kernel's actual state instead of
-// stale state.json entries that the kernel already expired. Live keys
+// stale saved rows that the kernel already expired. Live keys
 // with verified CSM state are classified from state because nft
 // timeout attributes can reflect inherited/default set behaviour rather
 // than the operator's block intent. Out-of-state live keys fall back to
@@ -3856,7 +3865,7 @@ func (e *Engine) changeAllow(ip, reason, source string, timeout time.Duration, a
 	if blockedSet != nil {
 		if err := conn.SetDeleteElements(blockedSet, []nftables.SetElement{{Key: blockedKey}}); err != nil {
 			if restoreErr := act.restored(e.saveState(&priorState)); restoreErr != nil {
-				return fmt.Errorf("removing from blocked set: %w (state restore failed: %v)", err, restoreErr)
+				return fmt.Errorf("removing from blocked set: %w (state restore failed: %w)", err, restoreErr)
 			}
 			logNftSetOpErr(action+" remove from blocked", ip, err)
 			return fmt.Errorf("removing from blocked set: %w", err)
@@ -3864,14 +3873,14 @@ func (e *Engine) changeAllow(ip, reason, source string, timeout time.Duration, a
 	}
 	if err := conn.SetAddElements(allowedSet, []nftables.SetElement{{Key: allowedKey}}); err != nil {
 		if restoreErr := act.restored(e.saveState(&priorState)); restoreErr != nil {
-			return fmt.Errorf("adding to allowed set: %w (state restore failed: %v)", err, restoreErr)
+			return fmt.Errorf("adding to allowed set: %w (state restore failed: %w)", err, restoreErr)
 		}
 		return fmt.Errorf("adding to allowed set: %w", err)
 	}
 	if err := act.flushed(conn.Flush()); err != nil {
 		if retryErr := e.retryAllowAfterBenignFlushError(allowedSet, allowedKey, err, act); retryErr != nil {
 			if restoreErr := act.restored(e.saveState(&priorState)); restoreErr != nil {
-				return fmt.Errorf("flushing: %w (state restore failed: %v)", err, restoreErr)
+				return fmt.Errorf("flushing: %w (state restore failed: %w)", err, restoreErr)
 			}
 			if act.missingElement(err) {
 				return fmt.Errorf("flushing: %w (retry failed: %w)", err, retryErr)
@@ -4165,7 +4174,7 @@ func (e *Engine) FlushBlocked() (resultErr error) {
 	}
 	if err := act.flushed(e.conn.Flush()); err != nil {
 		if restoreErr := act.restored(e.saveState(&priorState)); restoreErr != nil {
-			return fmt.Errorf("flushing blocked set: %w (state restore failed: %v)", err, restoreErr)
+			return fmt.Errorf("flushing blocked set: %w (state restore failed: %w)", err, restoreErr)
 		}
 		return fmt.Errorf("flushing blocked set: %w", err)
 	}
@@ -4692,10 +4701,7 @@ func (e *Engine) isLocalAddrLocked(ip string) bool {
 	return ok
 }
 
-// BlockedCount returns the number of live blocked IP entries the engine
-// is enforcing. Sourced from the same state file Status() uses, so
-// `/api/v1/status` and `csm firewall status` agree on the number. Expired
-// entries are pruned by loadStateFile before being counted.
+// BlockedCount counts saved IP blocks after expiry and family filtering.
 func (e *Engine) BlockedCount() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -4703,10 +4709,8 @@ func (e *Engine) BlockedCount() int {
 	return countBlockedRules(s.Blocked, e.cfg != nil && e.cfg.IPv6)
 }
 
-// RuleCounts returns the cardinality of every firewall rule category from
-// the engine state file with expired temp bans pruned. Callers needing a
-// live count (e.g. Prometheus gauges) must use this rather than the bbolt
-// store, which holds only the migration-time snapshot.
+// RuleCounts counts the rules the engine would restore. Raw database rows
+// can include expired or unverified entries.
 func (e *Engine) RuleCounts() RuleCounts {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -4778,6 +4782,9 @@ type initialBlockState struct {
 func (e *Engine) computeInitialBlockStateLocked() initialBlockState {
 	now := e.expiryNow()
 	state := e.loadStateFileAtLocked(now)
+	if e.stateReadErr != nil {
+		state = FirewallState{} // only base rules can be installed
+	}
 	return e.initialBlockStateFromRowsLocked(state, now)
 }
 
@@ -5214,13 +5221,11 @@ func (e *Engine) keepExpiredRowsLocked(state *FirewallState) {
 }
 
 func copyFirewallState(s FirewallState) FirewallState {
-	return FirewallState{
-		Blocked:     append([]BlockedEntry(nil), s.Blocked...),
-		BlockedNet:  append([]SubnetEntry(nil), s.BlockedNet...),
-		Allowed:     append([]AllowedEntry(nil), s.Allowed...),
-		PortAllowed: append([]PortAllowEntry(nil), s.PortAllowed...),
-		revision:    s.revision,
-	}
+	s.Blocked = slices.Clone(s.Blocked)
+	s.BlockedNet = slices.Clone(s.BlockedNet)
+	s.Allowed = slices.Clone(s.Allowed)
+	s.PortAllowed = slices.Clone(s.PortAllowed)
+	return s
 }
 
 func upsertBlockedEntryInState(state *FirewallState, entry BlockedEntry) {

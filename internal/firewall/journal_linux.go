@@ -64,6 +64,11 @@ type journalAction struct {
 // beginActionLocked saves the intent of a change from prior to next, before
 // either the store or the kernel sees it. The caller holds e.mu.
 func (e *Engine) beginActionLocked(req ActionRequest, evicted string, prior, next FirewallState) (*journalAction, error) {
+	if !rulesetAction(req.Operation) {
+		if err := e.snapshotFaultLocked(next); err != nil {
+			return nil, err
+		}
+	}
 	switch req.Operation {
 	case "temp_allow_expired", "temp_subnet_expired":
 		return nil, nil // the end time is part of the original action
@@ -250,7 +255,9 @@ func (a *journalAction) rejected(err error) bool {
 	if errors.As(err, &uncertain) && !uncertain.restored {
 		return false
 	}
-	if rulesetAction(a.rec.Request.Operation) {
+	// A failed revision check proves this intent was never saved, even
+	// when the replacement changed the same target.
+	if errors.Is(err, ErrStateConflict) || rulesetAction(a.rec.Request.Operation) {
 		return true
 	}
 	saved, _, readErr := a.e.savedRowsLocked()

@@ -48,6 +48,15 @@ func (e *Engine) SMTPRestriction() *SMTPRestriction {
 	return applied
 }
 
+// CaptureRuleset keeps the kernel dump and its saved rows together. An
+// operator change can otherwise fall between them even with admission held.
+// The callback reads the store directly and must not call the engine.
+func (e *Engine) CaptureRuleset(capture func() error) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return capture()
+}
+
 // RestoreRuleset serializes the kernel replacement and its proofs with Apply
 // and lock readers. A monitoring failure must not undo a successful restore.
 func (e *Engine) RestoreRuleset(baseline string, restore func() error) (restoreErr, monitorErr error) {

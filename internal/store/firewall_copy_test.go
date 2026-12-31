@@ -15,6 +15,7 @@ import (
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/firewall/statetest"
 	csmlog "github.com/pidginhost/csm/internal/log"
+	"github.com/pidginhost/csm/internal/safepath"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -272,8 +273,11 @@ func TestCopyIsBehindAfterAnUncertainCommit(t *testing.T) {
 		t.Fatalf("replace = %v", err)
 	}
 	boltUpdate = previous
-	if d.CopyError() == nil {
+	if !errors.Is(d.CopyError(), firewall.ErrStateCommitUncertain) {
 		t.Fatal("the copy may be behind and nothing says so")
+	}
+	if _, ok := errors.AsType[*firewall.StateCommitError](d.CopyError()); ok {
+		t.Fatal("copy status retained the private rows of the failed change")
 	}
 	if err := d.RefreshCopy(); err != nil || d.CopyError() != nil {
 		t.Fatalf("refresh = %v, %v", err, d.CopyError())
@@ -344,8 +348,8 @@ func TestRefreshCopyReadsBackWhatItWrote(t *testing.T) {
 	}
 	previous := readFirewallCopy
 	t.Cleanup(func() { readFirewallCopy = previous })
-	readFirewallCopy = func(path string) ([]byte, error) {
-		data, err := os.ReadFile(path)
+	readFirewallCopy = func(dir *safepath.Dir, name string) ([]byte, error) {
+		data, err := previous(dir, name)
 		return data[:len(data)/2], err
 	}
 	if err := d.RefreshCopy(); err == nil || d.CopyError() == nil {

@@ -254,7 +254,7 @@ func TestKernelRollbackMissingTable(t *testing.T) {
 			t.Fatal(err)
 		}
 		firewallDeadmanMu.Lock()
-		err = restoreFirewallKernel(rollback, cmd)
+		err = restoreFirewallKernel(rollback, cmd, func() {})
 		firewallDeadmanMu.Unlock()
 		if err != nil {
 			t.Fatal(err)

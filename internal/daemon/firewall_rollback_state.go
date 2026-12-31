@@ -10,7 +10,6 @@ import (
 	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/firewall"
 	csmlog "github.com/pidginhost/csm/internal/log"
-	"github.com/pidginhost/csm/internal/store"
 )
 
 // firewallRollbackStore holds the saved rows while the daemon has the
@@ -18,17 +17,8 @@ import (
 // state.json, which the next start takes over.
 var firewallRollbackStore firewall.StateStore
 
-func setFirewallRollbackStore(db *store.FirewallDB) {
-	firewallDeadmanMu.Lock()
-	defer firewallDeadmanMu.Unlock()
-	firewallRollbackStore = nil
-	if db != nil {
-		firewallRollbackStore = db
-	}
-}
-
 // firewallStateSnapshotPath is where the apply-confirmed window keeps the
-// pre-apply copy of state.json, beside the nft ruleset snapshot.
+// pre-apply rows, beside the nft ruleset snapshot.
 func firewallStateSnapshotPath(rollbackFile string) string {
 	return rollbackFile + ".state.json"
 }
@@ -83,8 +73,7 @@ func currentFirewallRows(rollbackFile string) (firewall.FirewallState, error) {
 // restoreFirewallStateSnapshot puts the snapshotted rows back.
 // Keep the snapshot until the window owner disarms rollback: a later
 // configuration or marker failure must permit the same restore again.
-// No snapshot (an older window) or an unusable one reports no state restore
-// and is not an error.
+// Older windows can have no snapshot or a zero-length one.
 func restoreFirewallStateSnapshot(rollbackFile string) (bool, error) {
 	snap := firewallStateSnapshotPath(rollbackFile)
 	data, err := os.ReadFile(snap) // #nosec G304 -- CSM-owned state dir.
@@ -96,19 +85,30 @@ func restoreFirewallStateSnapshot(rollbackFile string) (bool, error) {
 	}
 	// Older versions wrote an empty file for a missing state.json, but a
 	// reset can also leave it of a file with saved blocks. Keep what is there.
-	state, _, err := firewall.DecodeStateFile(data)
-	if err != nil {
-		csmlog.Warn("firewall state snapshot is empty or damaged; keeping the current saved blocks and allows", "err", err)
+	if len(data) == 0 {
+		csmlog.Warn("firewall state snapshot is empty; keeping the current saved blocks and allows")
 		return false, nil
 	}
+	state, stamp, err := firewall.DecodeStateFile(data)
+	if err != nil {
+		return false, fmt.Errorf("decoding firewall state snapshot: %w", err)
+	}
 	if firewallRollbackStore == nil {
+		// An older version may have snapshotted a stamped copy verbatim.
+		// Restoring the stamp would let the database discard the rollback.
+		if stamp != nil {
+			data, err = json.MarshalIndent(state, "", "  ")
+			if err != nil {
+				return false, fmt.Errorf("encoding firewall state snapshot: %w", err)
+			}
+		}
 		if err = atomicio.AtomicWrite(firewallStateFileFor(rollbackFile), 0o600, data); err != nil {
 			return false, fmt.Errorf("restoring firewall state: %w", err)
 		}
 		return true, nil
 	}
-	// The engine can save a change in between. The rollback wins, and the
-	// engine refuses what it built from the rows before it.
+	// With the monitor attached, the engine holds its lock across the
+	// restore. A direct writer can still advance the revision.
 	for range 10 {
 		revision, readErr := firewallRollbackStore.FirewallRevision()
 		if readErr != nil && !errors.Is(readErr, firewall.ErrStateUninitialized) {

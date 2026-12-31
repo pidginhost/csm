@@ -462,7 +462,6 @@ rollback_upgrade() {
     # The download is intact even if installing it failed.
     local newer="${tmpdir}/${ARTIFACT_NAME}"
     if ! prepare_older_version "$binary_backup" "$newer"; then
-        if [[ "$binary_was_immutable" = "1" ]]; then chattr +i "$BINARY_PATH" 2>/dev/null || true; fi
         echo "The previous version was NOT started: it could lose saved blocks and allows." >&2
         echo "CSM is stopped. The firewall rules in the kernel stay in place." >&2
         echo "Correct the error above, then run:" >&2

@@ -237,7 +237,7 @@ func (e *Engine) updateSubnetMutation(prior, next FirewallState, req ActionReque
 	}
 	if err := e.replaceBlockedSubnetSets(next.BlockedNet, act); err != nil {
 		if restoreErr := act.restored(e.saveState(&prior)); restoreErr != nil {
-			return fmt.Errorf("%w (state restore failed: %v)", err, restoreErr)
+			return fmt.Errorf("%w (state restore failed: %w)", err, restoreErr)
 		}
 		return err
 	}

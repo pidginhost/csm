@@ -24,20 +24,21 @@ func PrepareFirewallDowngrade(statePath string) (string, error) {
 	if errors.Is(err, firewall.ErrStateCorrupt) {
 		// The daemon reports damage and keeps the files. Here it only
 		// matters what the older version is going to read.
-		path := filepath.Join(statePath, firewallStatePath)
-		info, statErr := os.Stat(path)
-		if statErr != nil {
-			return "", err
+		dir, openErr := openFirewallDir(statePath)
+		if openErr != nil {
+			return "", errors.Join(err, openErr)
 		}
-		data, readErr := readFirewallCopy(path)
-		if readErr != nil {
+		defer func() { _ = dir.Close() }()
+		f, readErr := readFirewallFiles(dir)
+		if readErr != nil || f.stateErr != nil || f.leaseErr != nil && !errors.Is(f.leaseErr, fs.ErrNotExist) {
 			return "", errors.Join(err, readErr)
 		}
-		if _, _, decodeErr := firewall.DecodeStateFile(data); decodeErr != nil {
-			return "", err
+		info, statErr := dir.Stat(firewallStateCopy)
+		if statErr != nil {
+			return "", errors.Join(err, statErr)
 		}
 		return fmt.Sprintf("the firewall database is damaged: an older version continues with the rows saved in %s at %s",
-			path, info.ModTime().UTC().Format(time.RFC3339)), nil
+			filepath.Join(statePath, firewallStatePath), info.ModTime().UTC().Format(time.RFC3339)), nil
 	}
 	if err != nil {
 		return "", err

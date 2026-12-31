@@ -135,11 +135,13 @@ func (e *Engine) SettleHeldRows() error {
 	if !e.held.now.IsZero() {
 		return nil
 	}
-	// Apply reports rows that cannot be read.
 	state, _, err := e.savedRowsLocked()
-	if err != nil || !slices.ContainsFunc(state.Blocked, func(row BlockedEntry) bool { return !row.Held.At.IsZero() }) &&
+	if err != nil {
+		return err // retry before Apply can expire an unmoved block
+	}
+	if !slices.ContainsFunc(state.Blocked, func(row BlockedEntry) bool { return !row.Held.At.IsZero() }) &&
 		!slices.ContainsFunc(state.BlockedNet, func(row SubnetEntry) bool { return !row.Held.At.IsZero() }) {
-		return nil //nolint:nilerr // unreadable rows cannot be moved
+		return nil
 	}
 	if err := e.resumeLeaseLocked(); err != nil {
 		// A later write must not replace a floor we could not read.
@@ -178,7 +180,10 @@ func (e *Engine) settleHeldRowsLocked(rangeJump, addressJump func(at time.Time) 
 	if err := e.saveLeaseLocked(); err != nil {
 		return fmt.Errorf("saving released block lease: %w", err)
 	}
-	if err := e.persistFirewallIntent(prior, next); err != nil {
+	// Startup still has to check every action with the ledger. Saving
+	// the normalized view could merge two actions at the same address.
+	write := func(state *FirewallState) error { return e.writeStateLocked(*state) }
+	if err := e.persistStateIntent(&prior, &next, write); err != nil {
 		return fmt.Errorf("moving blocks placed on the held clock: %w", err)
 	}
 	return nil

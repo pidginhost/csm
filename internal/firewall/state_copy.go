@@ -30,7 +30,30 @@ func EncodeLeaseCopy(c LeaseCheckpoint, store string, revision uint64) ([]byte, 
 // DecodeStateFile reads state.json. ours is nil if the file has no stamp or
 // its content was changed after we wrote it.
 func DecodeStateFile(data []byte) (s FirewallState, ours *CopyStamp, err error) {
-	return decodeCopy[FirewallState](data)
+	s, ours, err = decodeCopy[FirewallState](data)
+	if err != nil {
+		return FirewallState{}, nil, err
+	}
+	// The zero instant can carry a nonzero offset. The omitzero tag
+	// discards it, which the store rejects as a lossy row.
+	losesOffset := func(held HeldStamp) bool {
+		if !held.Until.IsZero() {
+			return false
+		}
+		_, offset := held.Until.Zone()
+		return offset != 0
+	}
+	for i := range s.Blocked {
+		if losesOffset(s.Blocked[i].Held) {
+			return FirewallState{}, nil, errors.New("cannot save the held block's time offset")
+		}
+	}
+	for i := range s.BlockedNet {
+		if losesOffset(s.BlockedNet[i].Held) {
+			return FirewallState{}, nil, errors.New("cannot save the held range's time offset")
+		}
+	}
+	return s, ours, nil
 }
 
 // DecodeLeaseFile does the same for lease.json.
@@ -64,19 +87,19 @@ func decodeCopy[T any](data []byte) (content T, ours *CopyStamp, err error) {
 	if err = json.Unmarshal(data, &content); err != nil {
 		return zero, nil, err
 	}
-	var mark struct {
-		Copy *CopyStamp `json:"copy"`
-	}
-	// A stamp that cannot be read is not ours; the content still counts.
-	_ = json.Unmarshal(data, &mark)
-	if mark.Copy == nil || mark.Copy.Store == "" {
-		return content, nil, nil
-	}
+	// Even an unstamped file must be writable. time.Time accepts some
+	// offsets on read that it cannot encode for the database.
 	raw, err := json.Marshal(content)
 	if err != nil {
 		return zero, nil, fmt.Errorf("checking the copy: %w", err)
 	}
-	if copyDigest(raw) != mark.Copy.SHA256 {
+	var mark struct {
+		Copy *CopyStamp `json:"copy"`
+	}
+	// An unreadable stamp does not invalidate the content.
+	valid := json.Unmarshal(data, &mark) == nil
+	if !valid || mark.Copy == nil || mark.Copy.Store == "" ||
+		mark.Copy.Revision == 0 || copyDigest(raw) != mark.Copy.SHA256 {
 		return content, nil, nil
 	}
 	return content, mark.Copy, nil

@@ -219,7 +219,9 @@ func (r clockReset) moveLeaseFile(dir string) error {
 		return err
 	}
 	lease.Lease = lease.Lease.Add(-r.Back)
-	return rewriteStateFile(filepath.Join(dir, leaseCheckpointFile), *lease)
+	// Without our stamp it wins over a clock the reset could not reach, in
+	// a database with damaged rows.
+	return atomicio.AtomicWriteJSON(filepath.Join(dir, leaseCheckpointFile), 0o600, lease)
 }
 
 func (r clockReset) moveFile(dir, name, original string) error {
@@ -264,12 +266,12 @@ func (r clockReset) moveRows(state *FirewallState) {
 
 // rewriteStateFile replaces a file and keeps our stamp if it had one: a copy
 // is still a copy after the reset, and the lost database is still reported.
-func rewriteStateFile[T any](path string, content T) error {
+func rewriteStateFile(path string, content FirewallState) error {
 	old, err := os.ReadFile(path) // #nosec G304 -- fixed name under the operator-configured state path.
 	if err != nil {
 		return err
 	}
-	_, ours, err := decodeCopy[T](old)
+	_, ours, err := DecodeStateFile(old)
 	if err != nil {
 		return err
 	}

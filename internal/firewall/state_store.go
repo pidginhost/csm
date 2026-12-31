@@ -23,6 +23,19 @@ var (
 	ErrStateHeld = errors.New("firewall state is held by another process")
 )
 
+// StateCommitError carries the result of checking an uncertain replacement
+// while the store still excludes other writers. Only a visible replacement
+// has a nonzero revision and detached previous rows. Visibility says nothing
+// about durability.
+type StateCommitError struct {
+	Cause           error
+	VisibleRevision uint64
+	Previous        FirewallState
+}
+
+func (e *StateCommitError) Error() string { return e.Cause.Error() }
+func (e *StateCommitError) Unwrap() error { return e.Cause }
+
 // StateStore is the firewall-owned, lossless persistence contract for the saved
 // rows and the firewall clock. No method filters, normalizes, merges,
 // infers provenance, renews expiry, or touches the kernel.

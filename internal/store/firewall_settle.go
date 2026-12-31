@@ -1,6 +1,8 @@
 package store
 
 import (
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,9 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
-	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/safepath"
 	bolterrors "go.etcd.io/bbolt/errors"
@@ -61,37 +63,42 @@ type firewallFiles struct {
 	stateErr   error // fs.ErrNotExist, or why it is unreadable
 	lease      *firewall.LeaseCheckpoint
 	leaseStamp *firewall.CopyStamp
+	leaseErr   error
+	keptAside  bool // an unfinished import moved a damaged state.json away
 }
 
-func readFirewallFiles(dir string) (firewallFiles, error) {
+func readFirewallFiles(dir *safepath.Dir) (firewallFiles, error) {
 	var f firewallFiles
-	path := filepath.Join(dir, firewallStateCopy)
-	data, err := readFirewallCopy(path)
+	data, err := readFirewallCopy(dir, firewallStateCopy)
 	if firewall.PassingReadError(err) {
 		return f, err
 	}
 	if err == nil {
 		f.state, f.stateStamp, err = firewall.DecodeStateFile(data)
 	}
-	if f.stateErr = err; err == nil {
-		if info, statErr := os.Stat(path); statErr == nil {
-			f.stateTime = info.ModTime()
+	if f.stateErr = err; err == nil && f.stateStamp != nil {
+		info, statErr := dir.Stat(firewallStateCopy)
+		if statErr != nil {
+			return f, statErr
 		}
+		f.stateTime = info.ModTime().UTC()
 	}
-	data, err = readFirewallCopy(filepath.Join(dir, firewallLeaseCopy))
+	data, err = readFirewallCopy(dir, firewallLeaseCopy)
 	if firewall.PassingReadError(err) {
 		return f, err
 	}
 	if err == nil {
 		var ck firewall.LeaseCheckpoint
-		ck, f.leaseStamp, err = firewall.DecodeLeaseFile(data)
+		var stamp *firewall.CopyStamp
+		ck, stamp, err = firewall.DecodeLeaseFile(data)
 		if err == nil && !ck.Valid() {
 			err = errors.New("incomplete clock")
 		}
 		if err == nil {
-			f.lease = &ck
+			f.lease, f.leaseStamp = &ck, stamp
 		}
 	}
+	f.leaseErr = err
 	return f, nil
 }
 
@@ -105,6 +112,9 @@ const (
 
 // condition is an error if the database must be left alone.
 func (j *FirewallDB) condition(openErr error) (firewallDBCondition, error) {
+	if errors.Is(openErr, firewall.ErrStateUnsupported) {
+		return 0, openErr
+	}
 	if damagedJournal(openErr) {
 		return firewallDBDamaged, nil
 	}
@@ -116,14 +126,20 @@ func (j *FirewallDB) condition(openErr error) (firewallDBCondition, error) {
 	}
 	_, clockErr := j.ReadLeaseCheckpoint()
 	_, rowsErr := j.committed()
+	damaged := false
 	for _, err := range []error{clockErr, rowsErr} {
 		switch {
 		case err == nil || errors.Is(err, firewall.ErrStateUninitialized):
+		case errors.Is(err, firewall.ErrStateUnsupported):
+			return 0, err
 		case errors.Is(err, firewall.ErrStateCorrupt):
-			return firewallDBDamaged, nil
+			damaged = true
 		default:
 			return 0, err
 		}
+	}
+	if damaged {
+		return firewallDBDamaged, nil
 	}
 	if j.rows.Load() != nil {
 		return firewallDBReady, nil
@@ -137,8 +153,10 @@ type firewallPlan struct {
 	lease      *firewall.LeaseCheckpoint // replaces the saved clock
 	stateAside bool
 	dbAside    bool
-	recopy     bool // the database stands and a copy differs from it
-	fresh      bool // there were no rows anywhere
+	fresh      bool     // there were no rows anywhere
+	clearLease bool     // a restored database without a clock supersedes a stamped copy
+	recopy     bool     // the database stands and a copy differs from it
+	pending    []string // set-aside files awaiting their final names
 	result     FirewallSettled
 }
 
@@ -153,9 +171,11 @@ func planFirewall(db *FirewallDB, condition firewallDBCondition, f firewallFiles
 	case f.stateErr == nil && f.stateStamp == nil:
 		p.rows, p.result.Imported = &f.state, true
 	case condition == firewallDBReady:
-		meta := db.rows.Load().meta
+		rows := db.rows.Load()
+		meta := rows.meta
 		stamp := f.stateStamp
-		p.recopy = stamp == nil || stamp.Store != meta.Store || stamp.Revision != meta.Revision
+		p.recopy = stamp == nil || stamp.Store != meta.Store || stamp.Revision != meta.Revision ||
+			!reflect.DeepEqual(f.state, rows.state)
 		switch {
 		case missing:
 			p.result.Warning = "state.json was missing; it was written again from the firewall database"
@@ -169,20 +189,80 @@ func planFirewall(db *FirewallDB, condition firewallDBCondition, f firewallFiles
 		p.result.StartedEmpty = p.stateAside || p.dbAside
 		p.fresh = !p.result.StartedEmpty
 	}
-	if condition == firewallDBDamaged {
-		p.lease = f.lease
-		return p, nil
+	if condition == firewallDBReady {
+		if pending := db.rows.Load().meta.Pending; pending != nil {
+			// A later unstamped file still wins over an interrupted import.
+			if p.rows == nil {
+				p.result = *pending
+			}
+			p.result.SetAside = slices.Clone(pending.SetAside)
+		}
 	}
-	saved, err := db.ReadLeaseCheckpoint()
-	if err != nil {
-		return p, err
+	var saved *firewall.LeaseCheckpoint
+	if db != nil {
+		var err error
+		saved, err = db.ReadLeaseCheckpoint()
+		if err != nil && (!p.dbAside || !errors.Is(err, firewall.ErrStateCorrupt)) {
+			return p, err
+		}
 	}
-	if f.lease != nil && (f.leaseStamp == nil || saved == nil) {
+	switch {
+	case f.lease != nil && f.leaseStamp == nil:
 		p.lease = f.lease
-	} else if saved != nil {
-		p.recopy = p.recopy || f.lease == nil || *f.lease != *saved || f.leaseStamp.Store != db.rows.Load().meta.Store
+	case p.dbAside && saved != nil:
+		// Row damage does not roll a readable clock back to an old copy.
+		p.lease = saved
+	case saved == nil && condition != firewallDBReady:
+		p.lease = f.lease
+	case saved == nil:
+		p.clearLease = f.leaseStamp != nil
+	case condition == firewallDBReady:
+		p.recopy = p.recopy || f.lease == nil || !sameStoredRow(f.lease, saved) || f.leaseStamp.Store != db.rows.Load().meta.Store
 	}
 	return p, nil
+}
+
+// openForSettlement reads the copies under the database lock. A passing
+// read error must not create even an empty database or change permissions.
+// If bbolt cannot take a damaged file, keep its lock until the exchange.
+func openForSettlement(root *safepath.Dir) (*FirewallDB, firewallFiles, *os.File, error) {
+	file, err := root.OpenFile(FirewallJournalName, os.O_RDWR, 0)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, firewallFiles{}, nil, err
+	}
+	var damage error
+	if file != nil {
+		info, lockErr := lockJournalFile(root, file, syscall.LOCK_EX)
+		if lockErr != nil {
+			return nil, firewallFiles{}, nil, errors.Join(lockErr, file.Close())
+		}
+		damage = checkJournalPages(file, info.Size())
+		if damage != nil && !damagedJournal(damage) {
+			return nil, firewallFiles{}, nil, errors.Join(damage, file.Close())
+		}
+	}
+	files, err := readFirewallFiles(root)
+	if err != nil {
+		if file != nil {
+			err = errors.Join(err, file.Close())
+		}
+		return nil, files, nil, err
+	}
+	if damage != nil {
+		return nil, files, file, damage
+	}
+	if file == nil {
+		// An interrupted first write must not look like a truncated
+		// database at the next start.
+		file, err = root.OpenFile(firewallJournalTemp+rand.Text(), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return nil, files, nil, err
+		}
+		db, publishErr := publishFirewallDB(root, file, "", nil)
+		return db, files, nil, publishErr
+	}
+	db, _, err := openFirewallDB(root, file, journalChecked)
+	return db, files, nil, err
 }
 
 // OpenFirewall opens the firewall database below statePath and settles it with
@@ -203,11 +283,19 @@ func OpenFirewall(statePath string, ledgerMark func() (time.Time, error)) (db *F
 	if err != nil {
 		return nil, result, err
 	}
-	root, err := safepath.OpenDir(dir)
+	root, err := openFirewallDir(statePath)
 	if err != nil {
 		return nil, result, err
 	}
-	defer func() { _ = root.Close() }()
+	defer func() {
+		if root != nil {
+			_ = root.Close()
+		}
+	}()
+	db, files, damaged, openErr := openForSettlement(root)
+	if damaged != nil {
+		defer func() { _ = damaged.Close() }()
+	}
 	settled := false
 	defer func() {
 		// Also on a panic: the lock must not outlive a failed start.
@@ -216,93 +304,181 @@ func OpenFirewall(statePath string, ledgerMark func() (time.Time, error)) (db *F
 			db = nil
 		}
 	}()
-	file, err := root.OpenFile(FirewallJournalName, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, result, err
-	}
-	db, _, openErr := openFirewallDB(root, file, journalCreate)
 	condition, err := db.condition(openErr)
 	if err != nil {
 		return db, result, fmt.Errorf("opening the firewall database: %w", err)
 	}
-	if err = finishFirewallClockReset(statePath, db, condition, ledgerMark); err != nil {
-		return db, result, err
+	resetting, err := firewall.ClockResetPending(statePath)
+	if err == nil && resetting {
+		if err = finishFirewallClockReset(statePath, root, db, condition, ledgerMark); err == nil {
+			files, err = readFirewallFiles(root)
+		}
 	}
-	if err = removeFirewallLeftovers(root, dir); err != nil {
-		return db, result, err
-	}
-	if err = rewriteEmptyWindow(dir); err != nil {
-		return db, result, err
-	}
-	files, err := readFirewallFiles(dir)
 	if err != nil {
+		return db, result, err
+	}
+	if err = rewriteEmptyWindow(root); err != nil {
 		return db, result, err
 	}
 	plan, err := planFirewall(db, condition, files)
 	if err != nil {
 		return db, result, err
 	}
-	result = plan.result
-	settleStep()
-	if plan.stateAside {
-		kept, asideErr := setFirewallFileAside(root, dir, firewallStateCopy)
-		if kept != "" {
-			result.SetAside = append(result.SetAside, filepath.Join(dir, kept))
-		}
-		if asideErr != nil {
-			return db, result, fmt.Errorf("%w: %w", firewall.ErrStateNotKeptAside, asideErr)
-		}
-		settleStep()
+	defer func() { result = plan.outcome(dir) }()
+	if err = plan.prepareFiles(root, files, condition); err != nil {
+		return db, result, err
 	}
 	if plan.dbAside {
-		if db != nil {
-			if err = db.Close(); err != nil {
-				return nil, result, err
-			}
-		}
-		// The replacement is complete before it takes the name, so a crash
-		// cannot leave a database that looks new and hides the damage.
+		// Keep the original locked until the complete replacement has taken
+		// its name. No reader should find an empty replacement in between.
+		original := db
 		var kept string
-		db, kept, err = replaceFirewallDB(root, func(fresh *FirewallDB) error { return fresh.importFirewall(plan) })
+		db, kept, err = replaceFirewallDB(root, func(fresh *FirewallDB, name string) error {
+			replacement := plan
+			replacement.result.SetAside = append(replacement.result.SetAside, name)
+			return fresh.importFirewall(replacement)
+		})
+		if original != nil {
+			err = errors.Join(err, original.Close())
+		}
+		if kept != "" {
+			plan.result.SetAside = append(plan.result.SetAside, kept)
+			plan.pending = append(plan.pending, kept)
+		}
 		if err != nil {
 			return db, result, fmt.Errorf("replacing the damaged firewall database: %w", err)
 		}
-		result.SetAside = append(result.SetAside, filepath.Join(dir, kept))
-		if err = pruneFirewallSetAside(root, dir, FirewallJournalName, kept); err != nil {
+		if err = pruneFirewallSetAside(root, FirewallJournalName, kept+".pending"); err != nil {
 			return db, result, err
 		}
 	} else if err = db.importFirewall(plan); err != nil {
 		return db, result, fmt.Errorf("saving the firewall state in its database: %w", err)
 	}
-	if err = root.Sync(); err != nil {
+	db.dir, root = root, nil
+	if err = plan.finishFiles(db.dir, db); err != nil {
 		return db, result, err
 	}
-	settleStep()
-	db.dir = dir
-	if plan.rows != nil || plan.lease != nil {
-		// Until both copies are on disk a file without our stamp stays the
-		// complete record, so no change may follow.
-		err = db.RefreshCopy()
-	} else if plan.recopy {
-		_ = db.RefreshCopy() // reported by CopyError
-	}
-	if err != nil {
-		return db, result, err
-	}
-	settleStep()
-	rows, err := db.committed()
-	if err != nil {
-		return db, result, err
-	}
-	result.Rows = rows.count()
 	// The marker of a finished reset stays until the copies are current.
-	if err = finishFirewallClockReset(statePath, db, firewallDBReady, ledgerMark); err != nil {
+	if err = finishFirewallClockReset(statePath, db.dir, db, firewallDBReady, ledgerMark); err != nil {
 		return db, result, err
 	}
 	settled = true
 	db.openAs = key
 	openFirewalls.Store(key, db)
 	return db, result, nil
+}
+
+// Keep only basenames in the database. A restored directory can have a
+// different path, and the caller needs the actual location on failure.
+func (p firewallPlan) outcome(dir string) FirewallSettled {
+	out := p.result
+	out.SetAside = slices.Clone(out.SetAside)
+	for i, kept := range out.SetAside {
+		if slices.Contains(p.pending, kept) {
+			kept += ".pending"
+		}
+		out.SetAside[i] = filepath.Join(dir, kept)
+	}
+	return out
+}
+
+func (p *firewallPlan) prepareFiles(root *safepath.Dir, files firewallFiles, condition firewallDBCondition) error {
+	if err := p.removeFirewallLeftovers(root); err != nil {
+		return err
+	}
+	settleStep()
+	// With no saved clock the refresh has nothing to write over a bad
+	// file. Older versions must see the same absence as the database.
+	if files.leaseErr != nil && !errors.Is(files.leaseErr, fs.ErrNotExist) {
+		kept, asideErr := setFirewallFileAside(root, firewallLeaseCopy)
+		if asideErr != nil {
+			return asideErr
+		}
+		if err := pruneFirewallSetAside(root, firewallLeaseCopy, kept); err != nil {
+			return err
+		}
+	}
+	if p.stateAside {
+		kept, asideErr := setFirewallFileAside(root, firewallStateCopy)
+		if kept != "" {
+			// A later sync, prune or listing can still fail. Report
+			// where the file actually went on every return path.
+			name := strings.TrimSuffix(kept, ".pending")
+			p.result.SetAside = append(p.result.SetAside, name)
+			p.pending = append(p.pending, name)
+		}
+		if asideErr != nil {
+			return fmt.Errorf("%w: %w", firewall.ErrStateNotKeptAside, asideErr)
+		}
+		if err := pruneFirewallSetAside(root, firewallStateCopy, kept); err != nil {
+			return err
+		}
+		settleStep()
+	}
+	entries, err := root.ReadDir()
+	if err != nil {
+		return err
+	}
+	// A repeated failure may have displaced a previously reported file
+	// from the three kept. Do not send the operator to a missing file.
+	p.result.SetAside = slices.DeleteFunc(p.result.SetAside, func(name string) bool {
+		return !slices.ContainsFunc(entries, func(e os.DirEntry) bool {
+			return e.Name() == name || e.Name() == name+".pending"
+		})
+	})
+	p.pending = p.pending[:0]
+	for _, entry := range entries {
+		if name, ok := pendingFirewallAside(entry); ok {
+			p.pending = append(p.pending, name)
+		}
+	}
+	for _, kept := range p.pending {
+		if !slices.Contains(p.result.SetAside, kept) {
+			p.result.SetAside = append(p.result.SetAside, kept)
+		}
+		if condition == firewallDBNew && files.stateErr != nil {
+			p.result.StartedEmpty = true
+		}
+	}
+	return nil
+}
+
+func (p *firewallPlan) finishFiles(root *safepath.Dir, db *FirewallDB) error {
+	if p.clearLease {
+		if err := root.Remove(firewallLeaseCopy); err != nil {
+			return err
+		}
+	}
+	if err := root.Sync(); err != nil {
+		return err
+	}
+	settleStep()
+	rows := db.rows.Load()
+	p.result.Rows = rows.count()
+	if rows.meta.Pending != nil {
+		// Until both copies are on disk the import is unfinished. Ordinary
+		// copy lag after a committed change never blocks a start.
+		if err := db.RefreshCopy(); err != nil {
+			return err
+		}
+	} else if p.recopy {
+		_ = db.RefreshCopy() // reported by CopyError
+	}
+	settleStep()
+	for len(p.pending) > 0 {
+		kept := p.pending[0]
+		if err := root.RenameTo(kept+".pending", root, kept); err != nil {
+			return err
+		}
+		p.pending = p.pending[1:]
+		if err := root.Sync(); err != nil {
+			return err
+		}
+	}
+	if rows.meta.Pending != nil {
+		return db.finishImport()
+	}
+	return nil
 }
 
 // FinishFirewallClockReset finishes an interrupted clock reset and settles
@@ -322,7 +498,7 @@ func FinishFirewallClockReset(statePath string, ledgerMark func() (time.Time, er
 	defer firewallFilesMu.Unlock()
 	file, err := root.OpenFile(FirewallJournalName, os.O_RDWR, 0)
 	if errors.Is(err, fs.ErrNotExist) {
-		return finishFirewallClockReset(statePath, nil, firewallDBNew, ledgerMark)
+		return finishFirewallClockReset(statePath, root, nil, firewallDBNew, ledgerMark)
 	}
 	if err != nil {
 		return err
@@ -330,7 +506,7 @@ func FinishFirewallClockReset(statePath string, ledgerMark func() (time.Time, er
 	db, _, openErr := openFirewallDB(root, file, journalCreate)
 	condition, err := db.condition(openErr)
 	if err == nil {
-		err = finishFirewallClockReset(statePath, db, condition, ledgerMark)
+		err = finishFirewallClockReset(statePath, root, db, condition, ledgerMark)
 	}
 	if db != nil {
 		err = errors.Join(err, db.Close())
@@ -338,7 +514,7 @@ func FinishFirewallClockReset(statePath string, ledgerMark func() (time.Time, er
 	return err
 }
 
-func finishFirewallClockReset(statePath string, db *FirewallDB, condition firewallDBCondition, ledgerMark func() (time.Time, error)) error {
+func finishFirewallClockReset(statePath string, root *safepath.Dir, db *FirewallDB, condition firewallDBCondition, ledgerMark func() (time.Time, error)) error {
 	pending, err := firewall.ClockResetPending(statePath)
 	if err != nil || !pending {
 		return err
@@ -357,10 +533,9 @@ func finishFirewallClockReset(statePath string, db *FirewallDB, condition firewa
 	// kept aside first.
 	before := db.dir
 	defer func() { db.dir = before }()
-	dir := filepath.Join(statePath, "firewall")
-	if data, readErr := readFirewallCopy(filepath.Join(dir, firewallStateCopy)); readErr == nil {
+	if data, readErr := readFirewallCopy(root, firewallStateCopy); readErr == nil {
 		if _, _, decodeErr := firewall.DecodeStateFile(data); decodeErr == nil {
-			db.dir = dir
+			db.dir = root
 		}
 	}
 	return firewall.FinishClockReset(statePath, db, mark)
@@ -368,48 +543,81 @@ func finishFirewallClockReset(statePath string, db *FirewallDB, condition firewa
 
 // rewriteEmptyWindow writes the "no saved rows" of an older version's open
 // window in full. It would answer "{}" by removing state.json.
-func rewriteEmptyWindow(dir string) error {
-	path := filepath.Join(dir, "rollback.nft.state.json")
-	data, err := readFirewallCopy(path)
+func rewriteEmptyWindow(root *safepath.Dir) error {
+	const name = "rollback.nft.state.json"
+	data, err := readFirewallCopy(root, name)
 	if err != nil || string(data) != "{}" {
 		if firewall.PassingReadError(err) {
 			return err
 		}
 		return nil
 	}
-	return atomicio.AtomicWriteJSON(path, 0o600, firewall.FirewallState{})
+	data, err = json.Marshal(firewall.FirewallState{})
+	if err != nil {
+		return err
+	}
+	return writeFirewallCopy(root, name, data)
 }
 
 // importFirewall commits the planned rows and clock together and reads them
 // back from the file.
 func (j *FirewallDB) importFirewall(p firewallPlan) error {
-	if p.rows == nil {
-		if p.lease == nil {
-			return nil
-		}
-		return j.SaveLeaseCheckpoint(*p.lease)
+	if p.rows == nil && p.lease == nil {
+		return nil
 	}
 	j.rowsMu.Lock()
 	defer j.rowsMu.Unlock()
 	var revision uint64
-	if rows, err := j.committedLocked(); err == nil {
+	rows, err := j.committedLocked()
+	if err == nil {
 		revision = rows.meta.Revision
 	} else if !errors.Is(err, firewall.ErrStateUninitialized) {
 		return err
 	}
-	next, err := j.replaceLocked(revision, *p.rows, p.lease, p.fresh)
+	var next *firewallRows
+	if p.rows != nil {
+		next, err = j.replaceLocked(revision, *p.rows, p.lease, &p.result, p.fresh && !p.result.StartedEmpty)
+	} else {
+		updated := *rows
+		updated.meta.Pending = &p.result
+		next, err = j.commitRowsLocked(rows, &updated, nil, p.lease)
+	}
 	if err != nil {
 		return err
 	}
 	j.rows.Store(nil)
 	saved, err := j.committedLocked()
+	if errors.Is(err, firewall.ErrStateUninitialized) {
+		// After a commit, absence is a mismatch. The engine treats an
+		// uninitialized store as permission to install an empty list.
+		return fmt.Errorf("reading back: %w: missing rows", firewall.ErrStateCorrupt)
+	}
 	if err != nil {
 		return fmt.Errorf("reading back: %w", err)
 	}
 	if !reflect.DeepEqual(saved, next) {
 		return fmt.Errorf("reading back: %w: different rows", firewall.ErrStateCorrupt)
 	}
+	if p.lease != nil {
+		ck, readErr := j.ReadLeaseCheckpoint()
+		if readErr != nil {
+			return fmt.Errorf("reading back the clock: %w", readErr)
+		}
+		if ck == nil || !sameStoredRow(ck, p.lease) {
+			return fmt.Errorf("reading back: %w: different clock", firewall.ErrStateCorrupt)
+		}
+	}
 	return nil
+}
+
+func (j *FirewallDB) finishImport() error {
+	j.rowsMu.Lock()
+	defer j.rowsMu.Unlock()
+	old := j.rows.Load()
+	next := *old
+	next.meta.Pending = nil
+	_, err := j.commitRowsLocked(old, &next, nil, nil)
+	return err
 }
 
 // SettleStagedFirewall settles the firewall files of an unpacked archive and
@@ -461,11 +669,11 @@ func ReadFirewallRows(statePath string) (rows firewall.FirewallState, err error)
 		case f.stateErr == nil && (f.stateStamp == nil || condition != firewallDBReady):
 			rows = f.state
 			return nil
-		case condition == firewallDBReady:
+		case condition == firewallDBReady && !db.unfinished().StartedEmpty:
 			var readErr error
 			rows, readErr = db.savedRows()
 			return readErr
-		case errors.Is(f.stateErr, fs.ErrNotExist) && condition == firewallDBNew:
+		case errors.Is(f.stateErr, fs.ErrNotExist) && condition == firewallDBNew && !f.keptAside:
 			return firewall.ErrStateUninitialized
 		}
 		return fmt.Errorf("%w: no saved rows can be read: state.json: %w", firewall.ErrStateCorrupt, f.stateErr)
@@ -495,11 +703,23 @@ func (j *FirewallDB) savedRows() (firewall.FirewallState, error) {
 	return rows.detached(), nil
 }
 
+// unfinished is what an interrupted import had found, if there is one.
+func (j *FirewallDB) unfinished() (found FirewallSettled) {
+	if j != nil {
+		if rows := j.rows.Load(); rows != nil && rows.meta.Pending != nil {
+			found = *rows.meta.Pending
+		}
+	}
+	return found
+}
+
 // CheckFirewall reports damage that the next opening would repair or set
 // aside. A command that nobody watches leaves that to the daemon.
 func CheckFirewall(statePath string) error {
-	return viewFirewall(statePath, func(_ *FirewallDB, condition firewallDBCondition, f firewallFiles) error {
-		if condition == firewallDBDamaged || condition == firewallDBNew && f.stateStamp != nil ||
+	return viewFirewall(statePath, func(db *FirewallDB, condition firewallDBCondition, f firewallFiles) error {
+		found := db.unfinished()
+		if condition == firewallDBDamaged || condition == firewallDBNew && (f.stateStamp != nil || f.keptAside) ||
+			found.StartedEmpty || found.Recovered != nil || len(found.SetAside) != 0 ||
 			f.stateErr != nil && !errors.Is(f.stateErr, fs.ErrNotExist) {
 			return fmt.Errorf("%w: the saved firewall state is damaged; start CSM once to recover it, then try again", firewall.ErrStateCorrupt)
 		}
@@ -509,10 +729,9 @@ func CheckFirewall(statePath string) error {
 
 // viewFirewall reads the database and the files and writes nothing.
 func viewFirewall(statePath string, view func(*FirewallDB, firewallDBCondition, firewallFiles) error) error {
-	dir := filepath.Join(statePath, "firewall")
 	db := &FirewallDB{}
 	condition := firewallDBNew
-	root, err := safepath.OpenDir(dir)
+	root, err := openFirewallDir(statePath)
 	if errors.Is(err, fs.ErrNotExist) {
 		return view(db, condition, firewallFiles{stateErr: fs.ErrNotExist})
 	}
@@ -534,9 +753,19 @@ func viewFirewall(statePath string, view func(*FirewallDB, firewallDBCondition, 
 	if err != nil {
 		return fmt.Errorf("reading the firewall database: %w", err)
 	}
-	f, err := readFirewallFiles(dir)
+	f, err := readFirewallFiles(root)
 	if err != nil {
 		return err
+	}
+	if condition == firewallDBNew && errors.Is(f.stateErr, fs.ErrNotExist) {
+		entries, listErr := root.ReadDir()
+		if listErr != nil {
+			return listErr
+		}
+		f.keptAside = slices.ContainsFunc(entries, func(e os.DirEntry) bool {
+			_, pending := pendingFirewallAside(e)
+			return pending
+		})
 	}
 	return view(db, condition, f)
 }
@@ -554,54 +783,115 @@ var (
 	syncFirewallAside   = (*safepath.Dir).Sync
 )
 
-// setFirewallFileAside keeps a damaged file under a dated name. It returns
-// the name with an error if the file moved but may not stay there.
-func setFirewallFileAside(root *safepath.Dir, dir, name string) (string, error) {
-	base := name + ".unreadable-" + time.Now().UTC().Format("20060102T150405Z")
-	kept := base
-	for i := 1; ; i++ {
-		err := renameFirewallAside(root, name, root, kept)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, fs.ErrExist) {
-			return "", err
-		}
-		kept = fmt.Sprintf("%s-%d", base, i)
+var firewallSetAsideName = regexp.MustCompile(`^(.+)\.unreadable-(\d{8}T\d{6}Z)(?:-(\d+))?$`)
+
+// Each listing needs its own directory offset.
+func listFirewallFiles(root *safepath.Dir) ([]os.DirEntry, error) {
+	list, err := root.Walk(".")
+	if err != nil {
+		return nil, err
 	}
-	if err := syncFirewallAside(root); err != nil {
-		return kept, err
-	}
-	return kept, pruneFirewallSetAside(root, dir, name, kept)
+	defer func() { _ = list.Close() }()
+	return list.ReadDir()
 }
 
-var firewallSetAsideName = regexp.MustCompile(`^(.+)\.unreadable-(\d{8}T\d{6}Z)(?:-(\d+))?$`)
+// Do not reuse gaps left by pruning. Otherwise the most recent file of
+// the same second can have the lowest number and be pruned next.
+func nextFirewallAside(root *safepath.Dir, name string) (string, error) {
+	entries, err := listFirewallFiles(root)
+	if err != nil {
+		return "", err
+	}
+	stamp := time.Now().UTC().Format("20060102T150405Z")
+	base := name + ".unreadable-" + stamp
+	next := 0
+	for _, entry := range entries {
+		m := firewallSetAsideName.FindStringSubmatch(strings.TrimSuffix(entry.Name(), ".pending"))
+		if m != nil && m[1] == name && m[2] == stamp {
+			n, _ := strconv.Atoi(m[3])
+			next = max(next, n+1)
+		}
+	}
+	if next == 0 {
+		return base, nil
+	}
+	return fmt.Sprintf("%s-%d", base, next), nil
+}
+
+// Until the import is complete a kept state file must be distinguishable
+// from an old one. Otherwise a crash just after the rename would turn a
+// lost list into a fresh install on the next start.
+func setFirewallFileAside(root *safepath.Dir, name string) (string, error) {
+	for {
+		kept, err := nextFirewallAside(root, name)
+		if err != nil {
+			return "", err
+		}
+		if name == firewallStateCopy {
+			kept += ".pending"
+		}
+		err = renameFirewallAside(root, name, root, kept)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		return kept, syncFirewallAside(root)
+	}
+}
 
 // pruneFirewallSetAside removes all but the newest kept files of one name.
 // The one just kept stays, even if the clock went back.
-func pruneFirewallSetAside(root *safepath.Dir, dir, name, kept string) error {
-	entries, err := os.ReadDir(dir)
+func pruneFirewallSetAside(root *safepath.Dir, name, kept string) error {
+	entries, err := listFirewallFiles(root)
 	if err != nil {
 		return err
 	}
 	type aside struct {
 		name, time string
 		n          int
+		directory  bool
+		pending    bool
 	}
 	var old []aside
 	for _, e := range entries {
-		if m := firewallSetAsideName.FindStringSubmatch(e.Name()); m != nil && m[1] == name && e.Name() != kept && e.Type().IsRegular() {
+		base := e.Name()
+		pendingName, pending := pendingFirewallAside(e)
+		if pending {
+			base = pendingName
+		}
+		if m := firewallSetAsideName.FindStringSubmatch(base); m != nil && m[1] == name && e.Name() != kept && (e.Type().IsRegular() || e.IsDir()) {
 			n, _ := strconv.Atoi(m[3])
-			old = append(old, aside{e.Name(), m[2], n})
+			old = append(old, aside{e.Name(), m[2], n, e.IsDir(), pending})
 		}
 	}
 	slices.SortFunc(old, func(a, b aside) int {
+		// An unfinished import always follows the completed ones, even
+		// when the clock went back before an interrupted rename.
+		if a.pending != b.pending {
+			if a.pending {
+				return -1
+			}
+			return 1
+		}
 		if c := strings.Compare(b.time, a.time); c != 0 {
 			return c
 		}
 		return b.n - a.n
 	})
-	for i := maxFirewallSetAside - 1; i < len(old); i++ {
+	limit := maxFirewallSetAside
+	if kept != "" {
+		limit--
+	}
+	for i := limit; i < len(old); i++ {
+		if old[i].directory {
+			// A directory in place of a copy may contain operator data.
+			if err := root.RemoveDir(old[i].name); err != nil && !errors.Is(err, syscall.ENOTEMPTY) {
+				return err
+			}
+			continue
+		}
 		if err := root.Remove(old[i].name); err != nil {
 			return err
 		}
@@ -609,19 +899,54 @@ func pruneFirewallSetAside(root *safepath.Dir, dir, name, kept string) error {
 	return nil
 }
 
-// removeFirewallLeftovers drops what a crash left of a write to a copy.
-func removeFirewallLeftovers(root *safepath.Dir, dir string) error {
-	entries, err := os.ReadDir(dir)
+var firewallCopyTemp = regexp.MustCompile(`^(?:\.(?:state|lease)\.json\.[0-9]+|(?:state|lease)\.json)\.tmp$`)
+
+func pendingFirewallAside(e os.DirEntry) (string, bool) {
+	name, ok := strings.CutSuffix(e.Name(), ".pending")
+	if !ok || (!e.Type().IsRegular() && !e.IsDir()) {
+		return "", false
+	}
+	m := firewallSetAsideName.FindStringSubmatch(name)
+	return name, m != nil && (m[1] == firewallStateCopy || m[1] == FirewallJournalName && e.Type().IsRegular())
+}
+
+// removeFirewallLeftovers drops incomplete writes and finishes any
+// pruning interrupted between a rename and a directory sync.
+func (p *firewallPlan) removeFirewallLeftovers(root *safepath.Dir) error {
+	entries, err := listFirewallFiles(root)
 	if err != nil {
 		return err
 	}
+	counts := make(map[string]int)
 	for _, e := range entries {
-		for _, name := range []string{firewallStateCopy, firewallLeaseCopy} {
-			part, _ := filepath.Match("."+name+".*.tmp", e.Name())
-			if (part || e.Name() == name+".tmp") && e.Type().IsRegular() {
+		if !e.Type().IsRegular() && !e.IsDir() {
+			continue
+		}
+		if kept, ok := pendingFirewallAside(e); ok {
+			kind, _, _ := strings.Cut(kept, ".unreadable-")
+			if kind == FirewallJournalName && p.dbAside && !slices.Contains(p.result.SetAside, kept) {
+				// The exchange did not publish this replacement. It
+				// cannot displace a damaged database from the three kept.
 				if err := root.Remove(e.Name()); err != nil {
 					return err
 				}
+				continue
+			}
+			counts[kind]++
+		} else if m := firewallSetAsideName.FindStringSubmatch(e.Name()); m != nil {
+			counts[m[1]]++
+		}
+		scratch := strings.HasPrefix(e.Name(), firewallJournalTemp) && IsExportScratch(e.Name())
+		if e.Type().IsRegular() && (firewallCopyTemp.MatchString(e.Name()) || scratch) {
+			if err := root.Remove(e.Name()); err != nil {
+				return err
+			}
+		}
+	}
+	for _, name := range []string{firewallStateCopy, firewallLeaseCopy, FirewallJournalName} {
+		if counts[name] > maxFirewallSetAside {
+			if err := pruneFirewallSetAside(root, name, ""); err != nil {
+				return err
 			}
 		}
 	}

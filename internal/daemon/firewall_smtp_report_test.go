@@ -37,10 +37,12 @@ func smtpReportDaemon(t *testing.T, fw *firewall.FirewallConfig) *Daemon {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Daemon{
+	d := &Daemon{
 		cfg: &config.Config{StatePath: dir, Firewall: fw}, store: st,
 		alertCh: make(chan alert.Finding, 4), stopCh: make(chan struct{}),
 	}
+	t.Cleanup(d.fwJournal.close)
+	return d
 }
 
 // directMail is the finding direct SMTP detection records for uid's

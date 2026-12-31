@@ -114,7 +114,10 @@ var firewallSites = map[string]firewallRoute{
 	"cmd/csm/restore.go:commitBackupRestore":                                                 via(siteManual, "SaveReplaceList"),
 	"cmd/csm/restore.go:undoRestore":                                                         via(siteManual, "SaveReplaceList"),
 	"internal/store/archive.go:replaceDatabases":                                             via(siteManual, "SaveReplaceList"),
-	"internal/store/firewall_settle.go:FirewallDB.importFirewall":                            via(siteCleanup, "SaveLeaseCheckpoint"),
+	"internal/store/firewall_rows.go:FirewallDB.ReplaceFirewallState":                        via(siteFunnel, "replaceLocked"),
+	"internal/store/firewall_rows.go:FirewallDB.replaceLocked":                               via(siteFunnel, "commitRowsLocked"),
+	"internal/store/firewall_settle.go:FirewallDB.importFirewall":                            via(siteCleanup, "replaceLocked", "commitRowsLocked"),
+	"internal/store/firewall_settle.go:FirewallDB.finishImport":                              via(siteCleanup, "commitRowsLocked"),
 	"internal/store/firewall_settle.go:finishFirewallClockReset":                             via(siteCleanup, "FinishClockReset"),
 	"cmd/csm/store_reset_clock.go:runStoreResetClock":                                        via(siteManual, "FinishClockReset"),
 	"internal/admissionowner/execute.go:Owner.execute":                                       via(siteExecutor, "ApplyBlockBatch"),
@@ -172,10 +175,10 @@ var firewallSites = map[string]firewallRoute{
 	"internal/daemon/firewall_reapply.go:Daemon.reloadFirewall":                              via(siteManual, "applyFirewallEngine"),
 	"internal/daemon/firewall_rollback_state.go:firewallStateFileFor":                        via(siteFunnel, firewallStateRef),
 	"internal/daemon/firewall_rollback_state.go:restoreFirewallStateSnapshot":                via(siteFunnel, "firewallStateFileFor", "ReplaceFirewallState"),
-	"internal/daemon/firewall_startup.go:Daemon.prepareFirewall":                             via(siteCleanup, "gateFirewallRows", "settleHeldFirewallRows"),
+	"internal/daemon/firewall_startup.go:Daemon.prepareFirewall":                             via(siteCleanup, "gateFirewallRows"),
 	"internal/daemon/firewall_startup.go:Daemon.startFirewall":                               via(siteCleanup, "Apply"),
-	"internal/daemon/firewall_startup.go:Daemon.startFirewallUsing":                          via(siteCleanup, "ReleaseClock", "RetimeBlocks", "gateFirewallRows", "settleHeldFirewallRows"),
-	"internal/daemon/firewall_startup.go:gateFirewallRows":                                   via(siteFunnel, "MarkBlockActionsUnverified", "RemoveBlockActionRows"),
+	"internal/daemon/firewall_startup.go:Daemon.startFirewallUsing":                          via(siteCleanup, "ReleaseClock", "RetimeBlocks", "gateFirewallRows"),
+	"internal/daemon/firewall_startup.go:gateFirewallRows":                                   via(siteFunnel, "settleHeldFirewallRows", "MarkBlockActionsUnverified", "RemoveBlockActionRows"),
 	"internal/daemon/firewall_startup.go:settleHeldFirewallRows":                             via(siteFunnel, "SettleHeldRows"),
 	"internal/daemon/mailranges.go:Daemon.doMailRangesRefresh":                               via(siteCleanup, "mailRangesReapplyFn"),
 	"internal/daemon/mailranges.go:mailRangesReapplyFn":                                      via(siteFunnel, "RefreshDOSExemptSets"),
@@ -402,10 +405,15 @@ func firewallRecorderSite(site, class, callee string) bool {
 			return class == siteFunnel && site == "internal/daemon/firewall_rollback_state.go:firewallStateFileFor"
 		case "ReplaceFirewallState":
 			return class == siteFunnel && site == "internal/daemon/firewall_rollback_state.go:restoreFirewallStateSnapshot"
-		case "SaveLeaseCheckpoint":
-			return class == siteCleanup && site == "internal/store/firewall_settle.go:FirewallDB.importFirewall"
 		case "SaveReplaceList": // an operator puts an archive back while CSM is stopped
 			return class == siteManual && (path.Dir(site) == "cmd/csm" || site == "internal/store/archive.go:replaceDatabases")
+		case "replaceLocked":
+			return class == siteCleanup && site == "internal/store/firewall_settle.go:FirewallDB.importFirewall" ||
+				class == siteFunnel && site == "internal/store/firewall_rows.go:FirewallDB.ReplaceFirewallState"
+		case "commitRowsLocked":
+			return class == siteCleanup && (site == "internal/store/firewall_settle.go:FirewallDB.importFirewall" ||
+				site == "internal/store/firewall_settle.go:FirewallDB.finishImport") ||
+				class == siteFunnel && site == "internal/store/firewall_rows.go:FirewallDB.replaceLocked"
 		case nftCommandRef:
 			return class == siteFunnel && site == "internal/daemon/control_firewall_batch.go:firewallRollbackCommand"
 		}
@@ -438,7 +446,8 @@ const (
 
 func directFirewallAccess(name string) bool {
 	return name == firewallStateRef || name == nftCommandRef || name == "NETLINK_NETFILTER" ||
-		name == "ReplaceFirewallState" || name == "SaveLeaseCheckpoint" || name == "SaveReplaceList" || name == "Flush" || nftMutation(name)
+		name == "ReplaceFirewallState" || name == "SaveLeaseCheckpoint" || name == "SaveReplaceList" ||
+		name == "replaceLocked" || name == "commitRowsLocked" || name == "Flush" || nftMutation(name)
 }
 
 func firewallMutationSites(calls map[string][]string, classes map[string]firewallRoute, unrelated firewallExclusions) map[string][]string {
@@ -447,9 +456,11 @@ func firewallMutationSites(calls map[string][]string, classes map[string]firewal
 		watched[name] = true
 	}
 	// Shared wrappers are watched at their callers as well as their bodies.
+	// Direct store access is already checked below. Inside the engine the
+	// recorder test follows it back to every exported operation.
 	for site, route := range classes {
-		if route.class == siteFunnel {
-			watched[firewallSiteName(site)] = true
+		if name := firewallSiteName(site); route.class == siteFunnel && !directFirewallAccess(name) {
+			watched[name] = true
 		}
 	}
 	sites := map[string][]string{}

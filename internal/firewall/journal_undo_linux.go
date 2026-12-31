@@ -590,7 +590,7 @@ func (e *Engine) undoAddressLocked(prior FirewallState, p journalUndo) (resultEr
 	}
 	if err := send(); err != nil {
 		if restoreErr := act.restored(e.saveState(&prior)); restoreErr != nil {
-			return fmt.Errorf("undoing the change of %s: %w (state restore failed: %v)", p.req.Target, err, restoreErr)
+			return fmt.Errorf("undoing the change of %s: %w (state restore failed: %w)", p.req.Target, err, restoreErr)
 		}
 		return fmt.Errorf("undoing the change of %s: %w", p.req.Target, err)
 	}

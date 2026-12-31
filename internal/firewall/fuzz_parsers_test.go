@@ -3,10 +3,56 @@
 package firewall
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
+
+// A damaged legacy file cannot yield partial rows. Every successful read
+// must be possible to commit and copy again with an intact stamp.
+func FuzzFirewallCopies(f *testing.F) {
+	state, err := EncodeStateCopy(copySample(), "sample", 1)
+	if err != nil {
+		f.Fatal(err)
+	}
+	clock, err := EncodeLeaseCopy(LeaseCheckpoint{Lease: time.Unix(42, 0).UTC(), BootID: "boot"}, "sample", 1)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(state)
+	f.Add(clock)
+	f.Add([]byte(`{"blocked":[{"ip":"192.0.2.1"}],"copy":{"revision":"bad"}}`))
+	f.Add([]byte(`{"blocked":[{},`))
+	f.Add([]byte(`{"blocked":[{"expires_at":"2026-01-02T03:04:05+24:00"}]}`))
+	f.Add([]byte(`{"lease":"2026-01-02T03:04:05+24:00","boot_id":"boot"}`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		checkFirewallCopy(t, data, DecodeStateFile, EncodeStateCopy)
+		checkFirewallCopy(t, data, DecodeLeaseFile, EncodeLeaseCopy)
+	})
+}
+
+func checkFirewallCopy[T any](t *testing.T, data []byte, decode func([]byte) (T, *CopyStamp, error), encode func(T, string, uint64) ([]byte, error)) {
+	t.Helper()
+	got, stamp, err := decode(data)
+	if err != nil {
+		if stamp != nil || !reflect.ValueOf(got).IsZero() {
+			t.Fatal("damaged file returned partial content")
+		}
+		return
+	}
+	encoded, err := encode(got, "next", 2)
+	if err != nil {
+		t.Fatalf("accepted data cannot be saved: %v", err)
+	}
+	again, next, err := decode(encoded)
+	if err != nil || next == nil || next.Store != "next" || next.Revision != 2 || mustJSON(t, again) != mustJSON(t, got) {
+		t.Fatalf("copy lost data or its stamp: %v", err)
+	}
+	if stamp != nil && (stamp.Store == "" || stamp.Revision == 0 || stamp.SHA256 != next.SHA256) {
+		t.Fatal("accepted a stamp for different content")
+	}
+}
 
 // Whatever one member holds, it cannot change the answer for valid members
 // around it.

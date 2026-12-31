@@ -29,7 +29,11 @@ func OpenFirewallDB(dir string) (j *FirewallDB, setAside string, err error) {
 	if err != nil {
 		return nil, "", err
 	}
-	defer func() { _ = root.Close() }()
+	defer func() {
+		if j == nil {
+			_ = root.Close()
+		}
+	}()
 	f, err := root.OpenFile(FirewallJournalName, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, "", err
@@ -45,7 +49,7 @@ func OpenFirewallDB(dir string) (j *FirewallDB, setAside string, err error) {
 	if err = root.Sync(); err != nil {
 		return nil, setAside, errors.Join(err, j.Close())
 	}
-	j.dir = dir
+	j.dir = root
 	return j, setAside, nil
 }
 
@@ -54,6 +58,7 @@ type journalOpenMode int
 const (
 	journalReadOnly journalOpenMode = iota
 	journalSnapshot
+	journalChecked // locked and page-checked before reading the copies
 	journalCreate
 	journalRepair
 )
@@ -84,7 +89,7 @@ func openFirewallDB(dir *safepath.Dir, f *os.File, mode journalOpenMode) (j *Fir
 		if info, err = lockJournalFile(dir, f, lock); err == nil {
 			err = checkJournalPages(f, info.Size())
 		}
-	} else {
+	} else if mode != journalChecked {
 		err = checkJournalFile(dir, f)
 	}
 	if err == nil {
@@ -101,6 +106,14 @@ func openFirewallDB(dir *safepath.Dir, f *os.File, mode journalOpenMode) (j *Fir
 			db.NoFreelistSync = false
 			err = db.View(checkFirewallFormat)
 		}
+		if err == nil && mode == journalChecked {
+			// A refused newer format must keep even its original permissions.
+			if info, statErr := f.Stat(); statErr != nil {
+				err = statErr
+			} else if info.Mode().Perm() != 0o600 {
+				err = f.Chmod(0o600)
+			}
+		}
 		if err == nil && existing {
 			err = db.View(func(tx *bolt.Tx) error {
 				recordErr := checkJournalRecords(tx)
@@ -113,8 +126,10 @@ func openFirewallDB(dir *safepath.Dir, f *os.File, mode journalOpenMode) (j *Fir
 			err = initJournal(db)
 		}
 	}
-	if err == nil {
-		return &FirewallDB{db: db}, "", nil
+	if err == nil || mode == journalChecked && db != nil && damagedJournal(err) {
+		// During settlement, keep even a damaged journal locked through
+		// replacement. Its clock can still be read independently.
+		return &FirewallDB{db: db}, "", err
 	}
 	if mode != journalRepair || !damagedJournal(err) {
 		return nil, "", err
@@ -232,32 +247,64 @@ func checkJournalPages(src io.ReaderAt, size int64) error {
 // files locked until the new one is in place, and never overwrite a prior
 // damaged copy, even if the clock repeats. fill, if given, writes the first
 // rows of the replacement.
-func replaceFirewallDB(dir *safepath.Dir, fill func(*FirewallDB) error) (*FirewallDB, string, error) {
-	base := FirewallJournalName + ".unreadable-" + time.Now().UTC().Format("20060102T150405Z")
-	for i := 0; ; i++ {
-		name := base
-		if i > 0 {
-			name = fmt.Sprintf("%s-%d", base, i)
+func replaceFirewallDB(dir *safepath.Dir, fill func(*FirewallDB, string) error) (db *FirewallDB, aside string, err error) {
+	for {
+		var name string
+		name, err = nextFirewallAside(dir, FirewallJournalName)
+		if err != nil {
+			return nil, "", err
 		}
-		f, err := dir.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		tmp := name
+		if fill != nil {
+			// Only the replacement's committed import can identify this
+			// file as the original after an interrupted exchange.
+			tmp += ".pending"
+		}
+		var f *os.File
+		f, err = dir.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 		if errors.Is(err, os.ErrExist) {
 			continue
 		}
 		if err != nil {
 			return nil, "", err
 		}
-		fresh, _, err := openFirewallDB(dir, f, journalCreate)
+		db, err = publishFirewallDB(dir, f, name, fill)
 		if err != nil {
-			return nil, "", errors.Join(err, dir.Remove(name))
+			return nil, "", err
 		}
-		if fill != nil {
-			if err = fill(fresh); err != nil {
-				return nil, "", errors.Join(err, fresh.Close(), dir.Remove(name))
-			}
-		}
-		if err = dir.ExchangeTo(name, dir, FirewallJournalName); err != nil {
-			return nil, "", errors.Join(err, fresh.Close(), dir.Remove(name))
-		}
-		return fresh, name, nil
+		return db, name, nil
 	}
+}
+
+// Publish only an initialized database. Without a file to keep, refuse
+// to replace a database another opener has created in the meantime.
+func publishFirewallDB(dir *safepath.Dir, f *os.File, kept string, fill func(*FirewallDB, string) error) (db *FirewallDB, err error) {
+	tmp := f.Name()
+	var fresh *FirewallDB
+	defer func() {
+		if db == nil {
+			if fresh != nil {
+				err = errors.Join(err, fresh.Close())
+			}
+			err = errors.Join(err, dir.Remove(tmp))
+		}
+	}()
+	fresh, _, err = openFirewallDB(dir, f, journalCreate)
+	if err != nil {
+		return nil, err
+	}
+	if fill != nil {
+		if err = fill(fresh, kept); err != nil {
+			return nil, err
+		}
+	}
+	if kept == "" {
+		err = dir.RenameTo(tmp, dir, FirewallJournalName)
+	} else {
+		err = dir.ExchangeTo(tmp, dir, FirewallJournalName)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return fresh, nil
 }

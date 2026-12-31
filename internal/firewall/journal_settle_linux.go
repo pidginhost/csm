@@ -109,7 +109,7 @@ func (s *JournalSettlement) compareRows(e *Engine, view *journalSnapshot, open [
 			v = journalVerdict{JournalSuperseded, journalReplaced}
 		case view == nil:
 			continue
-		case view.unreadable, view.missing && rec.Request.UndoOf != "":
+		case rec.RowsLost, view.unreadable, view.missing && rec.Request.UndoOf != "":
 			v = journalVerdict{JournalSuperseded, "the saved rows could not be read"}
 		default:
 			v = index.verdict(e, rec, index.rows(rec), view.lease, view.now, view.wall)

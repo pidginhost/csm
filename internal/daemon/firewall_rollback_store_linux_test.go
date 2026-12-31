@@ -5,8 +5,10 @@ package daemon
 import (
 	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/store"
@@ -18,8 +20,14 @@ func windowOnDatabase(t *testing.T) (*firewall.Engine, *faultyRows, string) {
 	t.Helper()
 	d, _, rollbackFile, _, _ := setupFirewallDeadmanState(t)
 	rows := rowsOnDisk(t, d.cfg.StatePath)
-	setFirewallRollbackStore(rows.FirewallDB)
-	t.Cleanup(func() { setFirewallRollbackStore(nil) })
+	firewallDeadmanMu.Lock()
+	firewallRollbackStore = rows
+	firewallDeadmanMu.Unlock()
+	t.Cleanup(func() {
+		firewallDeadmanMu.Lock()
+		firewallRollbackStore = nil
+		firewallDeadmanMu.Unlock()
+	})
 	saveRows(t, rows, firewall.FirewallState{Blocked: []firewall.BlockedEntry{{IP: "203.0.113.9", Reason: "before"}}})
 	engine, err := engineOnDisk(t, &firewall.FirewallConfig{Enabled: true}, d.cfg.StatePath)
 	if err != nil {
@@ -64,7 +72,7 @@ func TestOlderVersionRollsTheWindowBack(t *testing.T) {
 			t.Fatal(err)
 		}
 		saveRows(t, rows, firewall.FirewallState{Allowed: []firewall.AllowedEntry{{IP: "192.0.2.20"}}})
-		setFirewallRollbackStore(nil)
+		firewallRollbackStore = nil
 		if err := rows.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -96,11 +104,37 @@ func TestRollbackFromAnOlderEmptySnapshot(t *testing.T) {
 	}
 }
 
+// An older version can copy a stamped file verbatim when it opens a
+// window. A rollback with no database open must survive the next start.
+func TestRollbackWithNoStoreMakesStampedRowsAuthoritative(t *testing.T) {
+	d, _, rollback, _, _ := setupFirewallDeadmanState(t)
+	db, _, err := openFirewallStore(d.cfg.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveRows(t, db, firewall.FirewallState{Blocked: []firewall.BlockedEntry{{IP: "203.0.113.9"}}})
+	snapshot := mustRead(t, firewallStateFileFor(rollback))
+	writeTestFile(t, firewallStateSnapshotPath(rollback), string(snapshot))
+	saveRows(t, db, firewall.FirewallState{})
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if restored, restoreErr := restoreFirewallStateSnapshot(rollback); restoreErr != nil || !restored {
+		t.Fatalf("restore = %v, %v", restored, restoreErr)
+	}
+	db, result, err := openFirewallStore(d.cfg.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	rows, _, err := db.ReadFirewallState()
+	if err != nil || !result.Imported || len(rows.Blocked) != 1 || rows.Blocked[0].IP != "203.0.113.9" {
+		t.Fatalf("lost rollback on restart: %+v, %+v, %v", rows, result, err)
+	}
+}
+
 func TestRollbackReportsAFailedSave(t *testing.T) {
 	_, rows, rollbackFile := windowOnDatabase(t)
-	firewallDeadmanMu.Lock()
-	firewallRollbackStore = rows
-	firewallDeadmanMu.Unlock()
 	rows.noWrites.Store(true)
 	if restored, err := restoreFirewallStateSnapshot(rollbackFile); restored || !errors.Is(err, errRowsFault) {
 		t.Fatalf("restore = %t, %v", restored, err)
@@ -139,4 +173,129 @@ func TestRollbackWinsOverAConcurrentChange(t *testing.T) {
 	if !engine.IsBlocked("203.0.113.9") || engine.IsAllowed("192.0.2.20") {
 		t.Fatal("a change made during the rollback survived it")
 	}
+}
+
+// Check the rows at the last instant the kernel snapshot is still protected
+// by the engine lock. The next mutation must see the restored rows.
+type rollbackObserver struct {
+	afterCapture func()
+	afterRestore func()
+}
+
+func (*rollbackObserver) AppliedRuleset() string { return "" }
+func (m *rollbackObserver) CaptureRuleset(capture func() error) error {
+	err := capture()
+	m.afterCapture()
+	return err
+}
+func (m *rollbackObserver) RestoreRuleset(_ string, restore func() error) (error, error) {
+	err := restore()
+	m.afterRestore()
+	return err, nil
+}
+
+func TestRollbackPairsKernelAndRowsUnderTheEngineLock(t *testing.T) {
+	_, rows, rollback := windowOnDatabase(t)
+	snapshot := firewallStateSnapshotPath(rollback)
+	writeTestFile(t, snapshot, "{}")
+	captured := false
+	m := &rollbackObserver{afterCapture: func() {
+		got, stamp, err := firewall.DecodeStateFile(mustRead(t, snapshot))
+		if err != nil || stamp != nil || len(got.Blocked) != 1 || got.Blocked[0].Reason != "before" {
+			t.Fatalf("rows missing when kernel capture returned: %+v, %v", got, err)
+		}
+		requirePathExists(t, rollback)
+		captured = true
+	}}
+	setFirewallRollbackMonitor(m)
+	t.Cleanup(func() { setFirewallRollbackMonitor(nil) })
+	firewallDeadmanMu.Lock()
+	defer firewallDeadmanMu.Unlock()
+	if err := writeFirewallRollbackFile(rollback); err != nil {
+		t.Fatal(err)
+	}
+	if !captured {
+		t.Error("kernel dump and saved rows were captured outside the engine lock")
+	}
+	saveRows(t, rows, firewall.FirewallState{})
+	checked := false
+	m.afterRestore = func() {
+		checked = true
+		got, _, err := rows.ReadFirewallState()
+		if err != nil || len(got.Blocked) != 1 || got.Blocked[0].Reason != "before" {
+			t.Errorf("engine lock released with the window's rows: %+v, %v", got, err)
+		}
+	}
+	if err := applyFirewallRollbackFile(rollback); err != nil || !checked {
+		t.Fatalf("restore = %v, checked = %v", err, checked)
+	}
+}
+
+func TestDamagedRollbackRowsLeaveTheWindowPending(t *testing.T) {
+	d, confirm, rollback, _, seen := setupFirewallDeadmanState(t)
+	marker := newFirewallConfirmMarker(time.Now())
+	writeTestFile(t, confirm, string(marker))
+	writeTestFile(t, rollback, firewallTableReset)
+	writeTestFile(t, firewallStateSnapshotPath(rollback), "{")
+	writeTestFile(t, firewallStateFileFor(rollback), `{"blocked":[{"ip":"192.0.2.1"}]}`)
+	t.Cleanup(func() { setFirewallDeadmanOnRollback(nil) })
+	firewallDeadmanMu.Lock()
+	firewallDeadmanArmed = marker
+	firewallDeadmanMu.Unlock()
+	if !fireFirewallDeadman(confirm, rollback, marker) {
+		t.Error("damaged row snapshot disarmed the rollback")
+	}
+	requirePathExists(t, seen)
+	requirePathExists(t, confirm)
+	requirePathExists(t, firewallStateSnapshotPath(rollback))
+	if w := firewallConfirmationStatus(d.cfg.StatePath); w == nil || w.Error == "" {
+		t.Fatalf("unreported damage: %+v", w)
+	}
+}
+
+// The timer must see either the files before open, or the database after
+// open. A file restore during publication would be lost on the next save.
+func TestRollbackWaitsForDatabasePublication(t *testing.T) {
+	d, _, _, _, _ := setupFirewallDeadmanState(t)
+	t.Cleanup(d.fwJournal.close)
+	_, _, err := d.fwJournal.start(d.cfg.StatePath, func(path string) (*store.FirewallDB, store.FirewallSettled, error) {
+		db, settled, err := openFirewallStore(path)
+		if firewallDeadmanMu.TryLock() {
+			firewallDeadmanMu.Unlock()
+			t.Error("timer can restore the file while its database is being opened")
+		}
+		return db, settled, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRollbackTimerCannotWriteAfterShutdown(t *testing.T) {
+	d, confirm, rollback, _, seen := setupFirewallDeadmanState(t)
+	db, _, err := d.fwJournal.start(d.cfg.StatePath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.fwJournal.close)
+	t.Cleanup(func() { setFirewallDeadmanOnRollback(nil) })
+	saveRows(t, db, firewall.FirewallState{Blocked: []firewall.BlockedEntry{{IP: "192.0.2.1"}}})
+	marker := newFirewallConfirmMarker(time.Now())
+	writeTestFile(t, confirm, string(marker))
+	writeTestFile(t, rollback, firewallTableReset)
+	writeTestFile(t, firewallStateSnapshotPath(rollback), "{}")
+	firewallDeadmanMu.Lock()
+	firewallDeadmanArmed = marker
+	firewallDeadmanMu.Unlock()
+	d.fwJournal.close()
+	before := mustRead(t, firewallStateFileFor(rollback))
+	if fireFirewallDeadman(confirm, rollback, marker) {
+		t.Fatal("deadman scheduled a retry after shutdown")
+	}
+	after, err := os.ReadFile(firewallStateFileFor(rollback))
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("the old timer changed saved rows after shutdown: %v", err)
+	}
+	requirePathMissing(t, seen)
+	requirePathExists(t, confirm)
 }

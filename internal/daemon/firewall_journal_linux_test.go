@@ -39,7 +39,7 @@ func useJournalSink(t *testing.T) *journalSink {
 	return sink
 }
 
-// interrupted leaves an action without an outcome, as a crash does.
+// interrupted leaves an action as a crash would, optionally after its outcome.
 func interrupted(t *testing.T, d *Daemon, phase string, rec firewall.JournalRecord) string {
 	t.Helper()
 	dir := filepath.Join(d.cfg.StatePath, "firewall")
@@ -55,8 +55,8 @@ func interrupted(t *testing.T, d *Daemon, phase string, rec firewall.JournalReco
 	if err = j.BeginFirewallAction(rec); err != nil {
 		t.Fatal(err)
 	}
-	if phase == firewall.JournalUnknown {
-		done, err := j.FinishFirewallAction(rec.Request.ID, phase, "no answer", time.Now(), nil)
+	if phase != firewall.JournalPlanned {
+		done, err := j.FinishFirewallAction(rec.Request.ID, phase, "", time.Now(), nil)
 		if err == nil {
 			err = j.AckFirewallAudit(rec.Request.ID, done.Version)
 		}
@@ -145,16 +145,20 @@ func TestStartupRetryKeepsFirstVerdict(t *testing.T) {
 	unproven := false
 	tries := 0
 	row := firewall.BlockedEntry{IP: "192.0.2.90", Reason: "abuse", BlockedAt: time.Now().UTC().Round(0)}
-	var state string
+	var d *Daemon
 	d, state, start := gatedFirewall(t, &unproven, func(ops *firewallStartupOps) {
 		ops.delays = []time.Duration{time.Millisecond}
-		ops.apply = func(*firewall.Engine) error {
+		ops.apply = func(e *firewall.Engine) error {
 			if tries++; tries > 1 {
+				live, err := e.BlockedEntries()
+				if err != nil || len(live) != 1 || !live[0].BlockedAt.Equal(row.BlockedAt.Add(time.Hour)) {
+					t.Fatalf("the retry did not see the moved row: %+v, %v", live, err)
+				}
 				return nil
 			}
 			moved := row
 			moved.BlockedAt = row.BlockedAt.Add(time.Hour)
-			writeStartupRows(t, state, []firewall.BlockedEntry{moved})
+			saveRows(t, d.fwJournal.db, firewall.FirewallState{Blocked: []firewall.BlockedEntry{moved}})
 			return errors.New("fixture apply failure")
 		}
 	})
@@ -200,6 +204,69 @@ func TestApplyFailureLeavesActionsOpen(t *testing.T) {
 	d.startFirewallUsing(firewallStartupOps{newEngine: firewall.NewEngine, apply: func(*firewall.Engine) error { return errors.New("fixture apply failure") }})
 	if got := journaled(t, d, id); d.fwEngine != nil || !got.Open() {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestInterruptedActionsAfterAnotherRestart(t *testing.T) {
+	const ip = "192.0.2.90"
+	rows := firewall.JournalRows{Blocked: []firewall.BlockedEntry{{IP: ip, Reason: "abuse"}}}
+	for _, tc := range []struct {
+		name, file string
+		undo       bool
+		want       string
+	}{
+		{"damaged state", "{", false, firewall.JournalSuperseded},
+		{"saved empty state", "{}", false, firewall.JournalFailed},
+		{"missing state cannot prove an undo", "", true, firewall.JournalSuperseded},
+		{"saved empty state proves the undo", "{}", true, firewall.JournalApplied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := useJournalSink(t)
+			unproven := false
+			d, path, _ := gatedFirewall(t, &unproven)
+			if tc.file == "" {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(path, []byte(tc.file), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rec := firewall.JournalRecord{Request: firewall.ActionRequest{ID: "original", Operation: "block", Target: ip}, After: rows}
+			if tc.undo {
+				id := interrupted(t, d, firewall.JournalApplied, rec)
+				rec = firewall.JournalRecord{Request: firewall.ActionRequest{Operation: "unblock", Target: ip, UndoOf: id}, Before: rows}
+			}
+			id := interrupted(t, d, firewall.JournalPlanned, rec)
+			refused := errors.New("fixture apply failure")
+			ops := firewallStartupOps{newEngine: firewall.NewEngine, apply: func(*firewall.Engine) error { return refused }}
+			if _, err := d.prepareFirewall(d.cfg.Firewall, ops); !errors.Is(err, refused) {
+				t.Fatalf("first start: %v", err)
+			}
+			if !journaled(t, d, id).Open() || len(sink.records) != 0 {
+				t.Fatal("the failed start closed the action")
+			}
+			d.fwJournal.close()
+			next := New(d.cfg, nil, nil, "")
+			t.Cleanup(next.fwJournal.close)
+			ops.apply = func(*firewall.Engine) error { return nil }
+			if _, err := next.prepareFirewall(next.cfg.Firewall, ops); err != nil {
+				t.Fatal(err)
+			}
+			got := journaled(t, next, id)
+			if got.Phase != tc.want || (tc.want == firewall.JournalSuperseded && !strings.Contains(got.Detail, "could not be read")) ||
+				got.AuditPending || len(sink.records) != 1 {
+				t.Errorf("after restart: %s (%s), pending %t, %d log entries", got.Phase, got.Detail, got.AuditPending, len(sink.records))
+			}
+			if tc.undo {
+				want := ""
+				if tc.want == firewall.JournalApplied {
+					want = id
+				}
+				if by := journaled(t, next, "original").UndoneBy; by != want {
+					t.Errorf("undo recorded as %q, want %q", by, want)
+				}
+			}
+		})
 	}
 }
 
@@ -304,8 +371,41 @@ func TestJournalOpenedAfterStartupGate(t *testing.T) {
 	if got := journaled(t, d, id); tries != 3 || got.Phase != firewall.JournalFailed || got.AuditPending {
 		t.Fatalf("%d attempts, outcome %s, detail %q, pending %t", tries, got.Phase, got.Detail, got.AuditPending)
 	}
-	if !gatedRows(readStartupRows(t, state)) {
+	rows, _, err := d.fwJournal.db.ReadFirewallState()
+	if err != nil || !gatedRows(rows.Blocked) || !gatedRows(readStartupRows(t, state)) {
 		t.Fatal("journal changed the rows the gate left")
+	}
+}
+
+// Even without a published engine, status must distinguish a database
+// that could not be opened from one that had to be replaced.
+func TestJournalStatusAfterApplyFailure(t *testing.T) {
+	for _, mode := range []string{"inaccessible", "damaged"} {
+		t.Run(mode, func(t *testing.T) {
+			unproven := false
+			d, state, _ := gatedFirewall(t, &unproven)
+			path := filepath.Join(filepath.Dir(state), store.FirewallJournalName)
+			if mode == "damaged" {
+				writeTestFile(t, path, "broken database")
+			} else if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			d.startFirewallUsing(firewallStartupOps{
+				newEngine: firewall.NewEngine,
+				apply:     func(*firewall.Engine) error { return errors.New("apply failure") },
+				delays:    []time.Duration{0},
+			})
+			status := d.AutomationStatus()
+			if status.FirewallManaged || !strings.Contains(status.FirewallStartupError, "apply failure") ||
+				(status.FirewallJournalSetAside != "") != (mode == "damaged") ||
+				(status.FirewallJournalError != "") != (mode == "inaccessible") {
+				t.Fatalf("managed %v, startup %q, journal %q, kept %q", status.FirewallManaged,
+					status.FirewallStartupError, status.FirewallJournalError, status.FirewallJournalSetAside)
+			}
+			if mode == "damaged" {
+				requireFileContent(t, status.FirewallJournalSetAside, "broken database")
+			}
+		})
 	}
 }
 

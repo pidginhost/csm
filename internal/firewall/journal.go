@@ -86,6 +86,9 @@ type JournalRecord struct {
 	UpdatedAt    time.Time       `json:"updated_at"`
 	Version      uint64          `json:"version"`
 	AuditPending bool            `json:"audit_pending,omitempty"`
+	// RowsLost records that startup had no evidence for this open action.
+	// The empty rows it saved must not count as evidence on a later start.
+	RowsLost bool `json:"rows_lost,omitempty"`
 	// UndoneBy names the applied action that undid this one.
 	UndoneBy string `json:"undone_by,omitempty"`
 }

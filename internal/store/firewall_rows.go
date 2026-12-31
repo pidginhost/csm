@@ -45,7 +45,10 @@ type firewallMeta struct {
 	Revision uint64             `json:"revision"`
 	Lists    []firewallListMeta `json:"collections"`
 	Fresh    bool               `json:"fresh,omitempty"` // no row was ever saved
-	SHA256   string             `json:"sha256"`          // of this record without it
+	// A crash can leave either copy stamped. Keep the import outcome with
+	// its rows until both copies have been checked, including on a retry.
+	Pending *FirewallSettled `json:"pending,omitempty"`
+	SHA256  string           `json:"sha256"` // of this record without it
 }
 
 type firewallListMeta struct {
@@ -77,12 +80,12 @@ func (j *FirewallDB) ReadFirewallState() (state firewall.FirewallState, revision
 	return rows.detached(), rows.meta.Revision, nil
 }
 
-func (r *firewallRows) detached() firewall.FirewallState {
+func (rows *firewallRows) detached() firewall.FirewallState {
 	return firewall.FirewallState{
-		Blocked:     slices.Clone(r.state.Blocked),
-		BlockedNet:  slices.Clone(r.state.BlockedNet),
-		Allowed:     slices.Clone(r.state.Allowed),
-		PortAllowed: slices.Clone(r.state.PortAllowed),
+		Blocked:     slices.Clone(rows.state.Blocked),
+		BlockedNet:  slices.Clone(rows.state.BlockedNet),
+		Allowed:     slices.Clone(rows.state.Allowed),
+		PortAllowed: slices.Clone(rows.state.PortAllowed),
 	}
 }
 
@@ -154,10 +157,10 @@ func (j *FirewallDB) ReplaceFirewallState(expectedRevision uint64, state firewal
 	defer func() { recordFirewallWriteError(err) }()
 	j.rowsMu.Lock()
 	defer j.rowsMu.Unlock()
-	next, err := j.replaceLocked(expectedRevision, state, nil, false)
-	if errors.Is(err, firewall.ErrStateCommitUncertain) {
+	next, err := j.replaceLocked(expectedRevision, state, nil, nil, false)
+	if commit, ok := errors.AsType[*firewall.StateCommitError](err); ok {
 		copies := j.copies
-		copies.state = err
+		copies.state = commit.Cause // only the writer owns the prior rows
 		_ = j.setCopiesLocked(copies)
 	}
 	if err != nil {
@@ -169,7 +172,7 @@ func (j *FirewallDB) ReplaceFirewallState(expectedRevision uint64, state firewal
 }
 
 // replaceLocked commits the rows, and the clock if one is given.
-func (j *FirewallDB) replaceLocked(expectedRevision uint64, state firewall.FirewallState, lease *firewall.LeaseCheckpoint, fresh bool) (*firewallRows, error) {
+func (j *FirewallDB) replaceLocked(expectedRevision uint64, state firewall.FirewallState, lease *firewall.LeaseCheckpoint, pending *FirewallSettled, fresh bool) (*firewallRows, error) {
 	old, err := j.committedLocked()
 	if errors.Is(err, firewall.ErrStateUninitialized) {
 		old, err = &firewallRows{meta: firewallMeta{Store: rand.Text(), Lists: make([]firewallListMeta, len(firewallRowBuckets))}}, nil
@@ -186,7 +189,7 @@ func (j *FirewallDB) replaceLocked(expectedRevision uint64, state firewall.Firew
 	next := &firewallRows{meta: firewallMeta{
 		Version: firewallRowsVersion, Store: old.meta.Store, Revision: expectedRevision + 1,
 		Fresh: fresh,
-		Lists: make([]firewallListMeta, len(firewallRowBuckets)),
+		Lists: make([]firewallListMeta, len(firewallRowBuckets)), Pending: pending,
 	}}
 	var writes [len(firewallRowBuckets)]rowWrites
 	err = errors.Join(
@@ -198,6 +201,25 @@ func (j *FirewallDB) replaceLocked(expectedRevision uint64, state firewall.Firew
 	if err != nil {
 		return nil, err
 	}
+	committed, err := j.commitRowsLocked(old, next, writes[:], lease)
+	if pending == nil && errors.Is(err, firewall.ErrStateCommitUncertain) {
+		// Once we release rowsMu a rollback could have written even the
+		// exact same rows. Only this read can identify our own commit.
+		fault := &firewall.StateCommitError{Cause: err}
+		seen, readErr := j.committedLocked()
+		if readErr == nil && seen.meta.Revision == next.meta.Revision {
+			fault.VisibleRevision, fault.Previous = seen.meta.Revision, old.detached()
+		} else if readErr != nil && !errors.Is(readErr, firewall.ErrStateUninitialized) {
+			fault.Cause = errors.Join(err, readErr)
+		}
+		return nil, fault
+	}
+	return committed, err
+}
+
+// A clock-only import and the end of an import change the record without
+// changing the row revision. They use the same transaction and cache rules.
+func (j *FirewallDB) commitRowsLocked(old, next *firewallRows, writes []rowWrites, lease *firewall.LeaseCheckpoint) (*firewallRows, error) {
 	meta, err := next.meta.encode()
 	if err != nil {
 		return nil, err
@@ -216,8 +238,13 @@ func (j *FirewallDB) replaceLocked(expectedRevision uint64, state firewall.Firew
 		if readErr != nil && !errors.Is(readErr, firewall.ErrStateUninitialized) {
 			return readErr
 		}
-		if base.Revision != expectedRevision || base.SHA256 != old.meta.SHA256 {
+		if base.Revision != old.meta.Revision || base.SHA256 != old.meta.SHA256 {
 			return firewall.ErrStateConflict
+		}
+		if p := next.meta.Pending; base.Revision == 0 && p != nil && !p.Imported && p.Recovered == nil {
+			if markErr := markMissingFirewallRows(tx, p.StartedEmpty); markErr != nil {
+				return markErr
+			}
 		}
 		for i := range writes {
 			if applyErr := writes[i].apply(tx, firewallRowBuckets[i]); applyErr != nil {
@@ -240,6 +267,25 @@ func (j *FirewallDB) replaceLocked(expectedRevision uint64, state firewall.Firew
 	}
 	j.rows.Store(next)
 	return next, nil
+}
+
+// An undo needs an actual saved image, even on a fresh host. A damaged
+// image proves nothing for any action. Mark only actions already open,
+// atomically with the first empty rows, and leave the verdict until Apply.
+func markMissingFirewallRows(tx *bolt.Tx, damaged bool) error {
+	open, err := listedJournalRecords(tx, journalOpen)
+	if err != nil {
+		return err
+	}
+	for _, rec := range open {
+		if damaged || rec.Request.UndoOf != "" {
+			rec.RowsLost = true
+			if err = putJournalRecord(tx, rec); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 type rowWrites struct {

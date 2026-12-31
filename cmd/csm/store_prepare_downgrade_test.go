@@ -49,7 +49,7 @@ func TestPrepareDowngrade(t *testing.T) {
 				}
 			}
 		}},
-		{name: "copy cannot be written", wantErr: "lease.json", change: func(t *testing.T, dir string) {
+		{name: "a directory in place of the clock", want: "current", wantRows: "saved", change: func(t *testing.T, dir string) {
 			lease := filepath.Join(dir, "firewall/lease.json")
 			if err := os.Remove(lease); err != nil {
 				t.Fatal(err)

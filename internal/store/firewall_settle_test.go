@@ -1,6 +1,7 @@
 package store
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -134,6 +135,12 @@ func (h settleHost) putState(t *testing.T, file string) {
 		h.write(t, "state.json", []byte(strings.Replace(string(data), "before", "file", 1)), err)
 	case "unreadable":
 		h.write(t, "state.json", []byte(`{"blocked":[`), nil)
+	case "invalid timezone":
+		h.write(t, "state.json", []byte(`{"blocked":[{"ip":"192.0.2.50","expires_at":"2026-01-02T03:04:05+24:00"}]}`), nil)
+	case "omitted timezone":
+		h.write(t, "state.json", []byte(`{"blocked":[{"ip":"192.0.2.50","held":{"until":"0001-01-01T01:00:00+01:00"}}]}`), nil)
+	case "omitted range timezone":
+		h.write(t, "state.json", []byte(`{"blocked_nets":[{"cidr":"192.0.2.0/24","held":{"until":"0001-01-01T01:00:00+01:00"}}]}`), nil)
 	case "empty":
 		h.write(t, "state.json", nil, nil)
 	default:
@@ -172,7 +179,7 @@ func settleCases() []settleCase {
 			settleCase{database: database, file: "edited", rows: "file", imported: true},
 		)
 	}
-	for _, file := range []string{"unreadable", "empty"} {
+	for _, file := range []string{"unreadable", "empty", "invalid timezone", "omitted timezone", "omitted range timezone"} {
 		cases = append(cases,
 			settleCase{database: "absent", file: file, aside: []string{"state.json"}, empty: true},
 			settleCase{database: "no rows", file: file, aside: []string{"state.json"}, empty: true},
@@ -351,24 +358,28 @@ func TestSettleClock(t *testing.T) {
 		lease           func(*testing.T, settleHost)
 		hour            int // 0: none
 	}{
-		"first switch":                {"no rows", "no stamp", old, 3},
-		"first switch, none":          {"no rows", "no stamp", nil, 0},
-		"first switch, damaged":       {"no rows", "no stamp", text("{"), 0},
-		"our copy":                    {"rows", "same revision", stamped(""), 5},
-		"other store":                 {"rows", "same revision", stamped("other"), 5},
-		"missing":                     {"rows", "same revision", nil, 5},
-		"damaged":                     {"rows", "same revision", text("{"), 5},
-		"no time":                     {"rows", "same revision", text(`{"boot_id":"boot"}`), 5},
-		"no boot":                     {"rows", "same revision", text(`{"lease":"2026-01-02T03:00:00Z"}`), 5},
-		"before the boot":             {"rows", "same revision", text(`{"lease":"2026-01-02T03:00:00Z","boot_id":"boot","since_boot":-1}`), 5},
-		"older version, rows as ours": {"rows", "same revision", old, 3},
-		"older version, its rows too": {"rows", "no stamp", old, 3},
-		"older version saved no time": {"rows", "no stamp", nil, 5},
-		"older rows, our clock":       {"rows", "no stamp", stamped(""), 5},
-		"lost database":               {"no rows", "same revision", stamped(""), 3},
-		"damaged database":            {"damaged pages", "same revision", stamped(""), 3},
-		"damaged clock record":        {"damaged clock", "same revision", stamped(""), 3},
-		"damaged database, old file":  {"damaged row", "no stamp", old, 3},
+		"first switch":                   {"no rows", "no stamp", old, 3},
+		"first switch, none":             {"no rows", "no stamp", nil, 0},
+		"first switch, damaged":          {"no rows", "no stamp", text("{"), 0},
+		"our copy":                       {"rows", "same revision", stamped(""), 5},
+		"other store":                    {"rows", "same revision", stamped("other"), 5},
+		"missing":                        {"rows", "same revision", nil, 5},
+		"damaged":                        {"rows", "same revision", text("{"), 5},
+		"invalid timezone":               {"rows", "same revision", text(`{"lease":"2026-01-02T03:04:05+24:00","boot_id":"boot"}`), 5},
+		"no time":                        {"rows", "same revision", text(`{"boot_id":"boot"}`), 5},
+		"no boot":                        {"rows", "same revision", text(`{"lease":"2026-01-02T03:00:00Z"}`), 5},
+		"before the boot":                {"rows", "same revision", text(`{"lease":"2026-01-02T03:00:00Z","boot_id":"boot","since_boot":-1}`), 5},
+		"older version, rows as ours":    {"rows", "same revision", old, 3},
+		"older version, its rows too":    {"rows", "no stamp", old, 3},
+		"older version saved no time":    {"rows", "no stamp", nil, 5},
+		"older rows, our clock":          {"rows", "no stamp", stamped(""), 5},
+		"lost database":                  {"no rows", "same revision", stamped(""), 3},
+		"damaged database":               {"damaged pages", "same revision", stamped(""), 3},
+		"damaged clock record":           {"damaged clock", "same revision", stamped(""), 3},
+		"damaged database, old file":     {"damaged row", "no stamp", old, 3},
+		"damaged rows, stale clock copy": {"damaged row", "same revision", stamped(""), 5},
+		"damaged rows, no clock copy":    {"damaged row", "same revision", nil, 5},
+		"damaged journal, no clock copy": {"damaged journal", "same revision", nil, 5},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newSettleHost(t, c.database)
@@ -389,6 +400,8 @@ func TestSettleClock(t *testing.T) {
 					if saved, ours := readLeaseCopy(t, h.dir); ours == nil || ours.Store != d.StoreID() || saved != *ck {
 						t.Fatalf("clock copy = %+v, %+v", saved, ours)
 					}
+				} else if _, statErr := os.Stat(filepath.Join(h.dir, firewallLeaseCopy)); !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("clock file left for older versions without a saved clock: %v", statErr)
 				}
 				_ = d.Close()
 				if d, _, err = OpenFirewall(h.path, noMark); err != nil {
@@ -421,8 +434,10 @@ func TestSettleSurvivesACrashAtEveryStep(t *testing.T) {
 			t.Cleanup(func() { firewallSettleStep = nil })
 			func() {
 				defer func() {
-					if recover() == nil {
+					if p := recover(); p == nil {
 						reached = true
+					} else if p != "crash" {
+						panic(p)
 					}
 				}()
 				d, _, err := OpenFirewall(h.path, noMark)
@@ -432,14 +447,34 @@ func TestSettleSurvivesACrashAtEveryStep(t *testing.T) {
 				_ = d.Close()
 			}()
 			firewallSettleStep = nil
+			if !reached {
+				before := filesOf(t, h.dir)
+				rows, err := ReadFirewallRows(h.path)
+				if c.empty {
+					if !errors.Is(err, firewall.ErrStateCorrupt) {
+						t.Errorf("%s: an interrupted start with lost rows read as %+v, %v", name, rows, err)
+					}
+				} else if fresh := c.rows == "" && errors.Is(err, firewall.ErrStateUninitialized); err != nil && !fresh || !reflect.DeepEqual(rows, c.want()) {
+					t.Errorf("%s: read after crash = %+v, %v; want %q", name, rows, err, c.rows)
+				}
+				if !reflect.DeepEqual(before, filesOf(t, h.dir)) {
+					t.Fatalf("%s: a read changed the files after a crash", name)
+				}
+			}
 			d, got, err := OpenFirewall(h.path, noMark)
 			if err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
 			// A replacement without rows would look like a lost database and
 			// hide that a damaged one was found.
-			if got.Recovered != nil && len(got.SetAside) != len(c.aside) {
-				t.Fatalf("%s: recovered without naming the damage: %+v", name, got)
+			if !reached && (got.StartedEmpty != c.empty || (got.Recovered != nil) != c.recovered ||
+				len(got.SetAside) != len(c.aside) || c.imported && !got.Imported) {
+				t.Fatalf("%s: lost the startup outcome: %+v", name, got)
+			}
+			for _, kept := range got.SetAside {
+				if _, err := os.Stat(kept); err != nil {
+					t.Fatalf("%s: damaged file missing: %v", name, err)
+				}
 			}
 			if rows, _, readErr := d.ReadFirewallState(); readErr != nil || !reflect.DeepEqual(rows, c.want()) {
 				t.Fatalf("%s: rows = %+v, %v; want %q", name, rows, readErr, c.rows)
@@ -458,11 +493,11 @@ func TestImportNeedsBothCopies(t *testing.T) {
 		h.putState(t, "no stamp")
 		h.write(t, "lease.json", []byte(`{"lease":"2026-01-02T03:00:00.000000001Z","boot_id":"boot","since_boot":60000000000}`), nil)
 		injected := errors.New("disk full")
-		firewallCopyWrite = func(path string, perm os.FileMode, data []byte) error {
-			if filepath.Base(path) == blocked {
+		firewallCopyWrite = func(dir *safepath.Dir, name string, data []byte) error {
+			if name == blocked {
 				return injected
 			}
-			return os.WriteFile(path, data, perm)
+			return writeFirewallCopy(dir, name, data)
 		}
 		t.Cleanup(func() { firewallCopyWrite = nil })
 		for range 2 {
@@ -492,7 +527,7 @@ func TestRemovedBlockStaysRemovedWhenTheCopyWasBehind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	firewallCopyWrite = func(string, os.FileMode, []byte) error { return errors.New("disk full") }
+	firewallCopyWrite = func(*safepath.Dir, string, []byte) error { return errors.New("disk full") }
 	t.Cleanup(func() { firewallCopyWrite = nil })
 	rev, _ := d.FirewallRevision()
 	if _, err = d.ReplaceFirewallState(rev, firewall.FirewallState{Blocked: []firewall.BlockedEntry{}}); err != nil {
@@ -526,8 +561,9 @@ func TestOnlyThreeFilesAreSetAside(t *testing.T) {
 	h.write(t, "state.json.unreadable-20010101T000000Z-10", []byte("oldest but one"), nil)
 	h.write(t, "state.json.unreadable-20010101T000000Z-9", []byte("oldest"), nil)
 	var last string
-	for i := range 5 {
+	for i := range 7 {
 		h.write(t, "state.json", []byte(fmt.Sprintf("{ broken %d", i)), nil)
+		h.write(t, "lease.json", []byte(fmt.Sprintf("clock %d", i)), nil)
 		h.write(t, FirewallJournalName, []byte(fmt.Sprintf("broken %d", i)), nil)
 		d, got, err := OpenFirewall(h.path, noMark)
 		if err != nil || len(got.SetAside) != 2 {
@@ -546,9 +582,9 @@ func TestOnlyThreeFilesAreSetAside(t *testing.T) {
 			kept[base] = append(kept[base], string(data))
 		}
 	}
-	for base, prefix := range map[string]string{"state.json": "{ broken ", FirewallJournalName: "broken "} {
+	for base, prefix := range map[string]string{"state.json": "{ broken ", "lease.json": "clock ", FirewallJournalName: "broken "} {
 		slices.Sort(kept[base])
-		if want := []string{prefix + "2", prefix + "3", prefix + "4"}; !slices.Equal(kept[base], want) {
+		if want := []string{prefix + "4", prefix + "5", prefix + "6"}; !slices.Equal(kept[base], want) {
 			t.Fatalf("%s: kept %q, want %q", base, kept[base], want)
 		}
 	}
@@ -563,16 +599,17 @@ func TestOnlyThreeFilesAreSetAside(t *testing.T) {
 func TestSettleRemovesLeftoversOfACrash(t *testing.T) {
 	h := newSettleHost(t, "rows")
 	h.putState(t, "same revision")
-	for _, name := range []string{".state.json.123.tmp", ".lease.json.9.tmp", "state.json.tmp", "lease.json.tmp"} {
+	for _, name := range []string{".state.json.123.tmp", ".lease.json.9.tmp", "state.json.tmp", "lease.json.tmp", ".csm-journal-" + rand.Text()} {
 		h.write(t, name, []byte("part"), nil)
 	}
 	h.write(t, "rollback.nft.state.json", []byte("{}"), nil)
+	h.write(t, ".state.json.operator.tmp", []byte("notes"), nil)
 	d, _, err := OpenFirewall(h.path, noMark)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = d.Close()
-	if names := dirNames(t, h.dir); !slices.Equal(names, []string{FirewallJournalName, "lease.json", "rollback.nft.state.json", "state.json"}) {
+	if names := dirNames(t, h.dir); !slices.Equal(names, []string{".state.json.operator.tmp", FirewallJournalName, "lease.json", "rollback.nft.state.json", "state.json"}) {
 		t.Fatalf("files: %v", names)
 	}
 }
@@ -612,15 +649,22 @@ func TestSettleStagedFirewall(t *testing.T) {
 }
 
 func TestImportIsReadBack(t *testing.T) {
-	h := newSettleHost(t, "rows")
-	h.putState(t, "no stamp")
-	before := filesOf(t, h.dir)
-	hookBoltUpdate(t, func(*bolt.DB, func(*bolt.Tx) error) error { return nil }) // a commit that never lands
-	if d, _, err := OpenFirewall(h.path, noMark); err == nil || d != nil {
-		t.Fatalf("open = %v, %v", d, err)
-	}
-	if !reflect.DeepEqual(filesOf(t, h.dir), before) {
-		t.Fatal("files changed after an import that was not saved")
+	for _, database := range []string{"no rows", "rows"} {
+		t.Run(database, func(t *testing.T) {
+			h := newSettleHost(t, database)
+			h.putState(t, "no stamp")
+			before := filesOf(t, h.dir)
+			hookBoltUpdate(t, func(*bolt.DB, func(*bolt.Tx) error) error { return nil }) // a commit that never lands
+			// Apply treats an uninitialized store as an empty policy. A
+			// missing import must never authorize replacing live rules.
+			if d, _, err := OpenFirewall(h.path, noMark); !errors.Is(err, firewall.ErrStateCorrupt) ||
+				errors.Is(err, firewall.ErrStateUninitialized) || d != nil {
+				t.Fatalf("open = %v, %v", d, err)
+			}
+			if !reflect.DeepEqual(filesOf(t, h.dir), before) {
+				t.Fatal("files changed after an import that was not saved")
+			}
+		})
 	}
 }
 
@@ -637,7 +681,7 @@ func TestSetAsideKeepsTheNewestOfOneSecond(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err = pruneFirewallSetAside(root, dir, "state.json", base+"-11"); err != nil {
+	if err = pruneFirewallSetAside(root, "state.json", base+"-11"); err != nil {
 		t.Fatal(err)
 	}
 	if names := dirNames(t, dir); !slices.Equal(names, []string{base + "-10", base + "-11", base + "-9"}) {
@@ -648,20 +692,19 @@ func TestSetAsideKeepsTheNewestOfOneSecond(t *testing.T) {
 // A read that failed for a passing reason says nothing about the file.
 // Setting it aside would start the firewall without its blocks.
 func TestSettleLeavesAFileAloneAfterAPassingReadError(t *testing.T) {
-	for _, database := range []string{"no rows", "rows", "damaged row"} {
+	for _, database := range []string{"absent", "no rows", "rows", "damaged row"} {
 		for _, name := range []string{firewallStateCopy, firewallLeaseCopy} {
 			t.Run(database+"/"+name, func(t *testing.T) {
 				h := newSettleHost(t, database)
 				h.putState(t, "no stamp")
+				h.write(t, ".state.json.123.tmp", []byte("part"), nil)
 				before := filesOf(t, h.dir)
 				failFirewallRead(t, name, syscall.EMFILE)
 				if d, _, err := OpenFirewall(h.path, noMark); !errors.Is(err, syscall.EMFILE) || d != nil {
 					t.Fatalf("open = %v, %v", d, err)
 				}
-				if name == firewallStateCopy {
-					if _, err := ReadFirewallRows(h.path); !errors.Is(err, syscall.EMFILE) {
-						t.Fatalf("read = %v", err)
-					}
+				if _, err := ReadFirewallRows(h.path); !errors.Is(err, syscall.EMFILE) {
+					t.Fatalf("read = %v", err)
 				}
 				if !reflect.DeepEqual(filesOf(t, h.dir), before) {
 					t.Fatal("files changed")
@@ -694,13 +737,32 @@ func failFirewallRead(t *testing.T, name string, fault error) {
 	t.Helper()
 	read := readFirewallCopy
 	t.Cleanup(func() { readFirewallCopy = read })
-	readFirewallCopy = func(path string) ([]byte, error) {
-		data, err := read(path)
+	readFirewallCopy = func(dir *safepath.Dir, file string) ([]byte, error) {
+		data, err := read(dir, file)
 		// Our own copy, written after settling, reads back as usual.
-		if filepath.Base(path) == name && !strings.Contains(string(data), `"copy"`) {
-			return nil, &os.PathError{Op: "read", Path: path, Err: fault}
+		if file == name && !strings.Contains(string(data), `"copy"`) {
+			return nil, &os.PathError{Op: "read", Path: file, Err: fault}
 		}
 		return data, err
+	}
+}
+
+func TestSettleNamesMovedFileOnListingFailure(t *testing.T) {
+	h := newSettleHost(t, "no rows")
+	h.putState(t, "unreadable")
+	sync := syncFirewallAside
+	t.Cleanup(func() { syncFirewallAside = sync })
+	syncFirewallAside = func(dir *safepath.Dir) error {
+		if err := sync(dir); err != nil {
+			return err
+		}
+		// The next directory operation, after the rename, will fail.
+		return dir.Close()
+	}
+	if d, result, err := OpenFirewall(h.path, noMark); d != nil || err == nil || len(result.SetAside) != 1 {
+		t.Fatalf("missing location on failed start: %+v, %v", result, err)
+	} else if data, readErr := os.ReadFile(result.SetAside[0]); readErr != nil || string(data) != `{"blocked":[` {
+		t.Fatalf("moved file = %q, %v", data, readErr)
 	}
 }
 
@@ -778,7 +840,7 @@ func TestLoadRowsFollowsTheOpenDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	firewallCopyWrite = func(string, os.FileMode, []byte) error { return errors.New("disk full") }
+	firewallCopyWrite = func(*safepath.Dir, string, []byte) error { return errors.New("disk full") }
 	t.Cleanup(func() { firewallCopyWrite = nil })
 	h.save(t, d, firewall.FirewallState{Blocked: []firewall.BlockedEntry{{IP: "192.0.2.60"}, {IP: "192.0.2.61", Unverified: true}}})
 	read := func(when string) {

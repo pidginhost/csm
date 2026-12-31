@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // Drain the resolver before releasing the journal lock. Several tests
@@ -27,32 +29,72 @@ func stopTestFirewall(d *Daemon) {
 }
 
 func TestFirewallStartupDoesNotRetryStatePreservationFailure(t *testing.T) {
+	for _, step := range []string{"constructor", "apply"} {
+		t.Run(step, func(t *testing.T) {
+			cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: t.TempDir()}
+			d := New(cfg, nil, nil, "")
+			defer stopTestFirewall(d)
+			attempts, applies := 0, 0
+			openErr := fmt.Errorf("keeping damaged rows: %w", firewall.ErrStateNotKeptAside)
+			kernelErr := errors.New("fixture netlink failure")
+			d.startFirewallUsing(firewallStartupOps{
+				open: func(string) (*store.FirewallDB, store.FirewallSettled, error) {
+					attempts++
+					return nil, store.FirewallSettled{}, openErr
+				},
+				newEngine: func(cfg *firewall.FirewallConfig, path string, rows firewall.StateStore) (*firewall.Engine, error) {
+					if _, _, err := rows.ReadFirewallState(); !errors.Is(err, openErr) {
+						t.Fatalf("engine received readable rows or a different error: %v", err)
+					}
+					if step == "constructor" {
+						return nil, kernelErr
+					}
+					return firewall.NewEngine(cfg, path, rows)
+				},
+				apply:  func(*firewall.Engine) error { applies++; return kernelErr },
+				delays: []time.Duration{0, 0},
+			})
+			detail := d.AutomationStatus().FirewallStartupError
+			if attempts != 1 || d.fwEngine != nil || d.operatorFW != nil ||
+				!strings.Contains(detail, openErr.Error()) || !strings.Contains(detail, kernelErr.Error()) {
+				t.Fatalf("attempts=%d engine=%p operator=%p error=%q", attempts, d.fwEngine, d.operatorFW, detail)
+			}
+			if step == "constructor" && applies != 0 || step == "apply" && applies != 1 {
+				t.Fatalf("applied %d times", applies)
+			}
+		})
+	}
+}
+
+func TestFirewallStartupRetriesAnInaccessibleCopy(t *testing.T) {
 	dir := t.TempDir()
 	fwDir := filepath.Join(dir, "firewall")
 	if err := os.Mkdir(fwDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("state.json", filepath.Join(fwDir, "state.json")); err != nil {
+	path := filepath.Join(fwDir, "state.json")
+	if err := os.Symlink("state.json", path); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: dir}
-	d := New(cfg, nil, nil, "")
+	d := New(&config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: dir}, nil, nil, "")
 	defer stopTestFirewall(d)
 	attempts := 0
 	d.startFirewallUsing(firewallStartupOps{
 		newEngine: func(cfg *firewall.FirewallConfig, path string, rows firewall.StateStore) (*firewall.Engine, error) {
 			attempts++
+			if _, _, err := rows.ReadFirewallState(); !errors.Is(err, syscall.ELOOP) {
+				t.Fatalf("read = %v, want the open failure", err)
+			}
 			return firewall.NewEngine(cfg, path, rows)
 		},
-		// Apply's refusal is pinned in the firewall package. Reaching it here
-		// would list, and on a fresh kernel install, the host's ruleset.
-		apply: func(*firewall.Engine) error {
-			return fmt.Errorf("fixture: %w", firewall.ErrStateNotKeptAside)
-		},
+		apply:  func(*firewall.Engine) error { return nil },
 		delays: []time.Duration{0, 0},
 	})
-	if attempts != 1 || d.fwEngine != nil || d.operatorFW != nil || d.AutomationStatus().FirewallStartupError == "" {
-		t.Fatalf("unsafe retry after a state refusal: attempts=%d engine=%p operator=%p error=%q", attempts, d.fwEngine, d.operatorFW, d.fwStartupError)
+	if attempts != 3 || d.fwEngine != nil || d.operatorFW != nil || d.AutomationStatus().FirewallStartupError == "" {
+		t.Fatalf("attempts=%d engine=%p error=%q", attempts, d.fwEngine, d.fwStartupError)
+	}
+	if target, err := os.Readlink(path); err != nil || target != "state.json" {
+		t.Fatalf("link changed: %q, %v", target, err)
 	}
 }
 
@@ -116,11 +158,12 @@ func TestFirewallStartupPublishesRecoveredEngine(t *testing.T) {
 	}
 }
 
-// Before Apply restores state.json, startup holds back the rows whose
+// Before Apply restores saved rows, startup holds back the rows whose
 // attempts the ledger has not proven applied. Without a readable ledger
 // every row is restored, none is marked, and status says why.
 func TestFirewallStartupGatesRowsOnTheLedger(t *testing.T) {
-	unproven, proven := "act_"+strings.Repeat("1", 32), "act_"+strings.Repeat("2", 32)
+	unproven := []string{"act_" + strings.Repeat("1", 32), "act_" + strings.Repeat("3", 32), "act_" + strings.Repeat("4", 32)}
+	proven := "act_" + strings.Repeat("2", 32)
 	addrs := []string{"192.0.2.50", "192.0.2.51", "198.51.100.50"}
 	for _, ledgerErr := range []error{nil, errors.New("fixture ledger damage")} {
 		cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: t.TempDir()}
@@ -150,24 +193,25 @@ func TestFirewallStartupGatesRowsOnTheLedger(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		writeJSON(firewall.FirewallState{Blocked: []firewall.BlockedEntry{
-			{IP: addrs[0], Reason: "automatic", ActionID: unproven, ExpiresAt: expires},
-			{IP: addrs[1], Reason: "automatic", ActionID: proven, ExpiresAt: expires},
-			{IP: addrs[2], Reason: "operator"},
-		}})
+		snapshot := func(i int) firewall.FirewallState {
+			return firewall.FirewallState{Blocked: []firewall.BlockedEntry{
+				{IP: addrs[0], Reason: "automatic", ActionID: unproven[i], ExpiresAt: expires},
+				{IP: addrs[1], Reason: "automatic", ActionID: proven, ExpiresAt: expires},
+				{IP: addrs[2], Reason: "operator"},
+			}}
+		}
+		writeJSON(snapshot(0))
 		var asked [][]string
 		attempts := 0
 		restored := map[string]bool{}
 		d := New(cfg, nil, nil, "")
 		d.startFirewallUsing(firewallStartupOps{
 			newEngine: func(fc *firewall.FirewallConfig, path string, rows firewall.StateStore) (*firewall.Engine, error) {
-				attempts++
 				// A retry must gate its own snapshot, including fresh rows.
-				saveRows(t, rows, firewall.FirewallState{Blocked: []firewall.BlockedEntry{
-					{IP: addrs[0], ActionID: unproven, ExpiresAt: expires},
-					{IP: addrs[1], ActionID: proven, ExpiresAt: expires},
-					{IP: addrs[2], Reason: "operator"},
-				}})
+				if attempts > 0 {
+					saveRows(t, rows, snapshot(attempts))
+				}
+				attempts++
 				return firewall.NewEngine(fc, path, rows)
 			},
 			unproven: func(ids []string) ([]string, error) {
@@ -175,7 +219,7 @@ func TestFirewallStartupGatesRowsOnTheLedger(t *testing.T) {
 				if ledgerErr != nil {
 					return nil, ledgerErr
 				}
-				return []string{unproven}, nil
+				return []string{unproven[attempts-1]}, nil
 			},
 			apply: func(engine *firewall.Engine) error {
 				for _, ip := range addrs {
@@ -198,18 +242,21 @@ func TestFirewallStartupGatesRowsOnTheLedger(t *testing.T) {
 		if d.fwEngine == nil || attempts != 3 || len(asked) != 3 {
 			t.Fatalf("ledger error %v: engine %p, attempts %d, asked %v", ledgerErr, d.fwEngine, attempts, asked)
 		}
-		for _, ids := range asked {
-			if strings.Join(ids, ",") != unproven+","+proven {
+		for i, ids := range asked {
+			if strings.Join(ids, ",") != unproven[i]+","+proven {
 				t.Fatalf("asked %v; want every attempt's actions in state order", ids)
 			}
 		}
-		data, err := os.ReadFile(statePath)
+		saved, err := store.ReadFirewallRows(cfg.StatePath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var saved firewall.FirewallState
-		if err = json.Unmarshal(data, &saved); err != nil {
-			t.Fatal(err)
+		if len(saved.Blocked) != 3 || saved.Blocked[0].ActionID != unproven[attempts-1] {
+			t.Fatalf("saved the wrong attempt: %+v", saved.Blocked)
+		}
+		copy, stamp, err := firewall.DecodeStateFile(mustRead(t, statePath))
+		if err != nil || stamp == nil || len(copy.Blocked) != 3 || copy.Blocked[0] != saved.Blocked[0] {
+			t.Fatalf("copy did not follow saved rows: %+v, %v", copy, err)
 		}
 		marked := 0
 		for _, row := range saved.Blocked {

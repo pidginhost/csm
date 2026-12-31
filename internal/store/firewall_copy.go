@@ -2,14 +2,17 @@ package store
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
-	"path/filepath"
+	"syscall"
 
-	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/firewall"
 	csmlog "github.com/pidginhost/csm/internal/log"
+	"github.com/pidginhost/csm/internal/safepath"
 )
 
 // The copies older versions read, beside the database. CSM itself never
@@ -20,10 +23,53 @@ const (
 )
 
 // readFirewallCopy lets tests damage what a refresh reads back.
-var readFirewallCopy = os.ReadFile
+var readFirewallCopy = func(dir *safepath.Dir, name string) ([]byte, error) {
+	f, err := dir.OpenFile(name, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		return nil, syscall.EISDIR
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", f.Name())
+	}
+	return io.ReadAll(f)
+}
 
 // firewallCopyWrite, if set, replaces writing a copy in tests.
-var firewallCopyWrite func(path string, perm os.FileMode, data []byte) error
+var firewallCopyWrite func(dir *safepath.Dir, name string, data []byte) error
+
+// Keep the temporary file and the rename beside the locked database even
+// if the configured state path is a symlink and its destination changes.
+func writeFirewallCopy(dir *safepath.Dir, name string, data []byte) error {
+	var nonce [8]byte
+	_, _ = rand.Read(nonce[:])
+	tmp := fmt.Sprintf(".%s.%d.tmp", name, binary.BigEndian.Uint64(nonce[:]))
+	f, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if err = f.Chmod(0o600); err == nil {
+		_, err = f.Write(data)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	err = errors.Join(err, f.Close())
+	if err == nil {
+		err = dir.ReplaceTo(tmp, dir, name)
+	}
+	if err != nil {
+		return errors.Join(err, dir.Remove(tmp))
+	}
+	return dir.Sync()
+}
 
 // firewallCopies tells which copy may be behind, and why. There is one file
 // of each kind, replaced in place.
@@ -49,7 +95,7 @@ func (j *FirewallDB) RefreshCopy() error {
 // copyLocked writes the clock before the rows. A failure is logged once
 // until both copies are current again, and never names a row.
 func (j *FirewallDB) copyLocked(lease, state, verify bool) error {
-	if j.dir == "" {
+	if j.dir == nil {
 		return nil
 	}
 	rows, err := j.committedLocked()
@@ -88,18 +134,17 @@ func (j *FirewallDB) setCopiesLocked(next firewallCopies) error {
 }
 
 func (j *FirewallDB) writeCopy(name string, verify bool, encode func() ([]byte, error)) error {
-	path := filepath.Join(j.dir, name)
 	data, err := encode()
 	if err == nil && data != nil {
 		write := firewallCopyWrite
 		if write == nil {
-			write = atomicio.AtomicWrite
+			write = writeFirewallCopy
 		}
-		err = write(path, 0o600, data)
+		err = write(j.dir, name, data)
 	}
 	if err == nil && data != nil && verify {
 		var written []byte
-		written, err = readFirewallCopy(path)
+		written, err = readFirewallCopy(j.dir, name)
 		if err == nil && !bytes.Equal(written, data) {
 			err = errors.New("read back different content")
 		}

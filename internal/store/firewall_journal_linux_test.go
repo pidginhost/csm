@@ -15,6 +15,40 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// A failed first write must not leave a truncated journal that turns the
+// next start on a fresh host into a false report of lost blocks.
+func TestFirstFirewallDatabaseWriteError(t *testing.T) {
+	inChild(t, t.Name(), func() {
+		h := newSettleHost(t, "absent")
+		signal.Ignore(unix.SIGXFSZ)
+		var limit unix.Rlimit
+		if err := unix.Getrlimit(unix.RLIMIT_FSIZE, &limit); err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Max: limit.Max}); err != nil {
+			t.Fatal(err)
+		}
+		d, _, err := OpenFirewall(h.path, noMark)
+		if restoreErr := unix.Setrlimit(unix.RLIMIT_FSIZE, &limit); restoreErr != nil {
+			t.Fatal(restoreErr)
+		}
+		if d != nil || !errors.Is(err, unix.EFBIG) {
+			t.Fatalf("first open = %v, %v", d, err)
+		}
+		if names := dirNames(t, h.dir); len(names) != 0 {
+			t.Errorf("failed first open left %v", names)
+		}
+		d, result, err := OpenFirewall(h.path, noMark)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = d.Close() }()
+		if result.StartedEmpty || len(result.SetAside) != 0 {
+			t.Fatalf("fresh host reported damage: %+v", result)
+		}
+	})
+}
+
 // Simulate running out of space while writing the replacement. The limit
 // applies to every file written by the process, so confine it to a child.
 func TestFirewallJournalReplacementWriteError(t *testing.T) {

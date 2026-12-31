@@ -264,10 +264,12 @@ func TestFirewallStartupMarkedRowsDeduplicateActions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gateFirewallRows(e, firewallStartupOps{
+	if err = gateFirewallRows(e, firewallStartupOps{
 		unproven: func(ids []string) ([]string, error) { asked = slices.Clone(ids); return ids, nil },
 		settled:  func(ids []string) ([]string, error) { return ids, nil },
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if got := readStartupRows(t, path); !reflect.DeepEqual(got, []firewall.BlockedEntry{operator}) {
 		t.Fatalf("settled aliases survived: %+v", got)
 	}
@@ -308,7 +310,7 @@ func TestFirewallStartupSettledHoldPreservesOtherActions(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					gateFirewallRows(e, firewallStartupOps{
+					if err = gateFirewallRows(e, firewallStartupOps{
 						unproven: func(ids []string) ([]string, error) {
 							return slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
 								switch id {
@@ -326,7 +328,9 @@ func TestFirewallStartupSettledHoldPreservesOtherActions(t *testing.T) {
 								return id != hold.ActionID && (id != other.ActionID || mode != "settled")
 							}), nil
 						},
-					})
+					}); err != nil {
+						t.Fatal(err)
+					}
 					wantBlocked := mode == "verified" || mode == "never-recorded" || mode == "operator"
 					if got := e.IsBlocked(hold.IP); got != wantBlocked {
 						t.Errorf("restored shared address = %t, want %t", got, wantBlocked)
@@ -372,10 +376,12 @@ func TestFirewallStartupExpiredRowKeepsTheOperatorBlock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			gateFirewallRows(e, firewallStartupOps{
+			if err = gateFirewallRows(e, firewallStartupOps{
 				unproven: func(ids []string) ([]string, error) { return ids, nil },
 				settled:  func([]string) ([]string, error) { return nil, nil },
-			})
+			}); err != nil {
+				t.Fatal(err)
+			}
 			if !e.IsBlocked("192.0.2.60") {
 				t.Fatalf("the operator block is hidden after the gate: rows %+v", readStartupRows(t, path))
 			}
@@ -401,7 +407,7 @@ func TestFirewallStartupExpiredRowUsesLeaseFloor(t *testing.T) {
 				t.Fatal(err)
 			}
 			e.SetLeaseFloor(now.Add(2 * time.Hour))
-			gateFirewallRows(e, firewallStartupOps{
+			if err = gateFirewallRows(e, firewallStartupOps{
 				unproven: func(ids []string) ([]string, error) {
 					if len(ids) != 0 {
 						t.Errorf("startup asked about expired actions: %v", ids)
@@ -409,7 +415,9 @@ func TestFirewallStartupExpiredRowUsesLeaseFloor(t *testing.T) {
 					return ids, nil
 				},
 				settled: func([]string) ([]string, error) { return nil, nil },
-			})
+			}); err != nil {
+				t.Fatal(err)
+			}
 			if !e.IsBlocked(expired.IP) {
 				t.Error("a row expired on the lease clock hid the operator block")
 			}
@@ -447,7 +455,7 @@ func TestGateFirewallRowsGatesSubnetRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	var asked []string
-	gateFirewallRows(e, firewallStartupOps{
+	if err = gateFirewallRows(e, firewallStartupOps{
 		unproven: func(ids []string) ([]string, error) {
 			asked = slices.Clone(ids)
 			return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == proven.ActionID }), nil
@@ -455,7 +463,9 @@ func TestGateFirewallRowsGatesSubnetRows(t *testing.T) {
 		settled: func(ids []string) ([]string, error) {
 			return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id != settled.ActionID }), nil
 		},
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if want := []string{unknown.ActionID, settled.ActionID, proven.ActionID}; !slices.Equal(asked, want) {
 		t.Fatalf("startup asked the ledger about %v, want %v", asked, want)
 	}

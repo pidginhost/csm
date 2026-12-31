@@ -35,6 +35,10 @@ func openFirewallStore(statePath string) (*store.FirewallDB, store.FirewallSettl
 
 // start opens the database once. settled is empty when it was open already.
 func (j *firewallJournal) start(statePath string, open firewallOpen) (*store.FirewallDB, store.FirewallSettled, error) {
+	// A timer must not restore the file between settlement and publication.
+	// The window lock is always outside the journal and engine locks.
+	firewallDeadmanMu.Lock()
+	defer firewallDeadmanMu.Unlock()
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.closed {
@@ -57,7 +61,7 @@ func (j *firewallJournal) start(statePath string, open firewallOpen) (*store.Fir
 		return nil, settled, err
 	}
 	j.db = db
-	setFirewallRollbackStore(db)
+	firewallRollbackStore = db
 	return db, settled, nil
 }
 
@@ -105,13 +109,26 @@ func (j *firewallJournal) copyTo(statePath, dir string) error {
 }
 
 func (j *firewallJournal) close() {
+	firewallDeadmanMu.Lock()
+	defer firewallDeadmanMu.Unlock()
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.closed {
+		return
+	}
 	j.closed = true
+	// Leave the marker for the next process. No old timer may write to
+	// the files after we give up the database and the state lock.
+	firewallDeadmanArmed = nil
+	firewallDeadmanOnRollback = nil
+	firewallDeadmanAlert = nil
+	firewallRollbackMonitor = nil
+	firewallRollbackStore = nil
+	firewallBatchHold, firewallRowGate, firewallRetime = nil, nil, nil
+	firewallRetimeDue = false
 	if j.db == nil {
 		return
 	}
-	setFirewallRollbackStore(nil)
 	if err := j.db.Close(); err != nil {
 		csmlog.Warn("firewall action journal did not close cleanly", "err", err)
 	}

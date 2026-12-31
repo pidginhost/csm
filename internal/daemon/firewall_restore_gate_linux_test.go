@@ -14,6 +14,7 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 var (
@@ -87,6 +88,97 @@ func gatedFirewall(t *testing.T, unproven *bool, edit ...func(*firewallStartupOp
 func gatedRows(rows []firewall.BlockedEntry) bool {
 	return len(rows) == 2 && rows[0].ActionID == gateHeldAction && rows[0].Unverified &&
 		rows[1].IP == gateOperatorIP && !rows[1].Unverified
+}
+
+func TestRollbackWaitsForReadableRowsBeforeReleasingAdmission(t *testing.T) {
+	unproven := false
+	var disk *faultyRows
+	d, _, start := gatedFirewall(t, &unproven, func(ops *firewallStartupOps) {
+		ops.newEngine = func(cfg *firewall.FirewallConfig, path string, rows firewall.StateStore) (*firewall.Engine, error) {
+			disk = &faultyRows{FirewallDB: rows.(*store.FirewallDB)}
+			return firewall.NewEngine(cfg, path, disk)
+		}
+	})
+	start()
+	confirm, rollback, legacy := firewallRollbackFiles(d.cfg.StatePath)
+	if err := applyFirewallDeadman(confirm, rollback, legacy, time.Hour, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	marker := mustRead(t, confirm)
+	retry := func() error {
+		firewallDeadmanMu.Lock()
+		defer firewallDeadmanMu.Unlock()
+		return restoreFirewallRollback(confirm, rollback, marker)
+	}
+	unproven = true
+	disk.noReads.Store(true)
+	if err := retry(); !errors.Is(err, errRowsFault) {
+		t.Errorf("restore with unreadable rows: %v", err)
+	}
+	disk.noReads.Store(false)
+	if !errors.Is(d.fwEngine.ProbeBlockState(), firewall.ErrConfirmPending) {
+		t.Error("admission released without checking restored rows")
+	}
+	if err := retry(); err != nil {
+		t.Fatal(err)
+	}
+	rows, _, err := disk.ReadFirewallState()
+	if err != nil || !gatedRows(rows.Blocked) || errors.Is(d.fwEngine.ProbeBlockState(), firewall.ErrConfirmPending) {
+		t.Fatalf("retry did not gate and release: %+v, %v", rows, err)
+	}
+}
+
+func TestStartupHoldsUnprovenActionsAcrossAMarkReadFailure(t *testing.T) {
+	unproven := true
+	var disk *faultyRows
+	d, _, start := gatedFirewall(t, &unproven, func(ops *firewallStartupOps) {
+		ops.newEngine = func(cfg *firewall.FirewallConfig, path string, rows firewall.StateStore) (*firewall.Engine, error) {
+			disk = &faultyRows{FirewallDB: rows.(*store.FirewallDB)}
+			return firewall.NewEngine(cfg, path, disk)
+		}
+		ops.unproven = func(ids []string) ([]string, error) {
+			disk.noReads.Store(true)
+			return ids, nil
+		}
+		ops.settled = func([]string) ([]string, error) {
+			disk.noReads.Store(false)
+			return nil, nil
+		}
+	})
+	start()
+	blocks, err := d.fwEngine.BlockedEntries()
+	if err != nil || len(blocks) != 1 || blocks[0].IP != gateOperatorIP {
+		t.Fatalf("unproven blocks after a passing read error: %+v, %v", blocks, err)
+	}
+}
+
+func TestFirewallStartupRetriesAfterARowGateFault(t *testing.T) {
+	unproven := true
+	attempts, applies := 0, 0
+	d, _, start := gatedFirewall(t, &unproven, func(ops *firewallStartupOps) {
+		ops.clockHold = func() (time.Time, bool) { return time.Now(), true }
+		ops.delays = []time.Duration{0}
+		ops.newEngine = func(cfg *firewall.FirewallConfig, path string, rows firewall.StateStore) (*firewall.Engine, error) {
+			attempts++
+			if attempts == 1 {
+				rows = &failingRowReads{StateStore: rows, remaining: 1}
+			}
+			return firewall.NewEngine(cfg, path, rows)
+		}
+		ops.apply = func(e *firewall.Engine) error {
+			applies++
+			blocks, err := e.BlockedEntries()
+			if err != nil || len(blocks) != 1 || blocks[0].IP != gateOperatorIP {
+				t.Errorf("Apply saw unchecked blocks: %+v, %v", blocks, err)
+			}
+			return nil
+		}
+	})
+	start()
+	rows, _, err := d.fwJournal.db.ReadFirewallState()
+	if err != nil || attempts != 2 || applies != 1 || !gatedRows(rows.Blocked) {
+		t.Fatalf("gate took %d attempts, %d applies: %+v, %v", attempts, applies, rows, err)
+	}
 }
 
 // A rollback puts state.json back as it was when its window opened, so

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -74,8 +75,18 @@ func TestFirewallRollbackRecordsMissingState(t *testing.T) {
 	if err := snapshotFirewallState(rollbackFile); err != nil {
 		t.Fatal(err)
 	}
-	if raw, err := os.ReadFile(firewallStateSnapshotPath(rollbackFile)); err != nil || len(raw) == 0 {
-		t.Fatalf("snapshot of a missing state = %q, %v; want an explicit record", raw, err)
+	raw, err := os.ReadFile(firewallStateSnapshotPath(rollbackFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || len(fields) != 4 {
+		t.Fatalf("snapshot of a missing state = %q, %v; want four unstamped collections", raw, err)
+	}
+	for _, name := range []string{"blocked", "blocked_nets", "allowed", "port_allowed"} {
+		if string(fields[name]) != "null" {
+			t.Errorf("empty snapshot %s = %s, want null", name, fields[name])
+		}
 	}
 	writeTestFile(t, firewallStateFileFor(rollbackFile), `{"blocked":[{"ip":"203.0.113.9"}]}`)
 	if restored, err := restoreFirewallStateSnapshot(rollbackFile); err != nil || !restored {

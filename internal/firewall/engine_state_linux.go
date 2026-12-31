@@ -44,6 +44,13 @@ type stateCacheKey struct {
 	savedRows int // before address deduplication and expiry
 }
 
+// Keep the outcome with a detached snapshot. Another lookup, including a
+// journal read, can succeed before a change based on a failed read is saved.
+type stateOrigin struct {
+	revision uint64
+	failed   bool
+}
+
 // savedRowsLocked reads the rows as saved. Revision zero means none were
 // saved yet.
 func (e *Engine) savedRowsLocked() (FirewallState, uint64, error) {
@@ -57,8 +64,9 @@ func (e *Engine) savedRowsLocked() (FirewallState, uint64, error) {
 	}
 	if revision != e.stateRevision {
 		e.stateRevision, e.foreignRevision = revision, revision
+		e.expiredRows = FirewallState{} // cleanup belongs to the replaced rows
 	}
-	state.revision = revision
+	state.origin = &stateOrigin{revision: revision}
 	return state, revision, nil
 }
 
@@ -71,13 +79,25 @@ func (e *Engine) cacheCurrentLocked() bool {
 	return err == nil && revision == e.stateCacheKey.revision
 }
 
-// stateFaultLocked is why the engine has no rows to work with. An engine
-// that holds rows keeps them while the store does not answer.
+// Held rows can answer lookups during a read failure. They cannot replace
+// the running ruleset or serve as the basis for a change.
 func (e *Engine) stateFaultLocked() error {
-	if e.stateCache != nil || e.stateReadErr == nil {
+	if e.stateReadErr == nil {
 		return nil
 	}
 	return fmt.Errorf("firewall state unreadable: %w", e.stateReadErr)
+}
+
+// A newer successful lookup clears the read error but cannot make the
+// failed snapshot writable. The caller must rebuild the change.
+func (e *Engine) snapshotFaultLocked(s FirewallState) error {
+	if s.origin == nil || !s.origin.failed {
+		return nil
+	}
+	if err := e.stateFaultLocked(); err != nil {
+		return err
+	}
+	return ErrStateConflict
 }
 
 // loadStateFile returns a deep copy of the cached firewall state with
@@ -96,10 +116,14 @@ func (e *Engine) loadStateFile() FirewallState {
 
 func (e *Engine) loadStateFileAtLocked(now time.Time) FirewallState {
 	e.ensureStateCacheAtLocked(now)
-	if e.stateCache == nil {
-		return FirewallState{}
+	var state FirewallState
+	if e.stateCache != nil {
+		state = copyFirewallState(*e.stateCache)
 	}
-	return copyFirewallState(*e.stateCache)
+	if e.stateReadErr != nil {
+		state.origin = &stateOrigin{failed: true}
+	}
+	return state
 }
 
 // loadStateFileRawLocked reads the saved rows without pruning expired
@@ -121,11 +145,6 @@ func (e *Engine) ensureStateCacheLocked() {
 }
 
 func (e *Engine) ensureStateCacheAtLocked(now time.Time) {
-	// The base rules of an Apply without rows must not pick up some of them
-	// halfway, such as port allows without the blocks.
-	if e.stateApplyErr != nil {
-		return
-	}
 	if e.cacheCurrentLocked() {
 		e.stateReadErr = nil
 		e.applyExpiryAtLocked(now)
@@ -153,11 +172,10 @@ func (e *Engine) ensureStateCacheAtLocked(now time.Time) {
 // keeps mutating the local FirewallState after saveState returns cannot
 // corrupt the cache.
 func (e *Engine) saveState(s *FirewallState) error {
-	if e.stateCache == nil {
-		_, _ = e.loadStateFileRawLocked()
-	}
-	if err := e.stateFaultLocked(); err != nil {
-		return err
+	if s.origin == nil && e.stateCache == nil {
+		if _, _, err := e.savedRowsLocked(); err != nil {
+			return e.stateFaultLocked()
+		}
 	}
 	return e.writeStateLocked(e.prepareStateLocked(*s))
 }
@@ -166,12 +184,15 @@ func (e *Engine) saveState(s *FirewallState) error {
 // must first load the prior state and preserve any pending action marks.
 func (e *Engine) writeStateLocked(state FirewallState) error {
 	// Someone else, such as a rollback, replaced the rows this change was
-	// built from. Rows built without a load carry no revision.
-	if state.revision != 0 && state.revision < e.foreignRevision {
+	// built from. Rows built without a load carry no origin.
+	if err := e.snapshotFaultLocked(state); err != nil {
+		return err
+	}
+	if from := state.origin; from != nil && from.revision < e.foreignRevision {
 		return ErrStateConflict
 	}
 	revision, err := e.stateStore().ReplaceFirewallState(e.stateRevision, state)
-	if errors.Is(err, ErrStateCommitUncertain) && e.savedMatchesLocked(&state) {
+	if errors.Is(err, ErrStateCommitUncertain) && e.savedMatchesLocked(&state, err) {
 		e.setStateCacheLocked(&state)
 		return &stateDurabilityError{cause: err}
 	}
@@ -189,11 +210,18 @@ func (e *Engine) writeStateLocked(state FirewallState) error {
 }
 
 // savedMatchesLocked reports whether an unconfirmed commit is visible. The
-// revision it made is then the engine's own.
-func (e *Engine) savedMatchesLocked(state *FirewallState) bool {
-	foreign := e.foreignRevision
-	got, _, err := e.savedRowsLocked()
-	if err != nil {
+// revision it made is then the engine's own. A later rollback can have
+// identical rows and must not be overwritten by the compensating write.
+func (e *Engine) savedMatchesLocked(state *FirewallState, cause error) bool {
+	if commit, ok := errors.AsType[*StateCommitError](cause); ok {
+		if commit.VisibleRevision == 0 || commit.VisibleRevision != e.stateRevision+1 {
+			return false
+		}
+		e.stateRevision = commit.VisibleRevision
+		return true
+	}
+	got, revision, err := e.stateStore().ReadFirewallState()
+	if err != nil || revision != e.stateRevision+1 {
 		return false
 	}
 	want, wantErr := json.Marshal(state)
@@ -201,13 +229,13 @@ func (e *Engine) savedMatchesLocked(state *FirewallState) bool {
 	if wantErr != nil || haveErr != nil || !bytes.Equal(want, have) {
 		return false
 	}
-	e.foreignRevision = foreign
+	e.stateRevision = revision
 	return true
 }
 
 func (e *Engine) setStateCacheLocked(s *FirewallState) {
 	state := copyFirewallState(*s)
-	state.revision = e.stateRevision
+	state.origin = &stateOrigin{revision: e.stateRevision}
 	e.stateCacheKey = stateCacheKey{revision: e.stateRevision, savedRows: s.rowCount()}
 	e.overlayUnverifiedBlockActionsLocked(&state)
 	normalizeFirewallStateIPs(&state)

@@ -12,7 +12,8 @@ type countingRollbackMonitor struct {
 	calls atomic.Int32
 }
 
-func (*countingRollbackMonitor) AppliedRuleset() string { return "" }
+func (*countingRollbackMonitor) AppliedRuleset() string                    { return "" }
+func (*countingRollbackMonitor) CaptureRuleset(capture func() error) error { return capture() }
 func (m *countingRollbackMonitor) RestoreRuleset(_ string, restore func() error) (error, error) {
 	if err := restore(); err != nil {
 		return err, nil

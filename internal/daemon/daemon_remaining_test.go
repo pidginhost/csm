@@ -816,6 +816,7 @@ func TestStartFirewall_EnabledFailsGracefully(t *testing.T) {
 	cfg.Firewall.Enabled = true
 	cfg.StatePath = t.TempDir()
 	d := New(cfg, nil, nil, "")
+	t.Cleanup(d.fwJournal.close)
 	attempts := 0
 	d.startFirewallUsing(firewallStartupOps{
 		newEngine: func(*firewall.FirewallConfig, string, firewall.StateStore) (*firewall.Engine, error) {

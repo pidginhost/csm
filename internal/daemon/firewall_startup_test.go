@@ -39,6 +39,7 @@ func TestFirewallStartupStateAlertBypassesFullFindingQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := New(cfg, st, nil, "")
+	t.Cleanup(d.fwJournal.close)
 	d.alertCh = make(chan alert.Finding, 1)
 	d.alertCh <- alert.Finding{Check: "fixture_backlog"}
 	d.startFirewallUsing(firewallStartupOps{
@@ -101,11 +102,44 @@ func TestFirewallStateAsideStatusDuringStartup(t *testing.T) {
 	}
 }
 
+func TestFirewallStartupReportsUnfinishedRecovery(t *testing.T) {
+	const kept = "firewall.db.unreadable-20260102T030405Z.pending"
+	for _, pending := range []store.FirewallSettled{
+		{Recovered: &firewall.CopyStamp{Revision: 7}, RecoveredAt: time.Unix(42, 0).UTC()},
+		{Imported: true, SetAside: []string{kept}},
+		{SetAside: []string{kept}, StartedEmpty: true},
+	} {
+		cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: t.TempDir()}
+		d := New(cfg, nil, nil, "")
+		t.Cleanup(d.fwJournal.close)
+		fault := errors.New("failed database write")
+		_, err := d.prepareFirewall(cfg.Firewall, firewallStartupOps{
+			open: func(string) (*store.FirewallDB, store.FirewallSettled, error) {
+				return nil, pending, fault
+			},
+			newEngine: func(*firewall.FirewallConfig, string, firewall.StateStore) (*firewall.Engine, error) {
+				return nil, fault
+			},
+		})
+		found := d.fwSettledFinding
+		if !errors.Is(err, fault) || found == nil || found.Severity != alert.Critical ||
+			!strings.Contains(found.Message, "recovery did not finish") || strings.Contains(found.Message, "restored") {
+			t.Errorf("unfinished recovery reported as %+v, %v", found, err)
+			continue
+		}
+		if pending.Recovered != nil && !strings.Contains(found.Details, "revision 7") ||
+			len(pending.SetAside) != 0 && !strings.Contains(found.Details, kept) {
+			t.Errorf("missing recovery evidence: %+v", found)
+		}
+	}
+}
+
 func TestFirewallStartupRetriesAndRetainsFailure(t *testing.T) {
 	for _, failAt := range []string{"constructor", "apply"} {
 		t.Run(failAt, func(t *testing.T) {
 			cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: t.TempDir()}
 			d := New(cfg, nil, nil, "")
+			t.Cleanup(d.fwJournal.close)
 			attempts, applies := 0, 0
 			var events []string
 			failure := errors.New("fixture nftables failure")
@@ -148,6 +182,7 @@ func TestFirewallStartupReportsStateSetAside(t *testing.T) {
 	const kept = "/var/lib/csm/firewall/state.json.unreadable-20260301T120000Z"
 	cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: t.TempDir()}
 	d := New(cfg, nil, nil, "")
+	t.Cleanup(d.fwJournal.close)
 	var found []alert.Finding
 	previousHook := alert.CentralHook
 	alert.SetCentralHook(func(f alert.Finding) {
