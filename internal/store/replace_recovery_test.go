@@ -10,8 +10,10 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/atomicio"
+	"github.com/pidginhost/csm/internal/firewall"
 )
 
 func TestReplaceListSurvivesAChangeOfStateAlias(t *testing.T) {
@@ -203,4 +205,54 @@ func TestImportCannotReplaceASiblingBeforePublishing(t *testing.T) {
 		t.Errorf("rules after failed publication: %v, %v", treeText(t, dest), err)
 	}
 	wantHost(t, target, "old", "old")
+}
+
+// A host that never saved a row has nothing a restore must keep, however
+// complete its database and copy are. Its first row or clock changes that.
+func TestFreshFirewallHoldsNoStateToKeep(t *testing.T) {
+	for name, save := range map[string]func(*FirewallDB) error{
+		"nothing": nil,
+		"rows": func(db *FirewallDB) error {
+			revision, err := db.FirewallRevision()
+			if err != nil {
+				return err
+			}
+			_, err = db.ReplaceFirewallState(revision, firewall.FirewallState{Blocked: []firewall.BlockedEntry{{IP: "192.0.2.1", BlockedAt: time.Now()}}})
+			return err
+		},
+		"clock": func(db *FirewallDB) error {
+			return db.SaveLeaseCheckpoint(firewall.LeaseCheckpoint{Lease: time.Now(), BootID: "boot", SinceBoot: 1})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := t.TempDir()
+			db, _, err := OpenFirewall(state, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if save != nil {
+				err = save(db)
+			}
+			if err = errors.Join(err, db.Close()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = os.Stat(filepath.Join(state, "firewall", "state.json")); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := HasFirewallState(state); err != nil || got != (save != nil) {
+				t.Fatalf("has state = %v, %v", got, err)
+			}
+		})
+	}
+	state := t.TempDir()
+	db, _, err := OpenFirewall(state, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = errors.Join(db.Close(), os.WriteFile(filepath.Join(state, "firewall", "state.json"), []byte(`{"blocked":[]}`), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := HasFirewallState(state); err != nil || !got {
+		t.Fatalf("a list an older version wrote was ignored: %v, %v", got, err)
+	}
 }

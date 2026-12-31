@@ -732,7 +732,16 @@ func SettleStagedFirewall(statePath, ledger string) (bool, error) {
 func HasFirewallState(statePath string) (bool, error) {
 	var present bool
 	err := viewFirewall(statePath, func(db *FirewallDB, condition firewallDBCondition, f firewallFiles) error {
-		present = condition != firewallDBNew || f.keptAside || !errors.Is(f.stateErr, fs.ErrNotExist) ||
+		fresh := false
+		if condition == firewallDBReady {
+			_, err := db.SavedRows()
+			if fresh = errors.Is(err, firewall.ErrStateUninitialized); err != nil && !fresh {
+				return err
+			}
+		}
+		// Beside a fresh database our own copy holds nothing either.
+		copyOnly := fresh && f.stateErr == nil && f.stateStamp != nil
+		present = condition != firewallDBNew && !fresh || f.keptAside || !copyOnly && !errors.Is(f.stateErr, fs.ErrNotExist) ||
 			f.lease != nil || f.leaseErr != nil && !errors.Is(f.leaseErr, fs.ErrNotExist)
 		if present || db.db == nil {
 			return nil
