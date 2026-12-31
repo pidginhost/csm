@@ -21,6 +21,7 @@ func TestPHPRequestCodeProven(t *testing.T) {
 		`<?php $f = $_GET['filter']; $obj->__halt_compiler(); $f($_POST['text']);`,
 		`<?php $f = $_GET['filter']; $view = fn&($f) => $f; $f($_POST['text']);`,
 		`<?php $f = $_GET['filter']; if ($_POST['filter'] === 'on') $f($_POST['text']);`,
+		`<?php $r = $_GET; if (in_array($r["'filter'"], $allowed)) $_GET['filter']($_POST['text']);`,
 		`<?php $row['filter'] = $_GET['filter']; if ($default) { $row = defaults(); } $row['filter']($_POST['text']);`,
 		`<?php $row = $_GET; if ($default) { $row['filter'] = 'trim'; } $row['filter']($_POST['text']);`,
 		`<?php $row['filter'] = $_GET['filter']; $render = fn() => ($row['other'] = 'trim') && $row['filter']($_POST['text']);`,
@@ -44,6 +45,15 @@ func TestPHPRequestCodeProven(t *testing.T) {
 		`<?php $f=$_GET['a'];$f($_GET['b']);`,
 		`<?php $f =& $_GET['a']; $f($_POST['text']);`,
 		`<?php $r =& $_GET; $r['a']($r['b']);`,
+		`<?php $r =& $_GET; unset($r); $r = []; $_GET['a']($_POST['text']);`,
+		`<?php $f =& $_GET['a']; unset($f); $f = 'trim'; $_GET['a']($_POST['text']);`,
+		`<?php $f =& $_GET['a']; $f =& $local; $f = 'trim'; $_GET['a']($_POST['text']);`,
+		`<?php $r =& $_GET; $g = function () use ($r) { $r['a'] = 'trim'; }; $_GET['a']($_POST['text']);`,
+		`<?php $r =& $_GET; $g = fn() => ($r['a'] = 'trim'); $_GET['a']($_POST['text']);`,
+		`<?php $copy = $_GET; foreach ($copy as &$v) $v = 'trim'; $_GET['a']($_POST['text']);`,
+		`<?php $copy = $_GET['options']; foreach ($copy as &$v) $v = 'trim'; $_GET['a']($_POST['text']);`,
+		`<?php [$_GET['key'] => $local] = $defaults; $_GET['a']($_POST['text']);`,
+		`<?php list($_GET['key'] => $local) = $defaults; $_GET['a']($_POST['text']);`,
 		`<?php $f = $_GET['filter']; $cb = $f(...); $cb($_POST['text']);`,
 		`<?php $cb = $_GET['filter'](...); $cb($_POST['text']);`,
 		`<?php $f = $_GET['filter']; call_user_func($f(...), $_POST['text']);`,
@@ -56,8 +66,11 @@ func TestPHPRequestCodeProven(t *testing.T) {
 		`<?php if ($f = $_GET['a']) $f($_GET['b']);`,
 		`<?php $a = $b = $_GET['a']; $a($_GET['b']);`,
 		`<?php $p = $_POST; $p['a']($p['b']);`,
+		`<?php $p = $_POST; $p[$key]($p['text']);`,
+		`<?php $data['args'] = $_POST; $data['args']['a']($_POST['text']);`,
 		`<?php $f['x'] = $_GET['a']; $f['x']($_GET['b']);`,
 		`<?php foreach ($_GET as $f => $v) $f($v);`,
+		`<?php foreach ($_GET as $key => $f) if ($key === 'filter') $f($_POST['text']);`,
 		`<?php if (isset($_GET['filter'])) $_GET['filter']($_POST['text']);`,
 		`<?php foreach ($_POST['f'] as $f) { $f($_POST['v']); }`,
 		// An assignment that may not run hides nothing.
@@ -73,7 +86,13 @@ func TestPHPRequestCodeProven(t *testing.T) {
 		`<?php $f = $_GET['a']; \call_user_func($f, $_GET['b']);`,
 		`<?php call_user_func_array($_GET['a'], array($_GET['b']));`,
 		`<?php call_user_func_array($_GET['a'], $_POST);`,
+		`<?php $_GET['a'](...$_POST);`,
+		`<?php $_GET['a'](...($_POST));`,
+		`<?php $args = $_POST; call_user_func($_GET['a'], ...$args);`,
 		`<?php array_filter($_POST, $_GET['a']);`,
+		`<?php array_map($_GET['a'], $_POST);`,
+		`<?php $r = $_GET; [$r['a']] = $defaults; $_GET['a']($_POST['text']);`,
+		`<?php $copy = $_GET['a']; [$copy] = $defaults; $_GET['a']($_POST['text']);`,
 		`<?php array_map($_GET['a'], array($_GET['b']));`,
 		`<?php array_filter(array($_GET['b']), $_GET['a']);`,
 		"<?php $c = $_GET['c']; echo `$c`;",
@@ -98,7 +117,7 @@ func TestPHPRequestCodeProven(t *testing.T) {
 // each byte of a scan window, or hide a call on either side of the brackets.
 func TestPHPRequestCodeDeepGroups(t *testing.T) {
 	const n = 1 << 14
-	for open, close := range map[string]string{"(": ")", "[": "]", "{": "}", "([": "])", "$x[": "]"} {
+	for open, close := range map[string]string{"(": ")", "[": "]", "{": "}", "([": "])", "$x[": "]", "f(": ")", "$x(": ")", "if (": ")"} {
 		value := "0"
 		if open == "{" {
 			value = "0;"
@@ -119,6 +138,23 @@ func TestPHPRequestCodeDeepGroups(t *testing.T) {
 				t.Errorf("nesting %q allocated %d bytes for %d bytes of input", open, allocated, len(src))
 			}
 		}
+	}
+}
+
+// Returning from each argument must not scan and fold the same long name.
+func TestPHPRequestCodeManyArguments(t *testing.T) {
+	const n = 4096
+	src := "<?php " + strings.Repeat("A", n) + "(" + strings.Repeat("(1),", n) + "0); $_GET['filter']($_POST['text']);"
+	code, structure := PHPExecutableCode(src), PHPRequestFlowStructure(src)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got := JudgePHPRequestCode(code, structure)
+	runtime.ReadMemStats(&after)
+	if got != (PHPRequestCode{Call: true, Proven: true}) {
+		t.Errorf("call after a long name: %+v", got)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 256*uint64(len(src)) {
+		t.Errorf("arguments allocated %d bytes for %d bytes of input", allocated, len(src))
 	}
 }
 
@@ -160,6 +196,12 @@ func TestPHPRequestCodeQuiet(t *testing.T) {
 		// The callback in use is a different value from the input.
 		`<?php $row['filter'] = $_GET['filter']; $row = ['filter' => 'trim']; $row['filter']($_POST['text']);`,
 		`<?php $filter = $_GET['filter']; $filter .= '_filter'; $filter($_POST['text']);`,
+		`<?php $f =& $_GET['a']; unset($f); $f = 'trim'; $f($_POST['text']);`,
+		"<?php $_SERVER['DOCUMENT_ROOT'] = realpath(__DIR__); echo `ls {$_SERVER['DOCUMENT_ROOT']}`;",
+		`<?php $_SERVER['DOCUMENT_ROOT'] = 'trim'; $_SERVER['DOCUMENT_ROOT']($_POST['text']);`,
+		`<?php $f =& $_GET['a']; $f =& $local; $f = 'trim'; $f($_POST['text']);`,
+		`<?php $f =& $_GET['a']; if ($debug) { unset($f); $f = 'trim'; $f($_POST['text']); }`,
+		`<?php $f =& $_GET['a']; $g = function () use ($f) { $f = 'trim'; $f($_POST['text']); };`,
 		`<?php $filter = $_GET['filter']; $cb = $filter(...); echo $_POST['text'];`,
 		`<?php $filter = $_GET['filter']; $cb = $filter(...); if (in_array($filter, $allowed)) $cb($_POST['text']);`,
 		`<?php $filter = $_GET['filter']; array_map(fn($filter) => $filter($_POST['text']), ['trim']);`,
@@ -168,6 +210,9 @@ func TestPHPRequestCodeQuiet(t *testing.T) {
 		`<?php $row['filter'] = $_GET['filter']; if ($default) { $row['filter'] = 'trim'; $row['filter']($_POST['text']); }`,
 		`<?php $row = $_GET; if ($default) { $row['filter'] = 'trim'; $row['filter']($_POST['text']); }`,
 		`<?php $row = $_GET; $row['filter'] = 'trim'; $render = function () use ($row) { $row['filter']($_POST['text']); };`,
+		`<?php $row['args'] = $_GET; if (in_array($row['args']['filter'], $allowed)) $_GET['filter']($_POST['text']);`,
+		`<?php $r = $_GET; if (in_array($r["\x66ilter"], $allowed)) $_GET['filter']($_POST['text']);`,
+		`<?php $r = $_GET; if (in_array($r['it\'s'], $allowed)) $_GET["it's"]($_POST['text']);`,
 		`<?php $row = $_GET; $copy =& $row; $copy['filter'] = 'trim'; $copy['filter']($_POST['text']);`,
 		`<?php $row = $_GET; $render = function () use ($other) { $row['filter']($_POST['text']); };`,
 		`<?php $row['filter'] = $_GET['filter']; if ($debug) { $row = []; $x = fn($arg }`,
@@ -219,6 +264,9 @@ func TestPHPRequestCodeQuiet(t *testing.T) {
 		`<?php $f = $_GET['a']; $f($_POST);`,
 		`<?php $f = $_GET['a']; $f(($_POST));`,
 		`<?php $f = $_GET['a']; $f((int) $_GET['b'], isset($_GET['c']));`,
+		`<?php $f = $_GET['a']; $f((int) $_POST[trim($key)]);`,
+		`<?php $f = $_GET['a']; $f((int) $_POST[$keys['name']]);`,
+		`<?php $f = $_GET['a']; if (in_array($f, $allowed)) { [$f] = $defaults; $_GET['a']($_POST['text']); }`,
 		`<?php function a() { $f = $_GET['a']; } function b($f) { $f($_GET['b']); }`,
 		`<?php echo $_GET['callback'] . '(' . json_encode($_GET['x']) . ')';`,
 		`<?php // $_GET['a']($_GET['b']);`,
@@ -293,6 +341,33 @@ func TestPHPContentCallbackTargets(t *testing.T) {
 	}
 }
 
+func TestPHPContentCallbackInCode(t *testing.T) {
+	const call = `call_user_func(/* label; */ "\x74" . "\x72" . "\x69" . "\x6d", $text);`
+	plain := strings.Replace(call, "/* label; */ ", "", 1)
+	for _, line := range []string{call, strings.Replace(call, "label;", "label;\n", 1), "\u00e9(); \\" + plain, "\xff(); " + plain} {
+		if got := analyzePHPString(t, "<?php "+line); got.check != "suspicious_php_content" || got.severity != alert.High {
+			t.Errorf("%q: %s %v", line, got.check, got.severity)
+		}
+	}
+	for _, line := range []string{
+		"// " + plain,
+		"$example = '" + plain + "';",
+		"$example = <<<'DOC'\n" + plain + "\nDOC;\n",
+		"$" + plain,
+		"Library\\" + plain,
+		"$renderer -> " + plain,
+		"$renderer -> call_user_func('system', $text);",
+		"$example = <<<'DOC'\ncall_user_func('system', $text);\nDOC;\n",
+		"\xffcall_user_func('system', $text);",
+		"\u00e9call_user_func('system', $text);",
+		"\u00e9\\call_user_func('system', $text);",
+	} {
+		if got := analyzePHPString(t, "<?php "+line); got.check != "" {
+			t.Errorf("%q: %s: %s", line, got.check, got.details)
+		}
+	}
+}
+
 // Passing the whole request to a function, or writing to it, can limit what the
 // request names. It can also change nothing, so the call is reported without proof.
 func TestPHPRequestCodeRequestPassedOnOrWritten(t *testing.T) {
@@ -313,6 +388,8 @@ func TestPHPRequestCodeRequestPassedOnOrWritten(t *testing.T) {
 		{`$_GET['a']($_POST, $_GET['b']);`, PHPRequestCode{Call: true}},
 		{`call_user_func($_GET['a'], $_POST, $_GET['b']);`, PHPRequestCode{Call: true}},
 		{`register_shutdown_function($_GET['a'], $_POST, $_GET['b']);`, PHPRequestCode{Call: true}},
+		{`array_walk($items, $_GET['a'], $_POST); ` + call, PHPRequestCode{Call: true}},
+		{`array_reduce($items, $_GET['a'], $_POST); ` + call, PHPRequestCode{Call: true}},
 		{`foreach ($_GET as $value) check($value); ` + call, PHPRequestCode{Call: true}},
 		{call + ` extract($_GET);`, PHPRequestCode{Call: true}},
 		{`$_GET = array_map('stripslashes', $_GET); ` + call, PHPRequestCode{Call: true}},
@@ -328,16 +405,53 @@ func TestPHPRequestCodeRequestPassedOnOrWritten(t *testing.T) {
 		{`$_GET['a'] = 'trim'; foreach ($_GET as $f) $f($_POST['text']);`, PHPRequestCode{Call: true}},
 		{`foreach ($filters as $_GET['a']) { ` + call + ` }`, PHPRequestCode{Call: true}},
 		{`foreach ($_GET as &$v) $v = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`foreach ($_GET as &$v) { check($v); $v = 'trim'; $v($_POST['text']); }`, PHPRequestCode{Call: true}},
+		{`foreach (($_GET) as &$v) $v = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`$r =& $_GET; foreach ($r as &$v) $v = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`$r =& $_GET; $g = function () use (&$r) { $r['a'] = 'trim'; }; ` + call, PHPRequestCode{Call: true}},
+		{`$f =& $_GET['a']; if ($debug) { unset($f); } $f = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`$f =& $_GET['a']; if ($debug) unset($f); $f = 'trim'; ` + call, PHPRequestCode{Call: true}},
 		{`unset($_GET['a']); ` + call, PHPRequestCode{Call: true}},
 		{`$_GET['b']++; ` + call, PHPRequestCode{Call: true}},
 		{`$_GET['b'] **= 2; ` + call, PHPRequestCode{Call: true}},
 		{`--$_GET['b']; ` + call, PHPRequestCode{Call: true}},
 		{`list($_GET['a']) = $defaults; ` + call, PHPRequestCode{Call: true}},
 		{`[$_GET['a']] = $defaults; ` + call, PHPRequestCode{Call: true}},
+		{`foreach ($items as [$_GET['a']]) { ` + call + ` }`, PHPRequestCode{Call: true}},
+		{`[$_SERVER['DOCUMENT_ROOT']] = $defaults; ` + call, PHPRequestCode{Call: true}},
+		{`[[$_GET['a']]] = $defaults; ` + call, PHPRequestCode{Call: true}},
 		{`$r =& $_GET; $r['a'] = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`$r =& $_GET; $r[$key] = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`$r =& $_GET; $r[] = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`$r['filter'] =& $_GET['a']; $r['filter'] = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`$r['args'] =& $_GET; $r['args']['a'] = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`$r['args'] =& $_GET; $r['args'][$key] = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`$r['args'] =& $_GET; $r['args'][` + strings.Repeat("x", maxPHPRequestTokens) + `] = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`$r['args'] =& $_GET; $r['args']['a'] = 'trim'; $r['args']['a']($_POST['text']);`, PHPRequestCode{Call: true}},
+		{`$r['filter'] =& $_GET['a']; $r['filter'] = 'trim'; $r['filter']($_GET['b']);`, PHPRequestCode{Call: true}},
+		{`$r['filter'] =& $_GET['a']; $f =& $r['filter']; $f = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`$r =& $_GET; $f =& $r[$key]; $f = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`$_GET[choose($_GET)] = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`$option = $_GET[choose($_GET)]; ` + call, PHPRequestCode{Call: true}},
+		{`$option = $_GET[$_GET['a'] = 'trim']; ` + call, PHPRequestCode{Call: true}},
+		{`$_GET[` + strings.Repeat("x", maxPHPRequestTokens) + `] = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`check($_GET['a']); $_GET = $defaults; ` + call, PHPRequestCode{Call: true}},
+		{`check($_GET['a']); $_GET[$key] = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`check($_GET['a']); $_GET["\x61"] = 'trim'; ` + call, PHPRequestCode{Call: true}},
+		{`check($_GET['a']); reset_filters($_GET); ` + call, PHPRequestCode{Call: true}},
+		{`check($_GET['a']); reset_filters($_GET, $_POST); ` + call, PHPRequestCode{Call: true}},
+		{`check($_GET['a']); $_GET['a']['key'] = $x; ` + call, PHPRequestCode{Call: true}},
+		{`$_GET['options'] = clean($_GET['options']['filter']); $_GET['options']['filter']($_POST['text']);`, PHPRequestCode{Call: true}},
 		{`$r =& $_GET; $r['a'] = 'trim'; $r['a']($r['b']);`, PHPRequestCode{Call: true}},
 		{`$r =& $_GET; unset($r['a']); ` + call, PHPRequestCode{Call: true}},
 		{`$r =& $_GET; $r['b']++; ` + call, PHPRequestCode{Call: true}},
+		// The web server fills these entries until the script does.
+		{`$_SERVER['DOCUMENT_ROOT'] = $_GET['a']; $_SERVER['DOCUMENT_ROOT']($_GET['b']);`, PHPRequestCode{Call: true}},
+		{`$f =& $_SERVER['DOCUMENT_ROOT']; $f = $_GET['a']; $f($_GET['b']);`, PHPRequestCode{Call: true}},
+		{`$s =& $_SERVER; $s['DOCUMENT_ROOT'] = $_GET['a']; $s['DOCUMENT_ROOT']($_GET['b']);`, PHPRequestCode{Call: true}},
+		{`$_SERVER = $_SERVER; $_SERVER['DOCUMENT_ROOT']($x); ` + call, PHPRequestCode{Call: true}},
+		{`$_SERVER = $_GET; $_SERVER['a']($_SERVER['b']);`, PHPRequestCode{Call: true}},
+		{`$s =& $_SERVER; $s = $_GET; $s['a']($s['b']);`, PHPRequestCode{Call: true}},
 		{`$f =& $_GET['a']; $f = 'trim'; ` + call, PHPRequestCode{Call: true}},
 		{`$f =& $_GET['a']; $f = 'trim'; $f($_GET['b']);`, PHPRequestCode{Call: true}},
 		{`$x ? $f =& $_GET['a'] : $f .= 'text'; $f = 'trim'; ` + call, PHPRequestCode{Call: true}},

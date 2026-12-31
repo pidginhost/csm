@@ -574,6 +574,7 @@ func (b *yaraRequestBindings) proven(calls *phpIndirectScan) bool {
 		// Share each scan's checks only once. Going through REQUEST
 		// twice would let a check on POST cover GET.
 		field.shareChecks()
+		index = phpRequestIndex("", index[1:])
 		for _, v := range field.sources {
 			if in := scan.inputs[v.array+index]; in != nil && (in.checked || in.uncertain) {
 				v.other = true

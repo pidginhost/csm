@@ -35,9 +35,11 @@ const (
 // phpRequestInput is one value of the request. Every variable that holds it
 // shares it, so a check on any copy counts for all of them.
 type phpRequestInput struct {
-	checked   bool // compared, looked up in a list or handed to code of the script
-	uncertain bool // probed as a function name or passed through a possible local filter
-	written   bool // a check of the old value need not cover its replacement
+	checked   bool             // compared, looked up in a list or handed to code of the script
+	uncertain bool             // probed as a function name or passed through a possible local filter
+	written   bool             // a check of the old value need not cover its replacement
+	array     *phpRequestInput // array behind a foreach value
+	server    bool             // $_SERVER or an entry that only the script can fill with input
 }
 
 func (in *phpRequestInput) merge(other phpRequestInput) {
@@ -46,7 +48,11 @@ func (in *phpRequestInput) merge(other phpRequestInput) {
 	in.written = in.written || other.written
 }
 
-func (in *phpRequestInput) reportable() bool { return !in.checked || in.written }
+func (in *phpRequestInput) mayChange() bool { return in != nil && (in.written || in.uncertain) }
+
+func (in *phpRequestInput) reportable() bool {
+	return !in.checked || in.written || in.array.mayChange()
+}
 
 // phpRequestVar is what the scan knows about one value.
 type phpRequestVar struct {
@@ -80,25 +86,42 @@ type phpRequestScope struct {
 	values   map[string]phpRequestVar
 	items    map[string]map[string]phpRequestVar
 	outer    *phpRequestScope
-	captures map[string]bool // a closure sees only the names in its use list
+	captures map[string]bool // names in a use list, true for capture by reference
 }
 
-func (s *phpRequestScope) get(base, index string) (phpRequestVar, bool) {
+// A binding can hold a whole request in an array element. Return the
+// remaining indexes and whether the binding matched the complete variable.
+func (s *phpRequestScope) get(base, index string) (phpRequestVar, string, bool) {
+	byRef := true
 	for depth := 0; s != nil && depth <= maxPHPRequestDepth; depth++ {
 		if index != "" {
-			if v, ok := s.items[base][index]; ok {
-				return v, true
+			items := s.items[base]
+			// index is bounded by maxPHPRequestKey.
+			for n := len(index); n > 0 && len(items) != 0; n = strings.LastIndexByte(index[:n], '[') {
+				if v, ok := items[index[:n]]; ok {
+					return v, index[n:], n == len(index)
+				}
 			}
 		}
 		if v, ok := s.values[base]; ok {
-			return v, index == ""
+			// Capturing by value copies the variable, even if it is
+			// a reference. References inside a copied array survive.
+			if !byRef {
+				v.ref = nil
+			}
+			return v, index, index == ""
 		}
-		if s.captures != nil && !s.captures[base] {
+		if s.outer == nil {
 			break
 		}
+		ref, captured := s.captures[base]
+		if s.captures != nil && !captured {
+			break
+		}
+		byRef = byRef && ref // arrow functions always capture by value
 		s = s.outer
 	}
-	return phpRequestVar{}, false
+	return phpRequestVar{}, index, false
 }
 
 func (s *phpRequestScope) set(base, index string, v phpRequestVar) {
@@ -112,7 +135,7 @@ func (s *phpRequestScope) set(base, index string, v phpRequestVar) {
 	}
 	if s.items[base] == nil {
 		s.items[base] = make(map[string]phpRequestVar)
-		if _, ok := s.get(base, ""); !ok {
+		if _, _, ok := s.get(base, ""); !ok {
 			s.values[base] = phpRequestVar{block: v.block}
 		}
 	}
@@ -162,6 +185,7 @@ type phpRequestFrame struct {
 	fed           bool             // another argument reads input
 	unsure        bool             // a probe or a call the script may answer itself
 	each          *phpRequestInput // foreach goes over this input
+	eachRef       *phpRequestInput // target of a write via foreach by reference
 	binding       bool             // past the "as" of a foreach
 	capture       bool             // closure captures
 	limited       bool             // what stands inside gets checked
@@ -169,20 +193,22 @@ type phpRequestFrame struct {
 	index         bool
 	shell         bool
 
-	vars  *phpRequestScope // of the code around a block
-	block int
+	vars      *phpRequestScope // of the code around a block
+	block     int
+	listStart int // first possible write in a short list
 }
 
 func (f *phpRequestFrame) group() bool {
 	return f.kind == '(' && f.word == "" && f.start >= 0
 }
 
-// A scan window can hold a bracket at every byte. Keep just the opening
-// position or block number for empty groups, arrays and nested blocks.
+// A scan window can hold a bracket at every byte. Empty frames can
+// recover their name from the source instead of saving the entire frame.
 type phpRequestParent struct {
 	kind    byte // zero for a full frame
 	limited bool
 	index   bool
+	number  bool
 	start   int
 }
 
@@ -215,6 +241,7 @@ type phpRequestScan struct {
 	frame   phpRequestFrame
 	parents []phpRequestParent
 	frames  []phpRequestFrame
+	targets []*phpRequestInput // possible writes while a short list is open
 	block   int
 	blocks  int
 
@@ -294,6 +321,22 @@ func (p *phpRequestScan) uncertainRequest() bool {
 // A check through $_REQUEST can cover a GET, POST or cookie value,
 // and vice versa. GET and POST do not check each other.
 func (p *phpRequestScan) shareChecks() {
+	// A replacement of the array or an unknown key can invalidate a
+	// check on any of its fields, including a field read from a copy.
+	for key, in := range p.inputs {
+		base, index, field := strings.Cut(key, "[")
+		if !field {
+			continue
+		}
+		if p.inputs[base].mayChange() {
+			in.written = true
+		}
+		if first, _, nested := strings.Cut(index, "["); nested {
+			if parent := p.inputs[base+"["+first]; parent != nil && parent.written {
+				in.written = true
+			}
+		}
+	}
 	for key, request := range p.inputs {
 		index, ok := strings.CutPrefix(key, "_REQUEST[")
 		if !ok {
@@ -334,8 +377,13 @@ func (p *phpRequestScan) push(next phpRequestFrame) {
 	var parent phpRequestParent
 	if len(f.inputs) == 0 && len(f.writes) == 0 && len(f.saved) == 0 {
 		switch {
-		case f.group() && !f.number && !f.fed && f.array == "", f.kind == '[':
-			parent = phpRequestParent{kind: f.kind, limited: f.limited, index: f.index, start: f.start}
+		case f.kind == '[' && !f.index:
+			parent = phpRequestParent{kind: '[', limited: f.limited, start: f.listStart}
+		// A call can be restored once per argument. Keep long names
+		// in a full frame so the cost of each restore stays bounded.
+		case f.kind == '[', f.kind == '(' && len(f.word) <= 16 && f.callback < 0 && f.vars == nil && !f.capture &&
+			!f.binding && f.each == nil && f.eachRef == nil && !f.unsure && !f.fed && f.array == "":
+			parent = phpRequestParent{kind: f.kind, limited: f.limited, number: f.number, index: f.index, start: f.start}
 		case f.kind == '{' && f.vars == p.vars:
 			parent = phpRequestParent{kind: '{', start: f.block}
 		}
@@ -359,10 +407,19 @@ func (p *phpRequestScan) pop() {
 		return
 	}
 	p.frame = phpRequestFrame{
-		kind: parent.kind, limited: parent.limited, index: parent.index,
+		kind: parent.kind, limited: parent.limited, number: parent.number, index: parent.index,
 		start: parent.start, callback: -1, arg: 1,
 	}
-	if parent.kind == '{' {
+	switch {
+	case parent.kind == '(' && parent.start >= 0 && isPHPNameByte(p.structure[parent.start]):
+		end := parent.start + 1
+		for end < len(p.structure) && isPHPNameByte(p.structure[end]) {
+			end++
+		}
+		p.frame.word = lowerASCII(p.structure[parent.start:end])
+	case parent.kind == '[' && !parent.index:
+		p.frame.start, p.frame.listStart = -1, parent.start
+	case parent.kind == '{':
 		p.frame.start, p.frame.block, p.frame.vars = -1, parent.start, p.vars
 	}
 }
@@ -394,12 +451,14 @@ func (p *phpRequestScan) step(i int) int {
 	case c == ')':
 		p.close(i, '(')
 	case c == ']':
-		p.close(i, '[')
+		return p.closeIndex(i)
 	case c == '}':
 		p.closeBrace(i)
 	case c == ',':
 		f := &p.frame
-		p.store(f)
+		if f.word != "unset" {
+			p.store(f)
+		}
 		if f.kind == '(' {
 			f.arg++
 			p.nameCallback(f, i+1)
@@ -438,7 +497,8 @@ func (p *phpRequestScan) endStatement() {
 
 func (p *phpRequestScan) input(key string) *phpRequestInput {
 	if p.inputs[key] == nil {
-		p.inputs[key] = &phpRequestInput{}
+		base, index, _ := strings.Cut(key, "[")
+		p.inputs[key] = &phpRequestInput{server: base == "_SERVER" && !isAttackerControlledServerKey(index)}
 	}
 	return p.inputs[key]
 }
@@ -452,8 +512,9 @@ func isPHPRequestArray(name string) bool {
 }
 
 func (p *phpRequestScan) lookup(base, index string) phpRequestVar {
-	if !isPHPRequestArray(base) {
-		v, ok := p.vars.get(base, index)
+	direct := isPHPRequestArray(base)
+	if !direct {
+		v, rest, ok := p.vars.get(base, index)
 		if ok || index == "" {
 			return v
 		}
@@ -461,20 +522,29 @@ func (p *phpRequestScan) lookup(base, index string) phpRequestVar {
 			v.name, v.leads = nil, nil
 			return v
 		}
-		base = v.array
+		base, index, direct = v.array, rest, v.ref != nil
 	}
 	if index == "" {
-		v := phpRequestVar{array: base}
+		v := phpRequestVar{array: base, ref: p.input(base)}
 		if base != "_SERVER" {
-			v.inputs = []*phpRequestInput{p.input(base)}
+			v.inputs = []*phpRequestInput{v.ref}
 		}
 		return v
 	}
 	if base == "_SERVER" && !isAttackerControlledServerKey(index[1:]) {
-		return phpRequestVar{}
+		// Only what the script itself stored there can be input.
+		v, rest, ok := p.vars.get(base, index)
+		if !ok && v.array != "" && v.array != base {
+			return p.lookup(v.array, rest)
+		}
+		return v
 	}
 	in := p.input(base + index)
-	return phpRequestVar{inputs: []*phpRequestInput{in}, name: in, leads: in}
+	v := phpRequestVar{inputs: []*phpRequestInput{in}, name: in, leads: in}
+	if direct {
+		v.ref = in
+	}
+	return v
 }
 
 // phpRequestVariable reads the variable at dollar with its indexes. src is the
@@ -503,15 +573,41 @@ func (p *phpRequestScan) phpRequestVariable(src string, dollar int) (base, index
 		text := strings.TrimSpace(p.code[open+1 : last])
 		if !request && (text == "" || strings.ContainsAny(src[open+1:last], "$(") ||
 			text[0] == '"' && strings.Contains(text, "$")) {
-			return base, index, end
+			if !p.tracksIndexes(base, index) {
+				return base, index, end
+			}
+			request = true
 		}
-		if len(index)+len(text) <= maxPHPRequestKey {
-			index += "[" + strings.Trim(text, `'"`)
-		} else if index == "" {
-			index = "["
+		// Quotes within the delimiters belong to the key.
+		if len(text) >= 2 && isPHPQuote(text[0]) && text[len(text)-1] == text[0] {
+			if strings.Contains(text, "\\") {
+				text = phpStringLiteralValue(text, 0, len(text)-1)
+			} else {
+				text = text[1 : len(text)-1]
+			}
 		}
+		index = phpRequestIndex(index, text)
 		end = last + 1
 	}
+}
+
+func (p *phpRequestScan) tracksIndexes(base, index string) bool {
+	if isPHPRequestArray(base) {
+		return true
+	}
+	v, _, _ := p.vars.get(base, index)
+	return v.array != "" || v.ref != nil
+}
+
+// Keep the same bounded field name for both the request and YARA scans.
+func phpRequestIndex(index, key string) string {
+	if len(index)+1+len(key) <= maxPHPRequestKey {
+		return index + "[" + key
+	}
+	if index == "" {
+		return "["
+	}
+	return index
 }
 
 // phpRequestIndexEnd returns the bracket that closes the one at open, or -1.
@@ -539,6 +635,9 @@ func (p *phpRequestScan) read(inputs []*phpRequestInput, array string) {
 	f := &p.frame
 	if array != "" && f.kind == '(' {
 		f.array = array
+		if f.arg >= f.callback && f.takesRequest() {
+			p.input(array).uncertain = true
+		}
 	}
 	if len(inputs) == 0 {
 		return
@@ -628,6 +727,40 @@ func (p *phpRequestScan) variable(i int) int {
 	if base == "" {
 		return end
 	}
+	nameEnd := i + len(base) + 1
+	next := skipPHPWhitespace(p.structure, end)
+	if next < len(p.structure) && p.structure[next] == '[' && p.tracksIndexes(base, index) ||
+		end > nameEnd && strings.ContainsAny(p.structure[nameEnd:end], "$(") {
+		// An index is executable too. Visit it before judging the enclosing
+		// read or write, even if it exceeds the lookahead for a key.
+		p.push(phpRequestFrame{kind: '[', index: true, start: i, callback: -1, arg: 1, number: p.cast})
+		p.cast = false
+		return skipPHPWhitespace(p.structure, nameEnd) + 1
+	}
+	return p.useVariable(i, base, index, end)
+}
+
+func (p *phpRequestScan) closeIndex(i int) int {
+	if p.frame.kind != '[' || p.frame.start < 0 {
+		p.close(i, '[')
+		return i + 1
+	}
+	p.store(&p.frame)
+	if next := skipPHPWhitespace(p.structure, i+1); next < len(p.structure) && p.structure[next] == '[' {
+		return next + 1
+	}
+	start, number := p.frame.start, p.frame.number
+	p.pop()
+	p.cast = number
+	base, index, end := p.phpRequestVariable(p.structure, start)
+	if end != i+1 {
+		// Keep any prefix that names the array holding the request.
+		index = phpRequestIndex(index, "")
+	}
+	return p.useVariable(start, base, index, i+1)
+}
+
+func (p *phpRequestScan) useVariable(i int, base, index string, end int) int {
 	last, word := phpTokenBefore(p.structure, i)
 	before := p.structure[:last+1]
 	v := p.lookup(base, index)
@@ -646,27 +779,40 @@ func (p *phpRequestScan) variable(i int) int {
 		if p.captures == nil {
 			p.captures = map[string]bool{}
 		}
-		p.captures[base] = true
+		p.captures[base] = strings.HasSuffix(before, "&")
 		return end
 	}
+	next := skipPHPWhitespace(p.structure, end)
+	after := p.structure[next:]
 	if f.binding {
 		if target := p.requestTarget(base, index); target != nil {
 			target.written = true
 		} else if index == "" {
 			item := phpRequestVar{inputs: slices.Clone(f.inputs), name: f.each, leads: f.each, block: p.block}
-			if strings.HasSuffix(before, "&") {
-				item.ref = f.each
-				if f.array != "" {
-					item.ref = p.input(f.array)
-				}
+			if f.each != nil && strings.HasPrefix(after, "=>") {
+				// Checking an iteration's key says nothing about its value.
+				key := &phpRequestInput{}
+				item.inputs, item.name, item.leads = []*phpRequestInput{key}, key, key
+			} else if strings.HasSuffix(before, "&") {
+				item.ref = f.eachRef
 			}
 			p.vars.set(base, "", item)
 		}
 		return end
 	}
-	next := skipPHPWhitespace(p.structure, end)
-	after := p.structure[next:]
-	if !other && (f.word == "unset" || f.word == "list" ||
+	if !other && f.word == "unset" && !f.limited && p.localBinding(base, index) {
+		// Unsetting a local reference removes the binding, not its target.
+		f.writes = append(f.writes, phpRequestWrite{base: base, index: index, direct: true, sure: true})
+		return end
+	}
+	// In a keyed list only the value is assigned.
+	destination := len(after) > 0 && strings.IndexByte(",])", after[0]) >= 0
+	if !other && f.kind == '[' && !f.index && destination {
+		if target := p.requestTarget(base, index); target != nil {
+			p.targets = append(p.targets, target)
+		}
+	}
+	if !other && (f.word == "unset" || f.word == "list" && destination ||
 		strings.HasSuffix(before, "++") || strings.HasSuffix(before, "--") ||
 		strings.HasPrefix(after, "++") || strings.HasPrefix(after, "--")) {
 		if target := p.requestTarget(base, index); target != nil {
@@ -703,8 +849,19 @@ func (p *phpRequestScan) variable(i int) int {
 	if p.compared(i, end) {
 		checkPHPRequestInputs(v.inputs)
 	}
+	if strings.HasSuffix(before, "...") {
+		v.array = "" // argument unpacking supplies the entries, not the array
+	}
 	p.read(v.inputs, v.array)
 	return end
+}
+
+func (p *phpRequestScan) localBinding(base, index string) bool {
+	if isPHPRequestArray(base) {
+		return false
+	}
+	_, _, exact := p.vars.get(base, index)
+	return exact
 }
 
 // A dispatcher using the request as the argument list of the very call we
@@ -717,6 +874,9 @@ func (f *phpRequestFrame) takesRequest() bool {
 		return false
 	case "call_user_func", "register_shutdown_function", "register_tick_function":
 		return true
+	case "array_walk", "array_reduce":
+		// The third argument reaches the callback intact.
+		return f.arg == 3 || f.call == nil
 	}
 	return f.callback < 0 || f.call == nil
 }
@@ -724,26 +884,39 @@ func (f *phpRequestFrame) takesRequest() bool {
 // A local copy can shadow individual elements. Only a reference writes
 // through to the original request.
 func (p *phpRequestScan) requestTarget(base, index string) *phpRequestInput {
-	if isPHPRequestArray(base) {
-		return p.input(base + index)
+	if !isPHPRequestArray(base) {
+		dst, rest, exact := p.vars.get(base, index)
+		if exact || dst.ref == nil || dst.array == "" {
+			return dst.ref
+		}
+		base, index = dst.array, rest
 	}
-	dst, _ := p.vars.get(base, "")
-	if dst.ref != nil && dst.array != "" && index != "" {
-		return p.input(dst.array + index)
+	// A computed key can name any field. A nested write also changes
+	// the value stored at its first key.
+	if index != "" {
+		first, _, _ := strings.Cut(index[1:], "[")
+		if first == "" || strings.ContainsAny(first, "$(") {
+			return p.input(base)
+		}
+		index = "[" + first
 	}
-	return dst.ref
+	return p.input(base + index)
 }
 
 func (p *phpRequestScan) assign(value int, base, index string, w phpRequestWrite) {
-	if target := p.requestTarget(base, index); target != nil {
+	at := skipPHPWhitespace(p.structure, value)
+	byRef := w.direct && at < len(p.structure) && p.structure[at] == '&'
+	if target := p.requestTarget(base, index); target != nil && (!byRef || !p.localBinding(base, index)) {
 		target.written = true
-		return
+		if !target.server {
+			return
+		}
 	}
 	w.base, w.index = base, index
 	if w.direct {
 		w.value, _ = p.expression(value, 0)
 		w.value.ref = nil
-		if at := skipPHPWhitespace(p.structure, value); at < len(p.structure) && p.structure[at] == '&' {
+		if byRef {
 			if at = skipPHPWhitespace(p.structure, at+1); at < len(p.structure) && p.structure[at] == '$' {
 				source, key, _ := p.phpRequestVariable(p.structure, at)
 				w.value.ref = p.requestTarget(source, key)
@@ -808,7 +981,7 @@ func (p *phpRequestScan) store(f *phpRequestFrame) {
 	for _, w := range f.writes {
 		v := w.value
 		v.inputs, v.block = slices.Clone(f.inputs), p.block
-		old, had := p.vars.get(w.base, w.index)
+		old, _, had := p.vars.get(w.base, w.index)
 		switch {
 		case w.appended:
 			v = old
@@ -929,12 +1102,14 @@ func (p *phpRequestScan) openCall(f *phpRequestFrame, start int, word string, op
 	case "function_exists", "is_callable":
 		f.unsure = true
 	case "foreach":
-		if v, _ := p.expression(open+1, 0); v.name != nil {
+		v, _ := p.expression(open+1, 0)
+		f.eachRef = v.ref
+		if v.name != nil {
 			f.each = v.name
 		} else if v.array != "" && len(v.inputs) > 0 {
 			// A check on the whole array is not a check on a particular
 			// iteration's key or value. A check in the loop still counts.
-			f.each = &phpRequestInput{}
+			f.each = &phpRequestInput{array: v.ref}
 			f.inputs = []*phpRequestInput{f.each}
 		}
 	default:
@@ -962,7 +1137,7 @@ func (p *phpRequestScan) nameCallback(f *phpRequestFrame, i int) {
 }
 
 func (p *phpRequestScan) openIndex(i int) {
-	f := phpRequestFrame{kind: '[', start: -1, callback: -1, arg: 1, limited: p.frame.limited}
+	f := phpRequestFrame{kind: '[', start: -1, callback: -1, arg: 1, limited: p.frame.limited, listStart: len(p.targets)}
 	last, word := phpTokenBefore(p.structure, i)
 	if word != "" {
 		last -= len(word)
@@ -1036,13 +1211,25 @@ func (p *phpRequestScan) close(i int, kind byte) {
 		return
 	}
 	f := p.frame
+	if f.word == "unset" && len(f.writes) > 0 && !f.limited {
+		p.pop()
+		// Apply the unsets in the enclosing block so a path around
+		// that block still sees the original bindings.
+		last, _ := phpTokenBefore(p.structure, f.start)
+		if p.frame.kind == '{' && (last < 0 || strings.IndexByte(";{}", p.structure[last]) >= 0) {
+			p.frame.writes = append(p.frame.writes, f.writes...)
+		}
+		return
+	}
 	p.store(&f)
 	if f.word == "fn" && f.vars != nil {
 		p.frame = phpRequestFrame{kind: 'a', start: -1, callback: -1, vars: f.vars}
 		return
 	}
 	p.pop()
-	if f.array != "" && f.takesRequest() {
+	// array_filter and similar handlers can take the array before
+	// the callback. Only now do we know whether the request named it.
+	if f.array != "" && f.callback > 1 && f.call == nil {
 		p.input(f.array).uncertain = true
 	}
 	switch {
@@ -1061,19 +1248,25 @@ func (p *phpRequestScan) close(i int, kind byte) {
 		return
 	}
 	if kind == '[' {
-		// The short form of list() is an array until the assignment follows.
-		if _, direct, _, _ := phpAssignmentOperator(p.structure, skipPHPWhitespace(p.structure, i+1)); direct {
-			for _, in := range f.inputs {
+		// Only the left side of an assignment or a foreach binding is
+		// a list of targets. Nested lists share the outer decision.
+		_, direct, _, _ := phpAssignmentOperator(p.structure, skipPHPWhitespace(p.structure, i+1))
+		if direct || p.frame.binding {
+			for _, in := range p.targets[f.listStart:] {
 				in.written = true
 			}
+			p.targets = p.targets[:f.listStart]
 			return
+		}
+		if p.frame.kind != '[' || p.frame.index {
+			p.targets = p.targets[:f.listStart]
 		}
 	}
 	if f.start >= 0 && p.compared(f.start, i+1) {
 		checkPHPRequestInputs(f.inputs)
 	}
 	if !f.number {
-		if !f.group() || f.fed {
+		if !f.group() || f.fed || f.array != "" && strings.HasSuffix(p.structure[:skipPHPWhitespaceBack(p.structure, 0, f.start)], "...") {
 			f.array = ""
 		}
 		p.read(f.inputs, f.array)

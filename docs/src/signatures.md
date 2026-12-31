@@ -299,7 +299,7 @@ These are evidence by themselves:
 - A function call whose name the script assembles from pieces, when CSM can resolve it to `eval` or a shell function.
 - An include from a temporary directory or of decoded text.
 
-If the script writes to a request array or passes the whole array to another function, a request value alone cannot justify quarantine. CSM also recognizes a check on a field in a copy of the array.
+If the script writes to a request array or passes the whole array to another function, a request value alone cannot justify quarantine. This includes writes through a reference stored in another array. CSM also recognizes checks on fields in copies of the request, including copies stored in another array.
 
 Storing a callable for later does not count as invoking it. CSM follows the name into closures and arrow functions that capture it. A request value or decoded result that only selects between fixed commands does not count as the command itself.
 

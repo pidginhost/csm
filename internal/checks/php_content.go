@@ -232,47 +232,30 @@ func hasBacktickSuperglobal(code string) bool {
 // more.
 const phpNestedScanBudget = 32 << 20
 
-func hasCallbackExecName(code string) bool {
+func hasCallbackExecName(code, lower string) bool {
 	scanned, noRequestAhead := 0, false
-	for i := 0; i < len(code); i++ {
-		if isPHPQuote(code[i]) {
-			i = skipPHPString(code, i)
+	for i := 0; i < len(lower); {
+		if !isPHPNameByte(lower[i]) {
+			i++
 			continue
 		}
-
 		nameStart := i
-		if code[i] == '\\' {
-			if i+1 >= len(code) || !isPHPIdentifierStart(code[i+1]) || !canStartGlobalPHPFunction(code, i) {
-				continue
-			}
-			nameStart = i + 1
-		} else if !isPHPIdentifierStart(code[i]) || !canStartPHPFunctionName(code, i) {
+		for i < len(lower) && isPHPNameByte(lower[i]) {
+			i++
+		}
+		if _, ok := callbackFirstArgFuncs[lower[nameStart:i]]; !ok || !StartsPHPFunctionCall(lower, nameStart) {
 			continue
 		}
-
-		nameEnd := nameStart + 1
-		for nameEnd < len(code) && isPHPIdentifierPart(code[nameEnd]) {
-			nameEnd++
-		}
-		name := strings.ToLower(code[nameStart:nameEnd])
-		if _, ok := callbackFirstArgFuncs[name]; !ok {
-			i = nameEnd - 1
-			continue
-		}
-
-		openParen := skipPHPWhitespace(code, nameEnd)
+		openParen := skipPHPWhitespace(code, i)
 		if openParen >= len(code) || code[openParen] != '(' {
-			i = nameEnd - 1
 			continue
 		}
 		firstArg := skipPHPWhitespace(code, openParen+1)
 		if firstArg >= len(code) || !isPHPQuote(code[firstArg]) {
-			i = nameEnd - 1
 			continue
 		}
 		callbackName, ok := readPHPFunctionString(code, firstArg)
 		if !ok {
-			i = nameEnd - 1
 			continue
 		}
 		if _, dangerous := callbackExecNames[callbackName]; dangerous {
@@ -289,7 +272,6 @@ func hasCallbackExecName(code string) bool {
 			noRequestAhead = closeParen == len(code)
 			scanned += closeParen - openParen
 		}
-		i = nameEnd - 1
 	}
 	return false
 }
@@ -2068,7 +2050,7 @@ func canStartGlobalPHPFunction(code string, slash int) bool {
 		return true
 	}
 	prev := code[slash-1]
-	return !isPHPIdentifierPart(prev) && prev != '$' && prev != '>' && prev != ':' && prev != '\\'
+	return !isPHPNameByte(prev) && prev != '$' && prev != '>' && prev != ':' && prev != '\\'
 }
 
 func canStartPHPFunctionName(code string, start int) bool {
@@ -2076,7 +2058,7 @@ func canStartPHPFunctionName(code string, start int) bool {
 		return true
 	}
 	prev := code[start-1]
-	return !isPHPIdentifierPart(prev) && prev != '$' && prev != '>' && prev != ':' && prev != '\\'
+	return !isPHPNameByte(prev) && prev != '$' && prev != '>' && prev != ':' && prev != '\\'
 }
 
 // CheckPHPContent scans new/suspicious PHP files for obfuscation patterns,
@@ -2782,7 +2764,8 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	// decompressors.
 	commentStripped := stripPHPCommentsFromCode(content)
 	structure := exposePHPInterpolations(stripPHPStringsKeeping(commentStripped, isPHPRequestBodyLiteral), commentStripped)
-	codeLower := strings.ToLower(structure)
+	// Callback offsets in this mask also address the original source.
+	codeLower := lowerASCII(structure)
 	for _, m := range nestedEvalDecodeRe.FindAllStringSubmatch(codeLower, -1) {
 		if len(m) < 3 {
 			continue
@@ -2855,7 +2838,7 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	// string callback (array_map("system", ...), register_shutdown_function(
 	// "passthru", ...)). Runs on the comment-stripped source so the literal
 	// callback name is preserved.
-	if hasCallbackExecName(commentStripped) {
+	if hasCallbackExecName(commentStripped, codeLower) {
 		indicators = append(indicators, "exec/decoder function name passed as a callback")
 	}
 
@@ -2897,29 +2880,13 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	// as hex literals ("\x50\x4b\x03\x04" etc.) and makes a single benign
 	// call_user_func(self::$temp) call to invoke a temp-file factory.
 	// Match the obfuscation on the callable target argument itself.
-	if strings.Contains(contentLower, "call_user_func") {
-		foundCallUserFuncObfuscation := false
-		for _, line := range strings.Split(content, "\n") {
-			if !strings.Contains(strings.ToLower(line), "call_user_func") {
-				continue
-			}
-			for _, targetArg := range phpCallUserFuncTargetArgs(line) {
-				// PHP 7+ accepts both "\xNN" hex and "\u{NN}" unicode-codepoint
-				// escapes inside double-quoted strings. Treat them as
-				// equivalent obfuscation forms so an attacker cannot bypass
-				// the detector by swapping syntax.
-				lineHex := countOccurrences(targetArg, `"\x`) + countOccurrences(targetArg, `"\u{`)
-				lineConcat := countOccurrences(targetArg, `" . "`) + countOccurrences(targetArg, `"."`)
-				// Typical shortest obfuscated name is 3-4 bytes ("exec", "curl",
-				// "eval"); require >=3 escapes AND >=2 concatenations on the
-				// call target argument.
-				if lineHex >= 3 && lineConcat >= 2 {
-					indicators = append(indicators, "call_user_func with obfuscated function names")
-					foundCallUserFuncObfuscation = true
-					break
-				}
-			}
-			if foundCallUserFuncObfuscation {
+	if strings.Contains(codeLower, "call_user_func") && (strings.Contains(commentStripped, `"\x`) || strings.Contains(commentStripped, `"\u{`)) {
+		for _, target := range phpCallUserFuncTargetArgs(commentStripped) {
+			// PHP accepts both hex and Unicode escapes in double quotes.
+			escapes := countOccurrences(target, `"\x`) + countOccurrences(target, `"\u{`)
+			concat := countOccurrences(target, `" . "`) + countOccurrences(target, `"."`)
+			if escapes >= 3 && concat >= 2 {
+				indicators = append(indicators, "call_user_func with obfuscated function names")
 				break
 			}
 		}
@@ -3374,53 +3341,38 @@ func countPHPConcatOperators(expr string) int {
 }
 
 // phpCallUserFuncTargetArgs returns the callable of each call_user_func call.
-// Once nested calls spend the scan budget, the whole line stands for the
-// callables in it.
-func phpCallUserFuncTargetArgs(line string) []string {
-	// Search offsets must still index the original, possibly non-UTF-8 line.
-	lower := lowerASCII(line)
+// Find calls in executable code, but take their arguments from the original
+// bytes. A string or comment can span lines and PHP need not be UTF-8.
+func phpCallUserFuncTargetArgs(code string) []string {
+	const name = "call_user_func"
+	lower := lowerASCII(exposePHPInterpolations(stripPHPStringsFromCode(code), code))
 	var args []string
 	scanned := 0
-	for _, name := range []string{"call_user_func_array", "call_user_func"} {
-		searchFrom := 0
-		for {
-			pos := strings.Index(lower[searchFrom:], name)
-			if pos < 0 {
-				break
-			}
-			pos += searchFrom
-			next := pos + len(name)
-			searchFrom = next
-			if !isPHPFuncNameBoundary(line, pos, next) {
-				continue
-			}
-			i := skipPHPWhitespace(line, next)
-			if i >= len(line) || line[i] != '(' {
-				continue
-			}
-			if scanned >= phpNestedScanBudget {
-				return append(args, line)
-			}
-			arg, ok := firstPHPCallArgument(line, i+1)
-			if ok {
-				args = append(args, arg)
-				scanned += len(arg)
-			} else {
-				scanned += len(line) - i
-			}
+	for from := 0; ; {
+		pos := strings.Index(lower[from:], name)
+		if pos < 0 {
+			return args
+		}
+		pos += from
+		from = pos + len(name)
+		if strings.HasPrefix(lower[from:], "_array") {
+			from += len("_array")
+		}
+		open := skipPHPWhitespace(code, from)
+		if open >= len(code) || code[open] != '(' || pos > 0 && isPHPNameByte(lower[pos-1]) || !StartsPHPFunctionCall(lower, pos) {
+			continue
+		}
+		if scanned >= phpNestedScanBudget {
+			// Include this entire line and all remaining calls.
+			return append(args, code[strings.LastIndexByte(code[:pos], '\n')+1:])
+		}
+		if arg, ok := firstPHPCallArgument(code, open+1); ok {
+			args = append(args, arg)
+			scanned += len(arg)
+		} else {
+			scanned += len(code) - open
 		}
 	}
-	return args
-}
-
-func isPHPFuncNameBoundary(s string, start, end int) bool {
-	if start > 0 {
-		prev := s[start-1]
-		if isPHPNameByte(prev) || prev == '>' || prev == ':' {
-			return false
-		}
-	}
-	return end >= len(s) || !isPHPNameByte(s[end])
 }
 
 func firstPHPCallArgument(s string, start int) (string, bool) {
