@@ -53,7 +53,7 @@ Country blocking keeps its current address lists.
 
 A lookup waits at most 2 seconds. When a worker fails, or its slow answers add up to 4 seconds within 30 seconds, CSM answers new lookups with "unknown" for 30 seconds and then tries again. Answers it already has stay in use for up to an hour. During an interruption of up to 10 minutes:
 
-- CSM does not block a web client automatically when it cannot tell whether the address is a CDN edge. Blocks that already wait in the queue stay there.
+- CSM does not block a web client automatically when it cannot tell whether the address is a CDN edge. Blocks already queued are not affected.
 - A mailbox login that cannot be placed adds nothing to the login history. CSM remembers its address until a restart, so that later mail from the same country does not count against the mailbox. This applies to longer interruptions too.
 
 ## CLI
