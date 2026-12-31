@@ -67,16 +67,6 @@ func (j *firewallJournal) status() (setAside string, err error) {
 	return j.setAside, j.err
 }
 
-// revision changes with every saved change of the rows.
-func (j *firewallJournal) revision() (uint64, error) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.db == nil {
-		return 0, firewall.ErrJournalUnavailable
-	}
-	return j.db.FirewallRevision()
-}
-
 // record reads one action. open lists those without a settled outcome.
 func (j *firewallJournal) record(id string) (firewall.JournalRecord, error) {
 	j.mu.Lock()

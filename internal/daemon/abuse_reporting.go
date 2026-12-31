@@ -235,8 +235,9 @@ func (d *Daemon) reportProtection(r reporting.Report) (protected, known bool) {
 	if local, readable := netutil.IsHostLocal(addr); local || !readable {
 		return local, readable
 	}
-	// An empty list that replaced an unreadable one protects nobody.
-	if d.firewallListsLost() {
+	// Allows can be missing until an operator has looked at the kept file. A
+	// saved change is no sign of that: automatic blocks save the rows too.
+	if d.firewallStateSetAside() != "" {
 		return false, false
 	}
 	engine := d.blockEngine.Load()

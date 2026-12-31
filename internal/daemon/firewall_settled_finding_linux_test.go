@@ -69,7 +69,7 @@ func TestStartupRecoversADamagedDatabase(t *testing.T) {
 	}
 	status := d.AutomationStatus()
 	if d.fwSettledFinding == nil || !strings.Contains(d.fwSettledFinding.Message, "restored from its copy") ||
-		status.FirewallStateSetAside != "" || status.FirewallJournalSetAside == "" || d.firewallListsLost() {
+		status.FirewallStateSetAside != "" || status.FirewallJournalSetAside == "" {
 		t.Fatalf("finding %+v, status %+v", d.fwSettledFinding, status)
 	}
 }

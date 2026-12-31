@@ -129,8 +129,6 @@ type Daemon struct {
 	fwStartupError  string // finalized before status servers start
 	fwStateAsideMu  sync.RWMutex
 	fwStateAside    string
-	// fwAsideRevision is the revision of the rows the start went on with.
-	fwAsideRevision uint64
 	// fwSettledFinding is what startup reports about damaged saved rows.
 	fwSettledFinding *alert.Finding
 	// The dumped rules can be restored at startup even without an engine.

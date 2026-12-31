@@ -598,8 +598,12 @@ func TestAbuseReportsWaitAfterTheAllowListIsLost(t *testing.T) {
 	if !d.neverReported(reporting.Report{IP: gateControl}) {
 		t.Fatal("reported right after the allow list was lost")
 	}
-	saveRows(t, d.fwJournal.db, firewall.FirewallState{Allowed: []firewall.AllowedEntry{{IP: gateIP}}})
-	if d.neverReported(reporting.Report{IP: gateControl}) || !d.neverReported(reporting.Report{IP: gateIP}) {
-		t.Fatal("reporting did not follow the list saved since")
+	// An automatic block saves the rows too, but restores no allow.
+	saveRows(t, d.fwJournal.db, firewall.FirewallState{Blocked: []firewall.BlockedEntry{{IP: "192.0.2.77"}}})
+	if !d.neverReported(reporting.Report{IP: gateControl}) {
+		t.Fatal("a saved block ended the pause")
+	}
+	if found := d.fwSettledFinding; found == nil || !strings.Contains(found.Details, "Abuse reports stay paused until CSM restarts") {
+		t.Fatalf("the operator is not told about the pause: %+v", found)
 	}
 }

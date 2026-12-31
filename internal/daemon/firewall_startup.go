@@ -308,7 +308,7 @@ func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops
 	db, settled, openErr := d.fwJournal.start(d.cfg.StatePath, ops.open)
 	// Report what was found even when this attempt fails: the next one finds
 	// the files already settled.
-	d.noteFirewallSettled(settled, db)
+	d.noteFirewallSettled(settled)
 	var state firewall.StateStore = db
 	if openErr != nil {
 		csmlog.Warn("firewall database unavailable", "err", openErr)
@@ -393,7 +393,7 @@ func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops
 }
 
 // noteFirewallSettled keeps what an open found until startup reports it.
-func (d *Daemon) noteFirewallSettled(settled store.FirewallSettled, db *store.FirewallDB) {
+func (d *Daemon) noteFirewallSettled(settled store.FirewallSettled) {
 	d.fwRowsLost = d.fwRowsLost || settled.StartedEmpty
 	if settled.Imported {
 		csmlog.Info("firewall state taken over from state.json", "rows", settled.Rows)
@@ -410,24 +410,6 @@ func (d *Daemon) noteFirewallSettled(settled store.FirewallSettled, db *store.Fi
 	if lost != "" {
 		d.fwStateAside = lost
 	}
-	if d.fwStateAside != "" && d.fwAsideRevision == 0 && db != nil {
-		if revision, err := db.FirewallRevision(); err == nil {
-			d.fwAsideRevision = revision
-		}
-	}
-}
-
-// firewallListsLost reports that saved rows were lost at startup and nobody
-// has saved a list since.
-func (d *Daemon) firewallListsLost() bool {
-	d.fwStateAsideMu.RLock()
-	aside, start := d.fwStateAside, d.fwAsideRevision
-	d.fwStateAsideMu.RUnlock()
-	if aside == "" {
-		return false
-	}
-	revision, err := d.fwJournal.revision()
-	return err != nil || start == 0 || revision == start
 }
 
 func (d *Daemon) firewallStateSetAside() string {
@@ -663,6 +645,9 @@ func firewallSettledFinding(settled store.FirewallSettled) (found *alert.Finding
 		f.Message = "firewall state file could not be read at startup; kept at " + kept
 		f.Details = "The saved blocks and allows are in use. Changes made only in the kept file are not."
 		lost = settled.SetAside[0]
+	}
+	if lost != "" {
+		f.Details += " Abuse reports stay paused until CSM restarts, so allowed addresses are not reported."
 	}
 	return &f, lost
 }
