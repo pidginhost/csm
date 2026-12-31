@@ -38,6 +38,7 @@ func TestShieldKeepsFatalErrorsAndErrorLevel(t *testing.T) {
 	for path, body := range map[string]string{
 		big: source.String(),
 		small: `<?php
+if (!defined('CSM_SHIELD_VERSION')) exit('Shield did not load');
 $level = function_exists('error_reporting') ? error_reporting() : ini_get('error_reporting');
 echo 'level=', $level, ';display=', ini_get('display_errors'), ';';`,
 	} {

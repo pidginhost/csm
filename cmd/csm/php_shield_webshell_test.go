@@ -90,6 +90,7 @@ if ($param !== false && $param !== '') {
     $_REQUEST[$param] = $value;
 }
 require getenv('CSM_SHIELD_TEST_FILE');
+if (!defined('CSM_SHIELD_VERSION')) exit('Shield did not load');
 `
 	if err := os.WriteFile(bootstrap, []byte(bootstrapContent), 0o644); err != nil {
 		t.Fatal(err)
@@ -629,11 +630,12 @@ $id = $_GET['id']; $box = new Box; $box->item = $box; $box->check();`, "id", "5"
 	}
 	for _, shieldCase := range shields {
 		t.Run(shieldCase.name, func(t *testing.T) {
+			web := phpShieldForWeb(t, shieldCase.content)
 			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
 					caseDir := filepath.Join(base, shieldCase.name, tc.name)
 					logPath := filepath.Join(caseDir, "events.log")
-					content := phpShieldWithFileTransport(t, shieldCase.content, logPath)
+					content := phpShieldWithFileTransport(t, web, logPath)
 					shield := filepath.Join(caseDir, "php_shield.php")
 					script := filepath.Join(caseDir, tc.rel)
 					if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
@@ -690,7 +692,6 @@ $id = $_GET['id']; $box = new Box; $box->item = $box; $box->check();`, "id", "5"
 
 func phpShieldWithFileTransport(t *testing.T, content, logPath string) string {
 	t.Helper()
-	content = phpShieldForWeb(t, content)
 	// Replace the availability check too. The file transport needs no socket.
 	start := strings.Index(content, "$socket = false;")
 	if start < 0 {
@@ -707,13 +708,12 @@ func phpShieldWithFileTransport(t *testing.T, content, logPath string) string {
 	return content[:start] + replacement + content[end:]
 }
 
-// phpShieldForWeb returns the Shield as a web request runs it. The tests stand
-// in for one with command-line PHP, which on the RHEL family runs without it.
+// CLI builds can skip the entire Shield and always skip plugin preludes.
+// Model PHP-FPM in the test copy so both decisions see a web request.
 func phpShieldForWeb(t *testing.T, content string) string {
 	t.Helper()
-	const scanDir = "@PHP_CONFIG_FILE_SCAN_DIR"
-	if strings.Count(content, scanDir) != 1 {
-		t.Fatalf("PHP Shield does not read %s once", scanDir)
+	if !strings.Contains(content, "PHP_SAPI") {
+		t.Fatal("PHP Shield does not check PHP_SAPI")
 	}
-	return strings.Replace(content, scanDir, "''", 1)
+	return strings.ReplaceAll(content, "PHP_SAPI", "'fpm-fcgi'")
 }

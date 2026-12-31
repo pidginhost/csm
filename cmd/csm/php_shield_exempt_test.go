@@ -78,6 +78,7 @@ require getenv('CSM_SHIELD_TEST_FILE');
 		if !strings.Contains(shieldBody, "'"+phpshield.ExemptListPath+"'") {
 			t.Fatalf("%s shield does not read %s", shieldName, phpshield.ExemptListPath)
 		}
+		web := phpShieldForWeb(t, shieldBody)
 		for _, tc := range cases {
 			t.Run(shieldName+"/"+tc.name, func(t *testing.T) {
 				dir := filepath.Join(base, shieldName, tc.name)
@@ -89,7 +90,7 @@ require getenv('CSM_SHIELD_TEST_FILE');
 					}
 				}
 				logPath := filepath.Join(dir, "events.log")
-				content := phpShieldWithFileTransport(t, shieldBody, logPath)
+				content := phpShieldWithFileTransport(t, web, logPath)
 				content = strings.ReplaceAll(content, "'"+phpshield.ExemptListPath+"'", "'"+list+"'")
 				// The production list belongs to root. This fixture belongs to the test process.
 				content = strings.ReplaceAll(content, "$owner = 0;", "$owner = "+strconv.Itoa(os.Geteuid())+";")

@@ -4,7 +4,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -42,7 +41,7 @@ $_SERVER['SCRIPT_FILENAME'] = '/home/csm-shield-test/public_html/index.php';
 $_SERVER['REMOTE_ADDR'] = '192.0.2.1';
 require getenv('CSM_SHIELD_TEST_FILE');
 `,
-				"index.php": "<?php echo 'SAFE';",
+				"index.php": "<?php echo defined('CSM_SHIELD_VERSION') ? 'SAFE' : 'PLAIN';",
 			}
 			for file, body := range files {
 				if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o644); err != nil {
@@ -56,7 +55,7 @@ require getenv('CSM_SHIELD_TEST_FILE');
 			if err != nil {
 				t.Fatalf("php failed: %v (output: %q)", err, out)
 			}
-			if strings.Contains(string(out), "open_basedir") || !strings.HasSuffix(string(out), "SAFE") {
+			if string(out) != "SAFE" {
 				t.Fatalf("output = %q, want only SAFE", out)
 			}
 		})
