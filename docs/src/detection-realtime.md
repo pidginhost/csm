@@ -36,7 +36,7 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 
   Periodic PHP content checks judge the first 1 MiB and the last 64 KiB. When there is a gap, CSM reads through it to tell code from text at the end. The gap itself does not count toward the finding. CSM checks both parts under PHP 7 and 8 with short tags on and off. These readings share a 64 MiB budget for determining how the last part starts.
 
-  Every reading must justify a Critical finding before CSM can quarantine the file. If the readings disagree or CSM cannot tell where the code resumes, the uncertain evidence raises at most a High alert. A failed read leaves the file due for another scan.
+  A web shell in the first 1 MiB counts as it would in a small file. For evidence at the end, every reading must justify a Critical finding before CSM can quarantine the file. If the readings disagree or CSM cannot tell where the code resumes, the uncertain evidence raises at most a High alert. A failed read leaves the file due for another scan.
 - CGI backdoors: Perl, Python, Bash and Ruby scripts in web directories (for example the LEVIATHAN toolkit). A script in an image, style, script or font folder is also reported for its location. Both alerts come in addition to the signature scan.
 - SEO spam: gambling/togel dofollow link injection in PHP/HTML files.
 - Phishing pages and credential harvest logs. Under a document root, logs are checked under the same file names as in the deep scan, web pages included. In a web page, a `<br>` tag also ends a line. Only the first 4KB is read.

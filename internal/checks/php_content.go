@@ -2681,7 +2681,8 @@ func (s *phpTailScan) analyze(path string) phpAnalysisResult {
 		score("<?php\n"+phpTailUnquoted.Replace(s.tail), true)
 	}
 	result := mergePHPAnalysisResults(results...)
-	if result.severity == alert.Critical && (!proven || s.readFailed) {
+	// The head needs no guess about its context. It counts as in a small file.
+	if result.severity == alert.Critical && heads[s.head].severity != alert.Critical && (!proven || s.readFailed) {
 		result = unprovenPHPResult(result)
 		result = suspiciousPHPResult(dedupePHPIndicators(result.indicators), true)
 	}

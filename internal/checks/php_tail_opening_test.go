@@ -156,7 +156,7 @@ func TestPHPLargeFileDialectAcrossWindows(t *testing.T) {
 		"closing label with suffix":   {"", "$s = <<<A\n", "A it's\nA;\n" + tailRequestShell, alert.High},
 		"second change after cut":     {"", "#[' ?>", "<? /* ?><?php " + tailRequestShell, alert.High},
 		"settings agree again":        {"", "?>", "<?xml version='1.0'?><?php #[A]\n" + tailRequestShell, alert.Critical},
-		"only short tags in head":     {"?><? " + tailRequestShell + "?><?php ", "", "", alert.High},
+		"only short tags in head":     {"?><? " + tailRequestShell + "?><?php ", "", "", alert.Critical},
 		"only old PHP in head":        {"#['\n" + tailRequestShell, "", "", alert.High},
 		"head evidence varies":        {"?><? " + tailHiddenCall + "?><?php ", "", "eval(base64_decode($s));", alert.High},
 	} {
@@ -235,11 +235,14 @@ func TestPHPTailChangedDuringScan(t *testing.T) {
 	}
 }
 
-func TestPHPLargeFileUncertainHead(t *testing.T) {
-	src := "<? $_POST[0]($_POST[1]); ?>" + strings.Repeat(" ", phpContentReadSize+phpContentTailSize)
-	got := analyzePHPString(t, src)
-	if got.severity != alert.High || !slices.Equal(got.indicators, []string{indicatorRequestCall}) || strings.Contains(got.details, indicatorProvenShell) {
-		t.Errorf("short tag only: severity=%v, details=%q", got.severity, got.details)
+// PHP runs short tags unless the server turns them off. Padding must not
+// spare a shell at the start of a file from the quarantine a small one gets.
+func TestPHPPaddingKeepsShellInHeadCritical(t *testing.T) {
+	const shell = "<? $_POST[0]($_POST[1]); ?>"
+	want := analyzePHPString(t, shell)
+	got := analyzePHPString(t, shell+strings.Repeat(" ", phpContentReadSize+phpContentTailSize))
+	if want.severity != alert.Critical || got.severity != want.severity || !slices.Equal(got.indicators, want.indicators) {
+		t.Errorf("padded: %v %q, small: %v %q", got.severity, got.indicators, want.severity, want.indicators)
 	}
 }
 
