@@ -497,6 +497,30 @@ func TestReplayedOutageLoginKeepsItsAge(t *testing.T) {
 	}
 }
 
+// Whether a replayed login is evidence was decided when its line was read. A
+// long outage must not turn it into a notice.
+func TestLongOutageKeepsReplayedEvidence(t *testing.T) {
+	db, _ := travelCase(t)
+	down := flakyGeo(t)
+	down[airportIP] = true
+	at := time.Now().Add(-30 * time.Minute)
+	replayClock.Store(&at)
+	t.Cleanup(func() { replayClock.Store(nil) })
+	travel(t, travelStep{"imap", airportIP, 30 * time.Minute})
+	replayClock.Store(nil)
+	clear(down)
+	for n, seen := range unplacedLogins.at {
+		for _, at := range []*time.Time{&seen.first, &seen.last, &seen.replayed} {
+			*at = at.Add(-3 * time.Hour) // the outage lasted
+		}
+		unplacedLogins.at[n] = seen
+	}
+	settleUnplacedLogins(eximAutoHoldConfig())
+	if e, _ := db.GetMailboxEvidence(travelMailbox); len(e.Signals) != 1 {
+		t.Errorf("evidence = %+v, want the new country", e.Signals)
+	}
+}
+
 func TestLoginDuringSettlingIsKept(t *testing.T) {
 	var notes loginNotes
 	now := time.Now()

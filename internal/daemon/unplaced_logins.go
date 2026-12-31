@@ -30,6 +30,7 @@ type loginTimes struct {
 	first, last time.Time
 	webmail     time.Time
 	replayed    time.Time // the last login read in a replay at start
+	tooOld      time.Time // the last one that was too old to be evidence then
 }
 
 type loginNotes struct {
@@ -63,6 +64,9 @@ func (l *loginNotes) add(user, ip string, at time.Time, webmail bool) {
 	}
 	if logReplaying() && at.After(seen.replayed) {
 		seen.replayed = at
+	}
+	if replayTooOldToAct(at) && at.After(seen.tooOld) {
+		seen.tooOld = at
 	}
 	l.at[note] = seen
 	if len(l.at) <= maxUnplacedLogins {
@@ -171,9 +175,8 @@ func settleUnplacedLogins(cfg *config.Config) []alert.Finding {
 			}
 			slices.SortFunc(times, time.Time.Compare)
 			for _, at := range slices.CompactFunc(times, time.Time.Equal) {
-				replayed := !at.After(t.replayed)
 				logins = append(logins, placed{mailboxLogin{user: mailbox, ip: ip, at: at, webmail: at.Equal(t.webmail),
-					record: true, noticeOnly: replayed && !freshLogTime(at)}, answers[i], replayed})
+					record: true, noticeOnly: !at.After(t.tooOld)}, answers[i], !at.After(t.replayed)})
 			}
 		}
 		slices.SortStableFunc(logins, func(a, b placed) int { return a.at.Compare(b.at) })
