@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -144,7 +145,7 @@ const phpContentTailSize = 64 << 10 // 64 KiB tail window
 // readPHPContentWindows returns the bytes to analyse for a PHP file: the
 // first phpContentReadSize bytes, plus the last phpContentTailSize bytes when
 // the file is larger than the head window. tailOffset is -1 when tail is empty.
-// readOK is false only on a real read error.
+// EOF before a known size means the file changed during the scan.
 func readPHPContentWindows(f io.ReaderAt, size int64) (head, tail []byte, tailOffset int64, readOK bool) {
 	tailOffset = -1
 	headLen := int64(phpContentReadSize)
@@ -153,7 +154,7 @@ func readPHPContentWindows(f io.ReaderAt, size int64) (head, tail []byte, tailOf
 	}
 	headBuf := make([]byte, headLen)
 	n, err := f.ReadAt(headBuf, 0)
-	if err != nil && !errors.Is(err, io.EOF) {
+	if size >= 0 && n != len(headBuf) || err != nil && !errors.Is(err, io.EOF) {
 		return nil, nil, -1, false
 	}
 	head = headBuf[:n]
@@ -169,7 +170,7 @@ func readPHPContentWindows(f io.ReaderAt, size int64) (head, tail []byte, tailOf
 		if tailLen > 0 {
 			tailBuf := make([]byte, tailLen)
 			tn, terr := f.ReadAt(tailBuf, off)
-			if terr != nil && !errors.Is(terr, io.EOF) {
+			if tn != len(tailBuf) || terr != nil && !errors.Is(terr, io.EOF) {
 				return nil, nil, -1, false
 			}
 			tail = tailBuf[:tn]
@@ -196,11 +197,10 @@ func phpCodeOnlyWindows(head, tail []byte) string {
 
 func hasBacktickSuperglobal(code string) bool {
 	for i := 0; i < len(code); i++ {
-		if isPHPQuote(code[i]) {
-			i = skipPHPString(code, i)
-			continue
-		}
 		if code[i] != '`' {
+			if end := phpStringEnd(code, i); end > i {
+				i = end - 1
+			}
 			continue
 		}
 
@@ -303,18 +303,29 @@ func matchingParen(code string, openParen int) int {
 	return len(code)
 }
 
+// Find calls in executable syntax, including interpolated expressions, then
+// read their arguments at the same offsets in the original PHP. Literal
+// arguments can matter even when the text in them is not itself a call.
+type phpExpressions struct {
+	code, structure string
+}
+
+func phpExpressionsIn(code string) phpExpressions {
+	return phpExpressions{code, exposePHPInterpolations(stripPHPStringsKeeping(code, isPHPRequestBodyLiteral), code)}
+}
+
 // hasDangerousInclude reports an include/require whose target is request
 // input or a remote/stream wrapper -- the LFI/RFI and php://input code-exec
 // shapes. Scans the include expression, not the whole line, so unrelated
 // request reads or URLs after a static include do not trip the detector.
-func hasDangerousInclude(code string) bool {
+func (p phpExpressions) hasDangerousInclude() bool {
 	searchFrom := 0
 	for {
-		exprStart, exprEnd, ok := nextIncludeExpression(code, searchFrom)
+		exprStart, exprEnd, ok := p.nextIncludeExpression(searchFrom)
 		if !ok {
 			break
 		}
-		expr := code[exprStart:exprEnd]
+		expr := p.code[exprStart:exprEnd]
 		if containsIncludeTargetExpression(expr) {
 			return true
 		}
@@ -325,7 +336,7 @@ func hasDangerousInclude(code string) bool {
 			}
 		}
 		searchFrom = exprEnd
-		if searchFrom >= len(code) {
+		if searchFrom >= len(p.code) {
 			break
 		}
 	}
@@ -340,7 +351,8 @@ func hasDangerousInclude(code string) bool {
 // non-string value (boolean/comparison operators, negation, builtins that
 // never return strings) are not code-eval sinks. Anything not provably
 // non-string stays flagged, fail closed.
-func hasCodeEvalPrimitiveWithRequest(code string) bool {
+func (p phpExpressions) hasCodeEvalPrimitiveWithRequest() bool {
+	code := p.code
 	// Whether an unqualified builtin name can be trusted is only consulted on
 	// the assert()-with-request-argument path, which almost no file hits.
 	// phpMayRedirectUnqualifiedBuiltin tokenizes the whole scan window, so
@@ -356,7 +368,7 @@ func hasCodeEvalPrimitiveWithRequest(code string) bool {
 	}
 	searchFrom := 0
 	for {
-		callStart, openParen, closeParen, ok := nextStandalonePHPCall(code, searchFrom, codeEvalPrimitiveCallNames)
+		callStart, openParen, closeParen, ok := nextStandalonePHPCall(p.structure, searchFrom, codeEvalPrimitiveCallNames)
 		if !ok {
 			break
 		}
@@ -971,11 +983,12 @@ func phpFunctionDeclarationShadowsNonStringBuiltin(code string, from int) bool {
 // their sinks.
 // Walks the source skipping string literals so a documentation example in a
 // string does not trip, then inspects the literal first argument of each call.
-func hasPregReplaceEvalWithRequest(code string) bool {
+func (p phpExpressions) hasPregReplaceEvalWithRequest() bool {
+	code := p.code
 	searchFrom, scanned := 0, 0
 	var anyVariable map[string]struct{}
 	for {
-		callStart, openParen, closeParen, ok := nextStandalonePHPCall(code, searchFrom, pregReplaceCallName)
+		callStart, openParen, closeParen, ok := nextStandalonePHPCall(p.structure, searchFrom, pregReplaceCallName)
 		if !ok {
 			break
 		}
@@ -1278,17 +1291,22 @@ func pregPatternHasEvalModifier(pat string) bool {
 }
 
 func nextIncludeExpression(line string, searchFrom int) (int, int, bool) {
+	return phpExpressions{line, line}.nextIncludeExpression(searchFrom)
+}
+
+func (p phpExpressions) nextIncludeExpression(searchFrom int) (int, int, bool) {
+	line := p.structure
 	for i := searchFrom; i < len(line); i++ {
-		if isPHPQuote(line[i]) {
-			i = skipPHPString(line, i)
+		if end := phpStringEnd(line, i); end > i {
+			i = end - 1
 			continue
 		}
 		keywordEnd, ok := includeKeywordEnd(line, i)
 		if !ok {
 			continue
 		}
-		exprStart := skipPHPWhitespace(line, keywordEnd)
-		return exprStart, phpExpressionEnd(line, exprStart), true
+		exprStart := skipPHPWhitespace(p.code, keywordEnd)
+		return exprStart, phpExpressionEnd(p.code, exprStart), true
 	}
 	return 0, 0, false
 }
@@ -1344,8 +1362,8 @@ func precededByFunctionKeyword(line string, start int) bool {
 func phpExpressionEnd(code string, start int) int {
 	depth := 0
 	for i := start; i < len(code); i++ {
-		if isPHPQuote(code[i]) {
-			i = skipPHPString(code, i)
+		if end := phpStringEnd(code, i); end > i {
+			i = end - 1
 			continue
 		}
 		switch code[i] {
@@ -1399,33 +1417,65 @@ func phpCodeOnly(src string) string {
 func phpCodeRegions(src string) string {
 	var b strings.Builder
 	b.Grow(len(src))
-	n := len(src)
-	i := 0
-	for i < n {
-		// HTML mode: blank up to the next "<?" open tag.
-		htmlStart := i
-		for i < n && (src[i] != '<' || i+1 >= n || src[i+1] != '?') {
-			i++
+	from := 0
+	for block := range phpBlocks(src) {
+		blankInlineHTML(&b, src[from:block.start])
+		b.WriteString(src[block.start:block.codeEnd])
+		// A line comment closed by a tag would otherwise swallow the
+		// next block when the comment stripper sees the replaced tag.
+		blankInlineHTML(&b, src[block.codeEnd:block.end])
+		if block.after > block.end {
+			b.WriteString("; ")
 		}
-		blankInlineHTML(&b, src[htmlStart:i])
-		if i >= n {
-			break
-		}
-		// Blank the opening tag: "<?php" (needs trailing whitespace/EOF), "<?=",
-		// or a bare "<?" short tag.
-		i += 2
-		b.WriteString("  ")
-		if i+3 <= n && strings.EqualFold(src[i:i+3], "php") && (i+3 == n || isPHPOpenTagSpace(src[i+3])) {
-			b.WriteString("   ")
-			i += 3
-		} else if i < n && src[i] == '=' {
-			b.WriteByte(' ')
-			i++
-		}
-		// PHP mode: copy verbatim until a top-level "?>".
-		i = copyPHPModeRegion(&b, src, i)
+		from = block.after
 	}
+	blankInlineHTML(&b, src[from:])
 	return b.String()
+}
+
+// A PHP block occupies [tag, after), including its tags. A function inside
+// an interpolated string can emit page text and then resume the expression.
+type phpBlock struct {
+	tag, start, end, after int
+	codeEnd                int // before a line comment ended by the closing tag
+	nested                 bool
+}
+
+func phpBlocks(src string) iter.Seq[phpBlock] {
+	return func(yield func(phpBlock) bool) {
+		l := phpLexer{modes: []byte{phpModeHTML}}
+		var block phpBlock
+		for i := 0; i < len(src); {
+			mode := l.modes[len(l.modes)-1]
+			token, _ := l.lexToken(src, i)
+			switch {
+			case mode == phpModeHTML && (token.push == phpModeCode || token.pop):
+				block = phpBlock{tag: i, start: i + token.width}
+			case token.push == phpModeLineComment:
+				end := skipPHPLineComment(src, i)
+				if strings.HasPrefix(src[end:], "?>") {
+					block.codeEnd = i
+				}
+				i = end
+				continue
+			case token.push == phpModeHTML || mode == phpModeCode && token.pop:
+				block.end, block.after = i, i+token.width
+				block.nested = mode == phpModeBrace
+				if block.codeEnd == 0 {
+					block.codeEnd = i
+				}
+				if !yield(block) {
+					return
+				}
+			}
+			l.advance(src, i, token)
+			i += token.width
+		}
+		if l.modes[len(l.modes)-1] != phpModeHTML {
+			block.codeEnd, block.end, block.after = len(src), len(src), len(src)
+			yield(block)
+		}
+	}
 }
 
 var reSuperglobalName = regexp.MustCompile(`^(?:'_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER|ENV|SESSION)'|"_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER|ENV|SESSION)")`)
@@ -1526,7 +1576,7 @@ type phpHeredocEnds map[int]int
 func indexPHPHeredocEnds(code string) phpHeredocEnds {
 	ends := phpHeredocEnds{}
 	if strings.Contains(code, "<<<") {
-		skipPHPNested(code, phpModeCode, phpOpenHeredoc{}, ends)
+		skipPHPNested(code, phpModeCode, phpHeredoc{}, ends)
 	}
 	return ends
 }
@@ -1659,63 +1709,6 @@ func canonicalSuperglobalAliases(code string) string {
 		return code
 	}
 	return string(out)
-}
-
-// copyPHPModeRegion copies src[start:] into b verbatim until a top-level "?>"
-// (which it replaces with "; ") or EOF, and returns the resume index. Strings,
-// heredoc/nowdoc bodies, and block comments are copied whole so a "?>" inside
-// them is not mistaken for a closing tag. A "?>" inside a // or # line comment
-// does end PHP mode, matching PHP's own tokeniser.
-func copyPHPModeRegion(b *strings.Builder, src string, start int) int {
-	n := len(src)
-	i := start
-	for i < n {
-		if label, bodyStart, ok := phpHeredocOpen(src, i); ok {
-			end := phpHeredocEnd(src, bodyStart, label)
-			b.WriteString(src[i:end])
-			i = end
-			continue
-		}
-		if isPHPQuote(src[i]) || src[i] == '`' {
-			i = copyPHPString(b, src, i) + 1
-			continue
-		}
-		if src[i] == '/' && i+1 < n && src[i+1] == '*' {
-			b.WriteString("/*")
-			i += 2
-			for i < n {
-				if src[i] == '*' && i+1 < n && src[i+1] == '/' {
-					b.WriteString("*/")
-					i += 2
-					break
-				}
-				b.WriteByte(src[i])
-				i++
-			}
-			continue
-		}
-		if isPHPLineCommentStart(src, i) {
-			end := skipPHPLineComment(src, i)
-			if end+1 < n && src[end] == '?' && src[end+1] == '>' {
-				// Code after the tag lands on this same output line, so the
-				// comment text must go: a later comment strip would run past
-				// the replaced tag and blank that code.
-				b.WriteString(strings.Repeat(" ", end-i))
-				b.WriteString("; ")
-				return end + 2
-			}
-			b.WriteString(src[i:end])
-			i = end
-			continue
-		}
-		if src[i] == '?' && i+1 < n && src[i+1] == '>' {
-			b.WriteString("; ")
-			return i + 2
-		}
-		b.WriteByte(src[i])
-		i++
-	}
-	return i
 }
 
 // blankInlineHTML writes s as spaces, preserving newlines so line-based
@@ -2487,8 +2480,11 @@ func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay 
 	if result.severity >= 0 {
 		var digest string
 		limit := scanIdentityLimit(ctx)
-		if size >= 0 && size <= max(limit, contentFingerprintMaxBytes) {
-			digest = phpWindowDigest(f, size, head, tail)
+		if result.readOK && size >= 0 && size <= max(limit, contentFingerprintMaxBytes) {
+			digest = result.digest
+			if digest == "" {
+				digest = phpWindowDigest(f, size, head, tail)
+			}
 			if digest == "" && limit > 0 {
 				siteReadGapsFrom(ctx).add(fullPath)
 			}
@@ -2542,6 +2538,7 @@ type phpAnalysisResult struct {
 	indicators []string
 	readOK     bool
 	empty      bool
+	digest     string // full file hash when the lexer has already read the gap
 }
 
 // analyzePHPContent reads a PHP file's head window (and tail window for large
@@ -2591,8 +2588,7 @@ func analyzePHPContentWithFingerprint(path string) (phpAnalysisResult, string) {
 	return analyzePHPContentReaderAt(path, f, size), ""
 }
 
-// Keep the bytes the detector saw, even if the open file changes during
-// analysis. Only the gap between the two windows needs another read.
+// Hash the saved windows and any gap the lexer did not read.
 func phpWindowDigest(f io.ReaderAt, size int64, head, tail []byte) string {
 	middle := size - int64(len(head)+len(tail))
 	h := sha256.New()
@@ -2626,27 +2622,79 @@ func analyzePHPWindows(path string, f io.ReaderAt, head, tail []byte, tailOffset
 		// The skipped bytes may close a quote or comment that starts in the
 		// head. Score windows independently so head parser state cannot hide
 		// executable tail code we did read.
-		headResult := analyzePHPCode(path, phpCodeOnly(string(head)), readOK)
-		result := headResult
-		sources, proven := phpTailSources(f, string(tail), tailOffset)
-		for _, source := range sources {
-			tailResult := unprovenPHPTail(analyzePHPCode(path, phpCodeOnly(source), readOK))
-			proven = proven && mergePHPAnalysisResults(headResult, tailResult).severity == alert.Critical
-			result = mergePHPAnalysisResults(result, tailResult)
-		}
-		// Critical can quarantine the file, so one reading that may be wrong
-		// does not raise it to that.
-		if result.severity == alert.Critical && headResult.severity != alert.Critical && !proven {
-			return suspiciousPHPResult(result.indicators, result.readOK)
-		}
-		return result
+		scan := phpTailScan{f: f, head: string(head), tail: string(tail), offset: tailOffset, left: phpTailLexBytes}
+		return scan.analyze(path)
 	}
 	return analyzePHPCode(path, phpCodeOnlyWindows(head, tail), readOK)
 }
 
-// unprovenPHPTail keeps what the end of a large file shows as a reason to look
-// at it. The skipped bytes may check the input, so it proves nothing.
-func unprovenPHPTail(result phpAnalysisResult) phpAnalysisResult {
+func (s *phpTailScan) analyze(path string) phpAnalysisResult {
+	// Most files give the same view on every server. Score it only once.
+	heads, tails := map[string]phpAnalysisResult{}, map[string]phpAnalysisResult{}
+	var results []phpAnalysisResult
+	score := func(src string, tail bool) phpAnalysisResult {
+		cache := heads
+		if tail {
+			cache = tails
+		}
+		if result, ok := cache[src]; ok {
+			return result
+		}
+		code := phpCodeOnly(src)
+		result := analyzePHPCode(path, code, true)
+		// Retain signals in archive data for review, but only the
+		// compiled part of the window may support quarantine.
+		if result.severity >= 0 && strings.Contains(code, "__") {
+			structure := phpExpressionsIn(stripPHPCommentsFromCode(code)).structure
+			if end := phpCompiledEnd(structure); end < len(code) {
+				results = append(results, unprovenPHPResult(result))
+				result = analyzePHPCode(path, code[:end], true)
+			}
+		}
+		if tail {
+			result = unprovenPHPResult(result)
+		}
+		cache[src] = result
+		results = append(results, result)
+		return result
+	}
+
+	proven, guesses := true, false
+	for d := range phpDialects {
+		if d&phpPlainHeredoc != 0 && d&phpHashComment == 0 {
+			continue // every PHP before 7.3 also reads "#[" as a comment
+		}
+		reading := score(d.view(s.head), false)
+		if src, trusted := s.source(d); src == "" {
+			guesses = true
+		} else if tail := score(src, true); trusted {
+			reading = mergePHPAnalysisResults(reading, tail)
+		}
+		// Critical can quarantine a file. Never combine evidence from
+		// different servers to reach it, or use guesses to get there.
+		proven = proven && reading.severity == alert.Critical
+	}
+	if guesses {
+		for _, opening := range []string{"", "<?php\n", "<?php '", `<?php "`, "<?php /*"} {
+			score(opening+s.tail, true)
+		}
+		score("<?php\n"+phpTailUnquoted.Replace(s.tail), true)
+	}
+	result := mergePHPAnalysisResults(results...)
+	if result.severity == alert.Critical && (!proven || s.readFailed) {
+		result = unprovenPHPResult(result)
+		result = suspiciousPHPResult(dedupePHPIndicators(result.indicators), true)
+	}
+	result.readOK = !s.readFailed
+	if result.readOK {
+		result.digest = s.digest
+	}
+	return result
+}
+
+// A check in the unscored gap or a different reading of the source
+// can invalidate a proof. Keep the indicator for manual review.
+func unprovenPHPResult(result phpAnalysisResult) phpAnalysisResult {
 	for i, indicator := range result.indicators {
 		result.indicators[i] = strings.TrimPrefix(indicator, indicatorProvenShell)
 	}
@@ -2746,7 +2794,8 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	// and require the inner callee to be one of the known decoders /
 	// decompressors.
 	commentStripped := stripPHPCommentsFromCode(content)
-	structure := exposePHPInterpolations(stripPHPStringsKeeping(commentStripped, isPHPRequestBodyLiteral), commentStripped)
+	expressions := phpExpressionsIn(commentStripped)
+	structure := expressions.structure
 	// Callback offsets in this mask also address the original source.
 	codeLower := lowerASCII(structure)
 	for _, m := range nestedEvalDecodeRe.FindAllStringSubmatch(codeLower, -1) {
@@ -2839,19 +2888,19 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	// preg_replace() with the /e modifier evaluates its replacement as PHP.
 	// Removed in PHP 7.0; flag it when request input reaches the evaluated
 	// replacement or its subject backreferences.
-	if hasPregReplaceEvalWithRequest(commentStripped) {
+	if expressions.hasPregReplaceEvalWithRequest() {
 		indicators = append(indicators, "preg_replace with /e modifier (code execution)")
 	}
 
 	// include/require of request input or a remote/stream wrapper -- LFI,
 	// RFI, and php://input code execution.
-	if hasDangerousInclude(commentStripped) {
+	if expressions.hasDangerousInclude() {
 		indicators = append(indicators, "include/require of request input or remote/data wrapper")
 	}
 
 	// assert()/create_function() driven by request input -- both evaluate a
 	// string argument as PHP.
-	if hasCodeEvalPrimitiveWithRequest(commentStripped) {
+	if expressions.hasCodeEvalPrimitiveWithRequest() {
 		indicators = append(indicators, "code-eval primitive (assert/create_function) with request input")
 	}
 
@@ -2865,6 +2914,7 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	// Match the obfuscation on the callable target argument itself.
 	if strings.Contains(codeLower, "call_user_func") && (strings.Contains(commentStripped, `"\x`) || strings.Contains(commentStripped, `"\u{`)) {
 		for _, target := range phpCallUserFuncTargetArgs(commentStripped) {
+			target = blankPHPHeredocs(target)
 			// PHP accepts both hex and Unicode escapes in double quotes.
 			escapes := countOccurrences(target, `"\x`) + countOccurrences(target, `"\u{`)
 			concat := countOccurrences(target, `" . "`) + countOccurrences(target, `"."`)
@@ -2939,7 +2989,7 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	// dozens of plugins use call_user_func_array with base64_decode legitimately.
 	// Only flag when combined with hex-built callable target obfuscation.
 	if strings.Contains(contentLower, "call_user_func") && hasDecoder {
-		if hasCallUserFuncHexNameBuild(content) {
+		if expressions.hasCallUserFuncHexNameBuild() {
 			indicators = append(indicators, "variable function call with decoder and obfuscation")
 		}
 	}
@@ -3128,17 +3178,17 @@ type hexNameAssignment struct {
 	lastPos    int // highest pos up to this assignment
 }
 
-func hasCallUserFuncHexNameBuild(content string) bool {
-	code := stripPHPCommentsFromCode(content)
-	assignments := findHexNameAssignments(code)
+func (p phpExpressions) hasCallUserFuncHexNameBuild() bool {
+	code := p.code
+	assignments := findHexNameAssignments(blankPHPHeredocs(code))
 	searchFrom := 0
 	for {
-		callStart, openParen, closeParen, ok := nextStandalonePHPCall(code, searchFrom, callUserFuncCallNames)
+		callStart, openParen, closeParen, ok := nextStandalonePHPCall(p.structure, searchFrom, callUserFuncCallNames)
 		if !ok {
 			return false
 		}
 		arg, argOK := firstPHPCallArgument(code[:nextSearchOffset(closeParen, len(code))], openParen+1)
-		if argOK && phpExprHasHexNameBuild(arg) {
+		if argOK && phpExprHasHexNameBuild(blankPHPHeredocs(arg)) {
 			return true
 		}
 		if argOK {
