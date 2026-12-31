@@ -215,7 +215,7 @@ func CompactFirewall(statePath string, preview bool, due func(size, free int64) 
 	if err != nil {
 		return 0, 0, "", err
 	}
-	src, _, err := openFirewallDB(dir, f, journalSnapshot)
+	src, err := openFirewallDB(dir, f, journalSnapshot)
 	if err != nil {
 		return 0, 0, "", fmt.Errorf("opening the firewall database: %w", err)
 	}

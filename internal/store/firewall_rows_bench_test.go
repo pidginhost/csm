@@ -20,7 +20,7 @@ func BenchmarkFirewallRows(b *testing.B) {
 		for _, mode := range []string{"serial", "contended", "snapshot"} {
 			b.Run(fmt.Sprintf("rows=%d/%s", count, mode), func(b *testing.B) {
 				dir := b.TempDir()
-				db, _, openErr := OpenFirewallDB(dir)
+				db, openErr := openUnsettled(dir)
 				if openErr != nil {
 					b.Fatal(openErr)
 				}

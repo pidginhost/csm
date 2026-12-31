@@ -248,9 +248,9 @@ func TestStoreExportCopiesTheOpenJournal(t *testing.T) {
 	if _, importErr := store.Import(store.ImportOptions{SrcPath: archive, StatePath: target}); importErr != nil {
 		t.Fatal(importErr)
 	}
-	j, aside, err := store.OpenFirewallDB(filepath.Join(target, "firewall"))
-	if err != nil || aside != "" {
-		t.Fatalf("aside %q, %v", aside, err)
+	j, settled, err := store.OpenFirewall(target, nil)
+	if err != nil || len(settled.SetAside) != 0 {
+		t.Fatalf("settled %+v, %v", settled, err)
 	}
 	defer func() { _ = j.Close() }()
 	if rec, err := j.FirewallActionRecord(sink.records[0].ActionID); err != nil || rec.Request.Reason != "office" {

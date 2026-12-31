@@ -53,7 +53,7 @@ func TestFirstFirewallDatabaseWriteError(t *testing.T) {
 // applies to every file written by the process, so confine it to a child.
 func TestFirewallJournalReplacementWriteError(t *testing.T) {
 	inChild(t, "TestFirewallJournalReplacementWriteError", func() {
-		dir := t.TempDir()
+		dir := firewallTestDir(t)
 		path := filepath.Join(dir, FirewallJournalName)
 		if err := os.WriteFile(path, []byte("damaged"), 0o600); err != nil {
 			t.Fatal(err)
@@ -66,12 +66,12 @@ func TestFirewallJournalReplacementWriteError(t *testing.T) {
 		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Max: limit.Max}); err != nil {
 			t.Fatal(err)
 		}
-		j, aside, err := OpenFirewallDB(dir)
+		j, _, err := OpenFirewall(filepath.Dir(dir), nil)
 		if restoreErr := unix.Setrlimit(unix.RLIMIT_FSIZE, &limit); restoreErr != nil {
 			t.Fatal(restoreErr)
 		}
-		if !errors.Is(err, unix.EFBIG) || j != nil || aside != "" {
-			t.Fatalf("failed replacement: %v, %q, %v", j, aside, err)
+		if !errors.Is(err, unix.EFBIG) || j != nil {
+			t.Fatalf("failed replacement: %v, %v", j, err)
 		}
 		if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
 			t.Fatalf("failed replacement left files: %v, %v", files, err)

@@ -21,12 +21,41 @@ import (
 
 func openTestJournal(t *testing.T, dir string) *FirewallDB {
 	t.Helper()
-	j, aside, err := OpenFirewallDB(dir)
-	if err != nil || aside != "" {
-		t.Fatalf("open: aside %q, err %v", aside, err)
+	j, err := openUnsettled(dir)
+	if err != nil {
+		t.Fatalf("open: %v", err)
 	}
 	t.Cleanup(func() { _ = j.Close() })
 	return j
+}
+
+// openUnsettled opens or creates the database in dir without looking at the
+// files beside it.
+func openUnsettled(dir string) (*FirewallDB, error) {
+	root, err := safepath.OpenDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	f, err := root.OpenFile(FirewallJournalName, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, errors.Join(err, root.Close())
+	}
+	j, err := openFirewallDB(root, f, journalCreate)
+	if err != nil {
+		return nil, errors.Join(err, root.Close())
+	}
+	j.dir = root
+	return j, nil
+}
+
+// firewallTestDir is a firewall directory OpenFirewall accepts.
+func firewallTestDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "firewall")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func journalRecord(id string, at time.Time) firewall.JournalRecord {
@@ -452,7 +481,7 @@ func TestFirewallJournalSetsUnreadableFileAside(t *testing.T) {
 		"record": badRecord,
 	} {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := firewallTestDir(t)
 			path := filepath.Join(dir, FirewallJournalName)
 			damage(t, path)
 			checkJournalSetAside(t, dir)
@@ -463,9 +492,9 @@ func TestFirewallJournalSetsUnreadableFileAside(t *testing.T) {
 func TestFirewallJournalLockedFileStays(t *testing.T) {
 	dir := t.TempDir()
 	openTestJournal(t, dir)
-	j, aside, err := OpenFirewallDB(dir)
-	if !errors.Is(err, bolterrors.ErrTimeout) || j != nil || aside != "" {
-		t.Fatalf("second open: %v, %q, %v", j, aside, err)
+	j, err := openUnsettled(dir)
+	if !errors.Is(err, bolterrors.ErrTimeout) || j != nil {
+		t.Fatalf("second open: %v, %v", j, err)
 	}
 	if files, _ := os.ReadDir(dir); len(files) != 1 {
 		t.Fatalf("a file in use was moved: %v", files)
@@ -503,7 +532,7 @@ func TestFirewallJournalDamagedPages(t *testing.T) {
 			"freelist": corruptLastPage, "truncated": truncatePages,
 		} {
 			t.Run(name, func(t *testing.T) {
-				dir := t.TempDir()
+				dir := firewallTestDir(t)
 				if err := openTestJournal(t, dir).Close(); err != nil {
 					t.Fatal(err)
 				}
@@ -553,7 +582,7 @@ func TestFirewallJournalDamagedRecordsAndIndexes(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dir, at := t.TempDir(), time.Now()
+			dir, at := firewallTestDir(t), time.Now()
 			j := openTestJournal(t, dir)
 			if err := j.BeginFirewallAction(journalRecord("b", at)); err != nil {
 				t.Fatal(err)
@@ -581,14 +610,14 @@ func checkJournalSetAside(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, aside, err := OpenFirewallDB(dir)
+	j, settled, err := OpenFirewall(filepath.Dir(dir), nil)
 	if j != nil {
 		defer func() { _ = j.Close() }()
 	}
-	if err != nil || aside == "" || j == nil {
-		t.Fatalf("aside %q, err %v", aside, err)
+	if err != nil || len(settled.SetAside) != 1 || j == nil {
+		t.Fatalf("settled %+v, err %v", settled, err)
 	}
-	if kept, err := os.ReadFile(aside); err != nil || !bytes.Equal(kept, was) {
+	if kept, err := os.ReadFile(settled.SetAside[0]); err != nil || !bytes.Equal(kept, was) {
 		t.Fatalf("the damaged journal was not preserved: %v", err)
 	}
 	if err := j.BeginFirewallAction(journalRecord("a", time.Now())); err != nil {
@@ -608,7 +637,7 @@ func TestFirewallJournalPrivateFile(t *testing.T) {
 		make func(string, string) error
 	}{{"symlink", os.Symlink}, {"hardlink", os.Link}} {
 		t.Run(link.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := firewallTestDir(t)
 			other := filepath.Join(t.TempDir(), "other")
 			if err := os.WriteFile(other, nil, 0o600); err != nil {
 				t.Fatal(err)
@@ -616,12 +645,12 @@ func TestFirewallJournalPrivateFile(t *testing.T) {
 			if err := link.make(other, filepath.Join(dir, FirewallJournalName)); err != nil {
 				t.Fatal(err)
 			}
-			j, aside, err := OpenFirewallDB(dir)
+			j, settled, err := OpenFirewall(filepath.Dir(dir), nil)
 			if j != nil {
 				_ = j.Close()
 			}
-			if j != nil || err == nil || aside != "" {
-				t.Fatalf("opened or moved link: %q, %v", aside, err)
+			if j != nil || err == nil || len(settled.SetAside) != 0 {
+				t.Fatalf("opened or moved link: %+v, %v", settled, err)
 			}
 			if info, err := os.Stat(other); err != nil || info.Size() != 0 {
 				t.Fatalf("link target changed: %v, %v", info, err)

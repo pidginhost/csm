@@ -16,12 +16,9 @@ import (
 
 func openBackupJournal(t *testing.T, stateDir string) *csmstore.FirewallDB {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Join(stateDir, "firewall"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	j, aside, err := csmstore.OpenFirewallDB(filepath.Join(stateDir, "firewall"))
-	if err != nil || aside != "" {
-		t.Fatalf("aside %q, %v", aside, err)
+	j, settled, err := csmstore.OpenFirewall(stateDir, nil)
+	if err != nil || len(settled.SetAside) != 0 {
+		t.Fatalf("settled %+v, %v", settled, err)
 	}
 	t.Cleanup(func() { _ = j.Close() })
 	return j
@@ -55,12 +52,13 @@ func TestBackupHasJournalSnapshot(t *testing.T) {
 		t.Fatal("the backup holds the live journal")
 	}
 	copyDir := t.TempDir()
-	if err = os.WriteFile(filepath.Join(copyDir, csmstore.FirewallJournalName), copyData, 0o600); err != nil {
+	if err = errors.Join(os.Mkdir(filepath.Join(copyDir, "firewall"), 0o700),
+		os.WriteFile(filepath.Join(copyDir, csmstore.FirewallJournalPath), copyData, 0o600)); err != nil {
 		t.Fatal(err)
 	}
-	copied, aside, err := csmstore.OpenFirewallDB(copyDir)
-	if err != nil || aside != "" {
-		t.Fatalf("opening backup: %q, %v", aside, err)
+	copied, settled, err := csmstore.OpenFirewall(copyDir, nil)
+	if err != nil || len(settled.SetAside) != 0 {
+		t.Fatalf("opening backup: %+v, %v", settled, err)
 	}
 	defer func() { _ = copied.Close() }()
 	if rec, readErr := copied.FirewallActionRecord("source"); readErr != nil || rec.Phase != firewall.JournalSuperseded || rec.AuditPending {
@@ -138,7 +136,8 @@ func TestRestoreRefusesDamagedJournalBeforeReplacement(t *testing.T) {
 	target := t.TempDir()
 	seedBackupJournal(t, target, "target")
 	state := filepath.Join(target, "firewall", "state.json")
-	if err := os.WriteFile(state, []byte("original"), 0o600); err != nil {
+	const original = `{"blocked": [ ]}`
+	if err := os.WriteFile(state, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	archive := filepath.Join(t.TempDir(), "backup.tar.gz")
@@ -151,7 +150,7 @@ func TestRestoreRefusesDamagedJournalBeforeReplacement(t *testing.T) {
 	if err := RestoreBackupArchive(archive, BackupSources{StateDir: target, Force: true}); !errors.Is(err, csmstore.ErrCorruptArchive) {
 		t.Fatalf("forced restore with empty journal: %v", err)
 	}
-	if data, err := os.ReadFile(state); err != nil || string(data) != "original" {
+	if data, err := os.ReadFile(state); err != nil || string(data) != original {
 		t.Fatalf("restore changed firewall state: %q, %v", data, err)
 	}
 	if rec, err := openBackupJournal(t, target).FirewallActionRecord("target"); err != nil || rec.Phase != firewall.JournalPlanned {

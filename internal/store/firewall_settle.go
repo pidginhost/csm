@@ -261,7 +261,7 @@ func openForSettlement(root *safepath.Dir) (*FirewallDB, firewallFiles, *os.File
 		db, publishErr := publishFirewallDB(root, file, "", nil)
 		return db, files, nil, publishErr
 	}
-	db, _, err := openFirewallDB(root, file, journalChecked)
+	db, err := openFirewallDB(root, file, journalChecked)
 	return db, files, nil, err
 }
 
@@ -503,7 +503,7 @@ func FinishFirewallClockReset(statePath string, ledgerMark func() (time.Time, er
 	if err != nil {
 		return err
 	}
-	db, _, openErr := openFirewallDB(root, file, journalCreate)
+	db, openErr := openFirewallDB(root, file, journalCreate)
 	condition, err := db.condition(openErr)
 	if err == nil {
 		err = finishFirewallClockReset(statePath, root, db, condition, ledgerMark)
@@ -742,7 +742,7 @@ func viewFirewall(statePath string, view func(*FirewallDB, firewallDBCondition, 
 	file, err := root.OpenFile(FirewallJournalName, os.O_RDONLY, 0)
 	if err == nil {
 		var openErr error
-		db, _, openErr = openFirewallDB(root, file, journalReadOnly)
+		db, openErr = openFirewallDB(root, file, journalReadOnly)
 		if db != nil {
 			defer func() { _ = db.Close() }()
 		}

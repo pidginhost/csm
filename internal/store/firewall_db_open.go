@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"runtime/debug"
 	"syscall"
 	"time"
@@ -22,37 +21,6 @@ var errDamagedJournal = errors.New("damaged firewall journal")
 // underlying system error, including failures reading the metadata pages.
 func damagedJournal(err error) bool { return errors.Is(err, errDamagedJournal) }
 
-// OpenFirewallDB opens or creates the journal in dir. A damaged file
-// is kept under the returned name and replaced by an empty journal.
-func OpenFirewallDB(dir string) (j *FirewallDB, setAside string, err error) {
-	root, err := safepath.OpenDir(dir)
-	if err != nil {
-		return nil, "", err
-	}
-	defer func() {
-		if j == nil {
-			_ = root.Close()
-		}
-	}()
-	f, err := root.OpenFile(FirewallJournalName, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, "", err
-	}
-	j, setAside, err = openFirewallDB(root, f, journalRepair)
-	if setAside != "" {
-		setAside = filepath.Join(dir, setAside)
-	}
-	if err != nil {
-		return nil, setAside, fmt.Errorf("opening firewall journal: %w", err)
-	}
-	// bbolt syncs its pages, but the name must also survive the first intent.
-	if err = root.Sync(); err != nil {
-		return nil, setAside, errors.Join(err, j.Close())
-	}
-	j.dir = root
-	return j, setAside, nil
-}
-
 type journalOpenMode int
 
 const (
@@ -60,11 +28,10 @@ const (
 	journalSnapshot
 	journalChecked // locked and page-checked before reading the copies
 	journalCreate
-	journalRepair
 )
 
 // openFirewallDB takes ownership of f, including on failure.
-func openFirewallDB(dir *safepath.Dir, f *os.File, mode journalOpenMode) (j *FirewallDB, aside string, err error) {
+func openFirewallDB(dir *safepath.Dir, f *os.File, mode journalOpenMode) (j *FirewallDB, err error) {
 	var db *bolt.DB
 	defer func() {
 		if p := recover(); p != nil {
@@ -129,12 +96,9 @@ func openFirewallDB(dir *safepath.Dir, f *os.File, mode journalOpenMode) (j *Fir
 	if err == nil || mode == journalChecked && db != nil && damagedJournal(err) {
 		// During settlement, keep even a damaged journal locked through
 		// replacement. Its clock can still be read independently.
-		return &FirewallDB{db: db}, "", err
+		return &FirewallDB{db: db}, err
 	}
-	if mode != journalRepair || !damagedJournal(err) {
-		return nil, "", err
-	}
-	return replaceFirewallDB(dir, nil)
+	return nil, err
 }
 
 func initJournal(db *bolt.DB) error {
@@ -245,8 +209,8 @@ func checkJournalPages(src io.ReaderAt, size int64) error {
 
 // Prepare and sync a replacement before changing the old name. Keep both
 // files locked until the new one is in place, and never overwrite a prior
-// damaged copy, even if the clock repeats. fill, if given, writes the first
-// rows of the replacement.
+// damaged copy, even if the clock repeats. fill writes the first rows of the
+// replacement.
 func replaceFirewallDB(dir *safepath.Dir, fill func(*FirewallDB, string) error) (db *FirewallDB, aside string, err error) {
 	for {
 		var name string
@@ -254,12 +218,9 @@ func replaceFirewallDB(dir *safepath.Dir, fill func(*FirewallDB, string) error) 
 		if err != nil {
 			return nil, "", err
 		}
-		tmp := name
-		if fill != nil {
-			// Only the replacement's committed import can identify this
-			// file as the original after an interrupted exchange.
-			tmp += ".pending"
-		}
+		// Only the replacement's committed import can identify this file
+		// as the original after an interrupted exchange.
+		tmp := name + ".pending"
 		var f *os.File
 		f, err = dir.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 		if errors.Is(err, os.ErrExist) {
@@ -289,7 +250,7 @@ func publishFirewallDB(dir *safepath.Dir, f *os.File, kept string, fill func(*Fi
 			err = errors.Join(err, dir.Remove(tmp))
 		}
 	}()
-	fresh, _, err = openFirewallDB(dir, f, journalCreate)
+	fresh, err = openFirewallDB(dir, f, journalCreate)
 	if err != nil {
 		return nil, err
 	}

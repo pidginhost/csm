@@ -42,8 +42,7 @@ func useJournalSink(t *testing.T) *journalSink {
 // interrupted leaves an action as a crash would, optionally after its outcome.
 func interrupted(t *testing.T, d *Daemon, phase string, rec firewall.JournalRecord) string {
 	t.Helper()
-	dir := filepath.Join(d.cfg.StatePath, "firewall")
-	j, _, err := store.OpenFirewallDB(dir)
+	j, _, err := store.OpenFirewall(d.cfg.StatePath, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

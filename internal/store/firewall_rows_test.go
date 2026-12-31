@@ -534,12 +534,12 @@ func TestNewerFormatIsRefused(t *testing.T) {
 
 func wantUnsupportedFirewallDB(t *testing.T, dir string) {
 	t.Helper()
-	db, aside, err := OpenFirewallDB(dir)
+	db, err := openUnsettled(dir)
 	if db != nil {
 		_ = db.Close()
 	}
-	if db != nil || aside != "" || !errors.Is(err, firewall.ErrStateUnsupported) {
-		t.Fatalf("open newer layout: db %v, aside %q, err %v", db != nil, aside, err)
+	if db != nil || !errors.Is(err, firewall.ErrStateUnsupported) {
+		t.Fatalf("open newer layout: db %v, err %v", db != nil, err)
 	}
 }
 

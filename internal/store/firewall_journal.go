@@ -549,7 +549,7 @@ func CopyFirewallFiles(statePath, out string, checks ...func(int64) error) error
 }
 
 func copyClosedFirewall(dir *safepath.Dir, f *os.File, out string, checks []func(int64) error) error {
-	j, _, err := openFirewallDB(dir, f, journalReadOnly)
+	j, err := openFirewallDB(dir, f, journalReadOnly)
 	if err != nil {
 		return err
 	}
@@ -663,7 +663,7 @@ func DisarmFirewallJournalSnapshot(path string) error {
 // disarmJournalFile takes ownership of f. The copies of its rows go to copies,
 // if given.
 func disarmJournalFile(dir *safepath.Dir, f *os.File, copies *safepath.Dir) error {
-	copied, _, err := openFirewallDB(dir, f, journalSnapshot)
+	copied, err := openFirewallDB(dir, f, journalSnapshot)
 	if err != nil {
 		return err
 	}
