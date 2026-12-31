@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -351,5 +352,29 @@ func TestModSecReloadRespectsOperatorEdit(t *testing.T) {
 	}
 	if _, err := os.Stat(f.m.Paths.Include); !os.IsNotExist(err) {
 		t.Fatal("kept an unverified include")
+	}
+}
+
+// A Lua block can stop our parser before it reaches the ModSecurity setting.
+// What it did not read must not pass for ModSecurity being switched off.
+func TestModSecPartialParseKeepsInstalledRules(t *testing.T) {
+	const lua = "# configuration file /etc/nginx/nginx.conf:\nhttp { init_by_lua_block { x = \"a\"..\"b\" }\n"
+	f := newModSecHost(t, true)
+	if _, err := f.m.Install(); err != nil {
+		t.Fatal(err)
+	}
+	before := f.files()
+	f.m.runner = modSecDump(lua + "server { modsecurity on; } }\n")
+	if res, err := f.m.Install(); err == nil || res.Status != "fail" || errors.Is(err, ErrModSecRefused) {
+		t.Errorf("undecided state: %+v, %v", res, err)
+	}
+	if after := f.files(); len(before) == 0 || !slices.Equal(before, after) {
+		t.Fatalf("installed files %v, want %v", after, before)
+	}
+	// A server that never mentions it is not using it, and needs no warning.
+	f = newModSecHost(t, true)
+	f.m.runner = modSecDump(lua + "server { listen 80; } }\n")
+	if res, err := f.m.Status(); err != nil || res.Status != "skipped" {
+		t.Errorf("no ModSecurity: %+v, %v", res, err)
 	}
 }

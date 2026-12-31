@@ -103,7 +103,10 @@ func (m *ModSec) inspect() (modSecState, error) {
 	return m.report(out)
 }
 
-var errModSecNoReport = errors.New("the web server did not report its configuration")
+var (
+	errModSecNoReport  = errors.New("the web server did not report its configuration")
+	errModSecUndecided = errors.New("CSM cannot read enough of the Nginx configuration to tell whether ModSecurity is in use")
+)
 
 func (m *ModSec) report(out []byte) (modSecState, error) {
 	s := modSecState{dump: string(out)}
@@ -126,7 +129,8 @@ func (m *ModSec) report(out []byte) (modSecState, error) {
 	// The parser stumbles over Lua blocks, which are legal. Nginx itself
 	// accepted the configuration, so use what could be read.
 	next := 0
-	s.directives, _ = nginxconf.ParseBlocks(s.dump, "", nil, &next, nil)
+	var complete bool
+	s.directives, complete = nginxconf.ParseBlocks(s.dump, "", nil, &next, nil)
 	if len(s.directives) == 0 {
 		return modSecState{}, errModSecNoReport
 	}
@@ -136,11 +140,17 @@ func (m *ModSec) report(out []byte) (modSecState, error) {
 			break
 		}
 	}
+	// "Not in use" removes the installed rules, so it needs more than a
+	// parser that stopped early.
+	if !s.active && !complete && nginxModSecOn.MatchString(s.dump) {
+		return modSecState{}, errModSecUndecided
+	}
 	return s, nil
 }
 
 var (
 	apacheSyntax    = regexp.MustCompile(`^(?:AH[0-9]+: )?Syntax error(?: on line [0-9]+(?: of /[a-zA-Z0-9_./+-]+)?)?`)
+	nginxModSecOn   = regexp.MustCompile(`(?i)\bmodsecurity\s+["']?on\b`)
 	nginxDumpHeader = regexp.MustCompile(`(?m)^# configuration file /[^\n]+:\n`)
 	// nginx prints log format when its default error log is stderr, as
 	// Debian and Ubuntu build it.
@@ -532,7 +542,7 @@ func (m *ModSec) Install() (Result, error) {
 	}
 	if err != nil {
 		// A lost report says nothing about the rules. Retry on the next scan.
-		if restoreErr := restore(); restoreErr != nil || errors.Is(err, errModSecNoReport) {
+		if restoreErr := restore(); restoreErr != nil || errors.Is(err, errModSecNoReport) || errors.Is(err, errModSecUndecided) {
 			return failed(res, errors.Join(err, restoreErr))
 		}
 		return failed(res, errors.Join(ErrModSecRefused, err))
