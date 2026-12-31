@@ -31,15 +31,14 @@ func storageMetric(t testing.TB, name string) float64 {
 }
 
 func TestFirewallStorageMetricsSeparateWriterWait(t *testing.T) {
-	db := openSnapshotDB(t)
-	s := snapshotStore(t, db)
+	s := openTestJournal(t, t.TempDir())
 	if _, err := s.ReplaceFirewallState(0, completeFirewallState()); err != nil {
 		t.Fatal(err)
 	}
 	waitBefore := storageMetric(t, "csm_storage_firewall_write_wait_seconds_sum")
 	txBefore := storageMetric(t, "csm_storage_firewall_write_transaction_seconds_count")
 	rowsBefore := storageMetric(t, "csm_storage_firewall_batch_rows_sum")
-	holder, err := db.bolt.Begin(true)
+	holder, err := s.db.Begin(true)
 	if err != nil {
 		t.Fatal(err)
 	}

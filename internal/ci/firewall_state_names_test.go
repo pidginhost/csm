@@ -54,7 +54,7 @@ func firewallFileNames(t *testing.T, path string, src any) (uses []string) {
 // firewall.LoadState.
 func TestFirewallStateFilesHaveOneReader(t *testing.T) {
 	root := filepath.Join("..", "..")
-	owners := []string{"internal/firewall/state.go", "internal/firewall/state_copy.go", "internal/firewall/clock_reset.go", "internal/store/archive.go"}
+	owners := []string{"internal/firewall/state.go", "internal/firewall/state_copy.go", "internal/firewall/clock_reset.go"}
 	seen := map[string]bool{}
 	for _, tree := range []string{"cmd", "internal"} {
 		err := filepath.WalkDir(filepath.Join(root, tree), func(path string, d fs.DirEntry, err error) error {
@@ -77,8 +77,8 @@ func TestFirewallStateFilesHaveOneReader(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !seen["internal/firewall/state.go"] || !seen["internal/store/archive.go"] {
-		t.Errorf("the scan missed the known readers: %v", seen)
+	if !seen["internal/firewall/state.go"] {
+		t.Errorf("the scan missed the known reader: %v", seen)
 	}
 }
 

@@ -47,25 +47,19 @@ func TestFirewallSnapshotsKeepRowsAndClock(t *testing.T) {
 		}
 	}
 	live := t.TempDir()
-	pins := 0
-	err := d.SnapshotWithState(filepath.Join(live, FirewallJournalName), func() error {
-		pins++
-		if pins == 1 {
-			_, err := d.ReplaceFirewallState(1, statetest.Sample())
-			return err
-		}
-		return nil
-	})
-	if err != nil || pins != 2 {
-		t.Fatalf("snapshot after %d pins: %v", pins, err)
+	if _, err := d.ReplaceFirewallState(1, statetest.Sample()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SnapshotArchive(live); err != nil {
+		t.Fatal(err)
 	}
 	check(live)
-	if err = d.Close(); err != nil {
+	if err := d.Close(); err != nil {
 		t.Fatal(err)
 	}
 	offline := t.TempDir()
-	if copied, err := CopyFirewallJournal(dir, filepath.Join(offline, FirewallJournalName)); err != nil || !copied {
-		t.Fatalf("copied = %v, %v", copied, err)
+	if err := CopyFirewallFiles(dir, offline); err != nil {
+		t.Fatal(err)
 	}
 	check(offline)
 	if rec, err := openTestJournal(t, src).FirewallActionRecord("pending"); err != nil || rec.Phase != firewall.JournalPlanned {
@@ -108,14 +102,14 @@ func TestFirewallSnapshotRefusesUnusableStateBeforeDisarming(t *testing.T) {
 				t.Fatal(err)
 			}
 			dest := t.TempDir()
-			if err := d.SnapshotWithState(filepath.Join(dest, "live"), nil); !errors.Is(err, want) {
+			if err := d.SnapshotArchive(dest); !errors.Is(err, want) {
 				t.Errorf("live snapshot: %v", err)
 			}
 			if err := d.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if copied, err := CopyFirewallJournal(dir, filepath.Join(dest, "offline")); !errors.Is(err, want) || copied {
-				t.Errorf("offline snapshot = %v, %v", copied, err)
+			if err := CopyFirewallFiles(dir, dest); !errors.Is(err, want) {
+				t.Errorf("offline snapshot: %v", err)
 			}
 			if entries, err := os.ReadDir(dest); err != nil || len(entries) != 0 {
 				t.Errorf("failed snapshots left %v, %v", entries, err)
@@ -203,12 +197,11 @@ func TestCopyCannotOmitRowsWithADamagedJournal(t *testing.T) {
 	if err := d.Close(); err != nil {
 		t.Fatal(err)
 	}
-	dest := filepath.Join(t.TempDir(), FirewallJournalName)
-	copied, err := CopyFirewallJournal(dir, dest)
-	if copied || err == nil || warnDamagedJournal(err) {
-		t.Fatalf("backup could silently omit saved rows: copied %v, %v", copied, err)
+	dest := t.TempDir()
+	if err := CopyFirewallFiles(dir, dest); err == nil || warnDamagedJournal(err) {
+		t.Fatalf("backup could silently omit saved rows: %v", err)
 	}
-	if _, err := os.Stat(dest); !os.IsNotExist(err) {
-		t.Fatalf("unexpected snapshot: %v", err)
+	if names := dirNames(t, dest); len(names) != 0 {
+		t.Fatalf("unexpected snapshot: %v", names)
 	}
 }

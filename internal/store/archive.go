@@ -53,12 +53,21 @@ const (
 	stateEntryPrefix   = "state/"
 	rulesEntryPrefix   = "rules/"
 	stateLockFileName  = "csm.lock"
-	firewallStatePath  = "firewall/state.json"
+	firewallStatePath  = "firewall/" + firewallStateCopy
 	firewallStateEntry = stateEntryPrefix + firewallStatePath
 	journalEntry       = stateEntryPrefix + FirewallJournalPath
+	clockResetPath     = "firewall/clock_reset.json"
 )
 
-var transientStatePaths = []string{
+// FirewallFiles are the files CopyFirewallFiles supplies to an archive.
+var FirewallFiles = []string{firewallStateCopy, firewallLeaseCopy, FirewallJournalName}
+
+// TransientStatePaths belong to one run of one host and are never archived.
+// Older versions wrote the two copies under the .tmp names first.
+var TransientStatePaths = append([]string{replaceListName, "firewall/" + firewallStateCopy + ".tmp", "firewall/" + firewallLeaseCopy + ".tmp"}, firewallWindowPaths...)
+
+// An open confirmation window. It would put back the rows from before.
+var firewallWindowPaths = []string{
 	"firewall/confirm_pending",
 	"firewall/rollback.nft",
 	"firewall/rollback.nft.state.json",
@@ -70,7 +79,9 @@ var transientStatePaths = []string{
 // operator. That directory can itself be part of a later archive.
 var (
 	exportScratchName = regexp.MustCompile(`^(csm-export-bbolt-[0-9]+\.snap(\.journal)?|\.csm-journal-[A-Z2-7]{26,}|\.session-free-[0-9]+)$`)
-	dbScratchName     = regexp.MustCompile(`^(\.csm-backup-db-[0-9]+\.snap|\.csm-backup-[0-9]+\.tmp\.journal|\.csm-restore-(old|new)-[0-9]+)$`)
+	// atomicio's name for a file until it is complete.
+	unfinishedName = regexp.MustCompile(`^\..+\.[0-9]+\.tmp$`)
+	dbScratchName  = regexp.MustCompile(`^(\.csm-backup-db-[0-9]+\.snap|\.csm-backup-[0-9]+\.tmp\.journal|\.csm-restore-(old|new)-[0-9]+)$`)
 )
 
 // IsExportScratch identifies temporary snapshots the scheduler can remove
@@ -81,7 +92,8 @@ func IsExportScratch(name string) bool { return exportScratchName.MatchString(na
 // including files beneath a directory moved aside by restore.
 func IsStateDBLeftover(rel string) bool {
 	for part := range strings.SplitSeq(rel, "/") {
-		if part == "csm.db.compact.tmp" || IsExportScratch(part) || dbScratchName.MatchString(part) {
+		if part == "csm.db.compact.tmp" || part == firewallCompactName || IsExportScratch(part) ||
+			dbScratchName.MatchString(part) || unfinishedName.MatchString(part) {
 			return true
 		}
 	}
@@ -112,12 +124,12 @@ type Manifest struct {
 
 // ExportOptions configures Export.
 type ExportOptions struct {
-	StatePath   string                                                 // /var/lib/csm/state, source for state JSON files
-	RulesPath   string                                                 // /opt/csm/rules, source for signature cache (empty -> skip)
-	DstPath     string                                                 // .csmbak file to create
-	IncludeFile func(string, os.FileInfo) bool                         // optional selection of regular state and rule files for diagnostics
-	CopyJournal func(path string, pinState func() error) (bool, error) // live journal copy, nil for a stopped daemon
-	Manifest    Manifest                                               // caller fills CSMVersion/SourceHostname/SourcePlatform; rest filled here
+	StatePath    string                         // /var/lib/csm/state, source for state JSON files
+	RulesPath    string                         // /opt/csm/rules, source for signature cache (empty -> skip)
+	DstPath      string                         // .csmbak file to create
+	IncludeFile  func(string, os.FileInfo) bool // optional selection of regular state and rule files for diagnostics
+	CopyFirewall func(dir string) error         // writes FirewallFiles to dir from the open database, nil for a stopped daemon
+	Manifest     Manifest                       // caller fills CSMVersion/SourceHostname/SourcePlatform; rest filled here
 }
 
 // ExportResult summarises a successful export.
@@ -133,7 +145,7 @@ type ImportOptions struct {
 	SrcPath               string
 	StatePath             string
 	RulesPath             string
-	Only                  string // "all" | "baseline" | "firewall"
+	Only                  string // "all" | "baseline"
 	ForcePlatformMismatch bool
 	Force                 bool              // restore a ledger behind this host's live one
 	CurrentPlatform       map[string]string // for the mismatch check
@@ -225,40 +237,19 @@ func (db *DB) Export(opts ExportOptions) (*ExportResult, error) {
 		return nil, fmt.Errorf("hashing bbolt snapshot: %w", err)
 	}
 
-	journalPath := snapPath + ".journal"
-	journalSource := filepath.Join(stateRoot, FirewallJournalPath)
-	var hasJournal bool
-	var rows *os.File
-	defer func() {
-		if rows != nil {
-			_ = rows.Close()
-		}
-	}()
-	liveSnapshot := false
+	fwDir := snapPath + ".journal"
+	hasFirewall := false
 	// A diagnostic filter must see the original path and inode, not the
 	// unrelated name and inode of the sanitized copy.
-	if opts.IncludeFile == nil || journal != nil && opts.IncludeFile(journalSource, journal) {
-		if opts.CopyJournal != nil {
-			hasJournal, err = opts.CopyJournal(journalPath, func() error {
-				if rows != nil {
-					_ = rows.Close()
-				}
-				var openErr error
-				rows, openErr = openFirewallRows(stateRoot)
-				liveSnapshot = openErr == nil
-				return openErr
-			})
-		} else {
-			hasJournal, err = CopyFirewallJournal(stateRoot, journalPath)
+	if opts.IncludeFile == nil || journal != nil && opts.IncludeFile(filepath.Join(stateRoot, FirewallJournalPath), journal) {
+		if err = os.Mkdir(fwDir, 0o700); err != nil {
+			return nil, fmt.Errorf("copying the firewall state: %w", err)
 		}
-		if (hasJournal || err != nil) && !errors.Is(err, os.ErrExist) {
-			defer func() { _ = os.Remove(journalPath) }()
+		defer func() { _ = os.RemoveAll(fwDir) }()
+		if err = copyArchiveFirewall(opts, stateRoot, fwDir); err != nil {
+			return nil, fmt.Errorf("copying the firewall state: %w", err)
 		}
-		if warnDamagedJournal(err) {
-			hasJournal = false
-		} else if err != nil {
-			return nil, fmt.Errorf("copying the firewall journal: %w", err)
-		}
+		hasFirewall = true
 	}
 	include := func(path string, info os.FileInfo) (bool, error) {
 		if journal != nil && os.SameFile(info, journal) {
@@ -330,25 +321,23 @@ func (db *DB) Export(opts ExportOptions) (*ExportResult, error) {
 	}
 
 	// 3. state files (skip runtime-owned files captured separately or not at all).
-	stateSkip := append([]string{"csm.db", FirewallJournalPath, stateLockFileName, "exports"}, transientStatePaths...)
-	if liveSnapshot {
-		// Absence at the time of the snapshot matters too. A first
-		// change during the walk belongs to the next archive.
-		stateSkip = append(stateSkip, firewallStatePath)
-		if rows != nil {
-			path := filepath.Join(stateRoot, firewallStatePath)
-			if err = streamOpenFileToTar(tw, firewallStateEntry, path, rows, man.ExportTS, include); err != nil {
-				return nil, err
-			}
+	stateSkip := append([]string{"csm.db", FirewallJournalPath, stateLockFileName, "exports"}, TransientStatePaths...)
+	if hasFirewall {
+		// Also a file the copy lacks: a change during the walk belongs to
+		// the next archive.
+		for _, name := range FirewallFiles {
+			stateSkip = append(stateSkip, "firewall/"+name)
 		}
 	}
 	if err = walkDirIntoTar(tw, stateRoot, stateEntryPrefix, stateSkip, man.ExportTS, dstDirInfo, include); err != nil {
 		return nil, err
 	}
-
-	if hasJournal {
-		if err = streamFileToTar(tw, journalEntry, journalPath, man.ExportTS, nil); err != nil {
-			return nil, err
+	if hasFirewall {
+		for _, name := range FirewallFiles {
+			err = streamFileToTar(tw, stateEntryPrefix+"firewall/"+name, filepath.Join(fwDir, name), man.ExportTS, nil)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
 		}
 	}
 
@@ -397,6 +386,39 @@ func (db *DB) Export(opts ExportOptions) (*ExportResult, error) {
 	}, nil
 }
 
+// copyArchiveFirewall writes the firewall files of one moment to out. Without
+// a usable database the copies in the state directory still hold every row.
+func copyArchiveFirewall(opts ExportOptions, stateRoot, out string) error {
+	if opts.CopyFirewall == nil {
+		if err := CopyFirewallFiles(stateRoot, out); err != nil {
+			return err
+		}
+	} else {
+		if err := opts.CopyFirewall(out); err != nil && !warnDamagedJournal(err) {
+			return err
+		}
+		dir, err := openFirewallDir(stateRoot)
+		if err == nil {
+			err = errors.Join(copyFirewallCopies(dir, out, false), dir.Close())
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if opts.IncludeFile == nil {
+		return nil
+	}
+	for _, name := range []string{firewallStateCopy, firewallLeaseCopy} {
+		path := filepath.Join(stateRoot, "firewall", name)
+		if info, err := os.Lstat(path); err == nil && !opts.IncludeFile(path, info) {
+			if err = os.Remove(filepath.Join(out, name)); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // Import unpacks an archive into the target state and rules paths. Live
 // daemons must be stopped first; callers enforce that before invoking, and
 // hold the state lock throughout: the ledger comparison opens the target
@@ -413,9 +435,11 @@ func Import(opts ImportOptions) (*ImportResult, error) {
 		only = "all"
 	}
 	switch only {
-	case "all", "baseline", "firewall":
+	case "all", "baseline":
+	case "firewall":
+		return nil, errors.New("the firewall state cannot be restored alone: it belongs to the admission ledger in the same archive; run a full import without --only")
 	default:
-		return nil, fmt.Errorf("invalid Only value %q (want all|baseline|firewall)", only)
+		return nil, fmt.Errorf("invalid Only value %q (want all|baseline)", only)
 	}
 
 	in, err := os.Open(opts.SrcPath)
@@ -466,6 +490,7 @@ func Import(opts ImportOptions) (*ImportResult, error) {
 
 	stagedBbolt := ""
 	var firewallState, journal bool
+	stateDir := filepath.Join(stage, "state")
 	stagedState := []string{}
 	stagedRules := []string{}
 
@@ -500,8 +525,8 @@ func Import(opts ImportOptions) (*ImportResult, error) {
 		if clean == stateEntryPrefix+"csm.db" {
 			return nil, fmt.Errorf("%w: database must be stored as %s", ErrCorruptArchive, bboltSnapshotEntry)
 		}
-		// Firewall-only imports merge database buckets and ignore these files.
-		if only == "firewall" && strings.HasPrefix(clean, stateEntryPrefix+"firewall/") {
+		// The saved rows belong to the ledger, which a baseline leaves alone.
+		if only == "baseline" && strings.HasPrefix(clean, stateEntryPrefix+"firewall/") {
 			continue
 		}
 		if clean == firewallStateEntry && firewallState || clean == journalEntry && journal {
@@ -524,12 +549,6 @@ func Import(opts ImportOptions) (*ImportResult, error) {
 			_ = f.Close()
 			return nil, fmt.Errorf("staging copy %s: %w", clean, copyErr)
 		}
-		if clean == firewallStateEntry || clean == journalEntry {
-			if syncErr := f.Sync(); syncErr != nil {
-				_ = f.Close()
-				return nil, fmt.Errorf("syncing staged %s: %w", clean, syncErr)
-			}
-		}
 		if closeErr := f.Close(); closeErr != nil {
 			return nil, fmt.Errorf("closing staged file: %w", closeErr)
 		}
@@ -540,6 +559,8 @@ func Import(opts ImportOptions) (*ImportResult, error) {
 			firewallState = true
 		case clean == journalEntry:
 			journal = true
+		case clean == stateEntryPrefix+"firewall/"+firewallLeaseCopy || clean == stateEntryPrefix+clockResetPath:
+			// Settled with the rows below, and nothing without them.
 		case strings.HasPrefix(clean, stateEntryPrefix):
 			stagedState = append(stagedState, clean)
 		case strings.HasPrefix(clean, rulesEntryPrefix):
@@ -547,44 +568,43 @@ func Import(opts ImportOptions) (*ImportResult, error) {
 		}
 	}
 
-	if (only == "all" || only == "firewall") && stagedBbolt == "" {
-		return nil, fmt.Errorf("%w: %s import needs bbolt snapshot in archive", ErrCorruptArchive, only)
-	}
-
-	baselineFirewall := only == "baseline" && firewallState
-	// Verify the staged bbolt snapshot against the hash the manifest recorded
-	// at export time before any bbolt-consuming import applies payloads.
-	// zstd's frame CRC catches transport corruption, but a snapshot that was
-	// altered before compression would otherwise be promoted over csm.db
-	// unchecked. Baselines carrying firewall state also use this snapshot
-	// for the ledger guard. Empty hash means a pre-hash archive; skip rather
-	// than reject.
-	if (only == "all" || only == "firewall" || baselineFirewall) && stagedBbolt != "" && man.BboltSHA256 != "" {
-		gotHash, hashErr := sha256File(stagedBbolt)
-		if hashErr != nil {
-			return nil, fmt.Errorf("hashing staged bbolt snapshot: %w", hashErr)
+	hasFirewall := false
+	if only == "all" {
+		if stagedBbolt == "" {
+			return nil, fmt.Errorf("%w: %s import needs bbolt snapshot in archive", ErrCorruptArchive, only)
 		}
-		if gotHash != man.BboltSHA256 {
-			return nil, fmt.Errorf("%w: bbolt snapshot hash mismatch (archive manifest %s, staged %s)", ErrCorruptArchive, man.BboltSHA256, gotHash)
+		// Verify the staged bbolt snapshot against the hash the manifest recorded
+		// at export time before anything is applied. zstd's frame CRC catches
+		// transport corruption, but a snapshot that was altered before
+		// compression would otherwise be promoted over csm.db unchecked. Empty
+		// hash means a pre-hash archive; skip rather than reject.
+		if man.BboltSHA256 != "" {
+			gotHash, hashErr := sha256File(stagedBbolt)
+			if hashErr != nil {
+				return nil, fmt.Errorf("hashing staged bbolt snapshot: %w", hashErr)
+			}
+			if gotHash != man.BboltSHA256 {
+				return nil, fmt.Errorf("%w: bbolt snapshot hash mismatch (archive manifest %s, staged %s)", ErrCorruptArchive, man.BboltSHA256, gotHash)
+			}
 		}
-	}
-	if (only == "all" || only == "firewall") && stagedBbolt != "" {
-		if err := DisarmLoginStandingSnapshot(stagedBbolt); err != nil {
+		if err = DisarmLoginStandingSnapshot(stagedBbolt); err != nil {
 			return nil, err
 		}
-		if err := DisarmBrowserSessionsSnapshot(stagedBbolt); err != nil {
+		if err = DisarmBrowserSessionsSnapshot(stagedBbolt); err != nil {
 			return nil, err
 		}
-		if err := DisarmFirewallRollbackSnapshot(stagedBbolt); err != nil {
+		if err = DisarmFirewallRollbackSnapshot(stagedBbolt); err != nil {
 			return nil, err
 		}
-	}
-
-	// The firewall part merges only fw:* buckets; the others replace the
-	// ledger or put the firewall state saved beside it next to this one.
-	if !opts.Force && (only == "all" || baselineFirewall) {
-		if err := CheckLedgerRestore(stagedBbolt, filepath.Join(opts.StatePath, "csm.db")); err != nil {
-			return nil, err
+		if !opts.Force {
+			if err = CheckLedgerRestore(stagedBbolt, filepath.Join(opts.StatePath, "csm.db")); err != nil {
+				return nil, err
+			}
+		}
+		if firewallState || journal {
+			if hasFirewall, err = SettleStagedFirewall(stateDir, stagedBbolt); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -592,168 +612,133 @@ func Import(opts ImportOptions) (*ImportResult, error) {
 	if only == "all" {
 		// Older archives can list session buckets removed during sanitization.
 		// Read the staged snapshot before applying any files to the destination.
-		restored, listErr := listSnapshotBuckets(stagedBbolt)
-		if listErr != nil {
-			return nil, listErr
+		if res.BucketsRestored, err = listSnapshotBuckets(stagedBbolt); err != nil {
+			return nil, err
 		}
-		res.BucketsRestored = restored
 	}
 
-	// Apply state files (always, unless caller filtered everything out).
-	if only == "all" || only == "baseline" {
-		if firewallState && journal {
-			if err := DisarmFirewallJournalSnapshot(filepath.Join(stage, journalEntry)); err != nil {
-				return nil, fmt.Errorf("disarming restored firewall journal: %w", err)
-			}
+	if err = os.MkdirAll(opts.StatePath, 0700); err != nil {
+		return nil, fmt.Errorf("creating state path: %w", err)
+	}
+	if err = checkRestoreTargets(opts.StatePath, hasFirewall); err != nil {
+		return nil, err
+	}
+	for _, rel := range stagedState {
+		installed, installErr := installArchiveFile(filepath.Join(stage, rel), filepath.Join(opts.StatePath, strings.TrimPrefix(rel, stateEntryPrefix)), opts.StatePath)
+		if installErr != nil {
+			return nil, fmt.Errorf("restoring %s: %w", rel, installErr)
 		}
-		if err := os.MkdirAll(opts.StatePath, 0700); err != nil {
-			return nil, fmt.Errorf("creating state path: %w", err)
-		}
-		if firewallState {
-			if err := restoreFirewallFiles(stage, opts.StatePath, journal); err != nil {
-				return nil, fmt.Errorf("restoring firewall state: %w", err)
-			}
+		if installed {
 			res.StateFiles++
-			if journal {
-				res.StateFiles++
-			}
-		}
-		for _, rel := range stagedState {
-			src := filepath.Join(stage, rel)
-			dst := filepath.Join(opts.StatePath, strings.TrimPrefix(rel, stateEntryPrefix))
-			installed, err := installArchiveFile(src, dst, opts.StatePath)
-			if err != nil {
-				return nil, fmt.Errorf("restoring %s: %w", rel, err)
-			}
-			if installed {
-				res.StateFiles++
-			}
 		}
 	}
-
-	// Apply rules files (only=all only; baseline and firewall skip rules).
-	if only == "all" && opts.RulesPath != "" {
-		if err := os.MkdirAll(opts.RulesPath, 0700); err != nil {
+	if only != "all" {
+		return res, nil
+	}
+	if opts.RulesPath != "" {
+		if err = os.MkdirAll(opts.RulesPath, 0700); err != nil {
 			return nil, fmt.Errorf("creating rules path: %w", err)
 		}
 		for _, rel := range stagedRules {
-			src := filepath.Join(stage, rel)
-			dst := filepath.Join(opts.RulesPath, strings.TrimPrefix(rel, rulesEntryPrefix))
-			installed, err := installArchiveFile(src, dst, opts.StatePath)
-			if err != nil {
-				return nil, fmt.Errorf("restoring %s: %w", rel, err)
+			installed, installErr := installArchiveFile(filepath.Join(stage, rel), filepath.Join(opts.RulesPath, strings.TrimPrefix(rel, rulesEntryPrefix)), opts.StatePath)
+			if installErr != nil {
+				return nil, fmt.Errorf("restoring %s: %w", rel, installErr)
 			}
 			if installed {
 				res.RulesFiles++
 			}
 		}
 	}
-
-	// Apply bbolt:
-	//   only=all      -> wholesale rename the snapshot over csm.db
-	//   only=firewall -> open snapshot read-only and copy fw:* buckets
-	//                    into the target bbolt
-	//   only=baseline -> skip bbolt entirely
-	switch only {
-	case "all":
-		target := filepath.Join(opts.StatePath, "csm.db")
-		if _, err := installArchiveFile(stagedBbolt, target, opts.StatePath); err != nil {
-			return nil, fmt.Errorf("restoring csm.db: %w", err)
-		}
-	case "firewall":
-		restored, err := mergeFirewallBucketsFromSnapshot(stagedBbolt, opts.StatePath)
-		if err != nil {
-			return nil, fmt.Errorf("merging firewall buckets: %w", err)
-		}
-		res.BucketsRestored = restored
-	case "baseline":
-		// no bbolt work
+	replaced, err := replaceDatabases(stagedBbolt, stateDir, opts.StatePath, hasFirewall)
+	if err != nil {
+		return nil, err
 	}
-
+	res.StateFiles += replaced
 	return res, nil
 }
 
-// The journal belongs to the rows in state.json. Pin their shared parent
-// so neither a replacement nor a deletion can follow a link out of state.
-func restoreFirewallFiles(stage, statePath string, journal bool) error {
-	src, err := safepath.OpenDir(filepath.Join(stage, stateEntryPrefix, "firewall"))
-	if err != nil {
-		return err
+// checkRestoreTargets refuses what the list of renames could not replace,
+// before anything is.
+func checkRestoreTargets(statePath string, firewallToo bool) error {
+	targets := []string{"csm.db"}
+	if firewallToo {
+		if err := os.MkdirAll(filepath.Join(statePath, "firewall"), 0o700); err != nil {
+			return err
+		}
+		dir, err := openFirewallDir(statePath) // refuses a link
+		if err != nil {
+			return fmt.Errorf("restoring firewall state: %w", err)
+		}
+		if err = dir.Close(); err != nil {
+			return err
+		}
+		for _, name := range FirewallFiles {
+			targets = append(targets, "firewall/"+name)
+		}
 	}
-	defer func() { _ = src.Close() }()
-	if err = os.MkdirAll(filepath.Join(statePath, "firewall"), 0o700); err != nil {
-		return err
+	for _, name := range targets {
+		info, err := os.Lstat(filepath.Join(statePath, name))
+		if err == nil && info.IsDir() {
+			return fmt.Errorf("restoring %s: it is a directory", name)
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
-	dst, err := openFirewallDir(statePath)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = dst.Close() }()
+	return nil
+}
 
-	// Retire the old journal first. A crash between renames can then
-	// leave rows without history, never history for different rows.
-	// A regular placeholder also prevents moving a directory into stage.
-	old, err := src.CreateTemp()
+// replaceDatabases puts the ledger and the firewall files of one archive in
+// place together, and reports the number of firewall files.
+func replaceDatabases(ledger, stagedState, statePath string, firewallToo bool) (files int, err error) {
+	root, err := filepath.Abs(statePath)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if err = old.Close(); err != nil {
-		return err
-	}
-	err = dst.ReplaceTo(FirewallJournalName, src, old.Name())
-	hadJournal := err == nil
-	if !hadJournal && !os.IsNotExist(err) {
-		return err
-	}
-	restoreJournal := func(cause error) error {
-		if !hadJournal {
-			return cause
+	var steps []ReplaceStep
+	saved := false
+	defer func() {
+		if saved {
+			return // the list needs them, now or at the next start
 		}
-		return errors.Join(cause, src.ReplaceTo(old.Name(), dst, FirewallJournalName), dst.Sync())
-	}
-	if hadJournal {
-		if err = dst.Sync(); err != nil {
-			return restoreJournal(err)
+		for _, step := range steps {
+			if step.From != "" {
+				err = errors.Join(err, os.Remove(filepath.Join(filepath.Dir(step.To), step.From)))
+			}
 		}
-	}
-
-	// Exchange keeps the previous state available for rollback without
-	// ever removing the authoritative name from the live directory.
-	const rows = "state.json"
-	info, err := dst.Stat(rows)
-	hadRows := !os.IsNotExist(err)
-	switch {
-	case !hadRows:
-		err = src.RenameTo(rows, dst, rows)
-	case err != nil && !errors.Is(err, syscall.ELOOP):
-		return restoreJournal(err)
-	case info != nil && info.IsDir():
-		return restoreJournal(fmt.Errorf("%s is a directory", rows))
-	default:
-		err = src.ExchangeTo(rows, dst, rows)
-	}
-	if err != nil {
-		return restoreJournal(err)
-	}
-	if err = dst.Sync(); err == nil {
-		if !journal {
-			return nil
+	}()
+	add := func(src, dst string) error {
+		name, placeErr := placeBeside(src, dst)
+		if placeErr != nil {
+			return fmt.Errorf("restoring %s: %w", filepath.Base(dst), placeErr)
 		}
-		if err = src.RenameTo(FirewallJournalName, dst, FirewallJournalName); err == nil {
-			return dst.Sync()
+		steps = append(steps, ReplaceStep{To: dst, From: name})
+		return nil
+	}
+	if err = add(ledger, filepath.Join(root, "csm.db")); err != nil {
+		return 0, err
+	}
+	if firewallToo {
+		for _, name := range FirewallFiles {
+			src := filepath.Join(stagedState, "firewall", name)
+			if _, statErr := os.Stat(src); os.IsNotExist(statErr) {
+				continue // no saved clock
+			}
+			if err = add(src, filepath.Join(root, "firewall", name)); err != nil {
+				return 0, err
+			}
+			files++
+		}
+		// What is pending on this host was about the rows being replaced.
+		for _, rel := range append([]string{clockResetPath}, firewallWindowPaths...) {
+			steps = append(steps, ReplaceStep{To: filepath.Join(root, rel)})
 		}
 	}
-	var rollback error
-	if hadRows {
-		rollback = src.ReplaceTo(rows, dst, rows)
-	} else {
-		rollback = dst.Remove(rows)
+	if err = SaveReplaceList(statePath, steps); err != nil {
+		return 0, err
 	}
-	if rollback = errors.Join(rollback, dst.Sync()); rollback != nil {
-		// Do not put old history beside rows we could not put back.
-		return errors.Join(err, fmt.Errorf("restoring previous firewall state: %w", rollback))
-	}
-	return restoreJournal(err)
+	saved = true
+	return files, FinishReplaceList(statePath)
 }
 
 func isTransientStateArchiveEntry(name string) bool {
@@ -764,7 +749,7 @@ func isTransientStateArchiveEntry(name string) bool {
 	if rel == stateLockFileName || rel == "exports" || strings.HasPrefix(rel, "exports/") {
 		return true
 	}
-	for _, transient := range transientStatePaths {
+	for _, transient := range TransientStatePaths {
 		if rel == transient {
 			return true
 		}
@@ -859,24 +844,6 @@ func sha256File(path string) (string, error) {
 
 type archiveFilter func(string, os.FileInfo) (bool, error)
 
-// Pin the inode, not just its name. Like the state walk, omit links and
-// missing files. The engine writes a new inode on every state change.
-func openFirewallRows(root string) (*os.File, error) {
-	dir, err := openFirewallDir(root)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = dir.Close() }()
-	f, err := dir.OpenFile("state.json", os.O_RDONLY, 0)
-	if os.IsNotExist(err) || errors.Is(err, syscall.ELOOP) {
-		return nil, nil
-	}
-	return f, err
-}
-
 func streamFileToTar(tw *tar.Writer, name, srcPath string, modTime time.Time, include archiveFilter) error {
 	// #nosec G304 -- srcPath is supplied by Export's caller (the daemon's control handler, sourced from cfg.StatePath / cfg.Signatures.RulesDir) or is the bbolt snapshot path created via os.CreateTemp earlier in Export. Both are root-controlled; csm runs as root via systemd. Not attacker-controlled.
 	f, err := os.OpenFile(srcPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -939,6 +906,9 @@ func walkDirIntoTar(tw *tar.Writer, srcDir, entryPrefix string, skip []string, m
 		return err
 	}
 	return filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if errors.Is(err, os.ErrNotExist) && path != root {
+			return nil // the daemon goes on writing and removing files
+		}
 		if err != nil {
 			return err
 		}
@@ -964,11 +934,14 @@ func walkDirIntoTar(tw *tar.Writer, srcDir, entryPrefix string, skip []string, m
 			return nil
 		}
 		entry := entryPrefix + filepath.ToSlash(rel)
-		return streamFileToTar(tw, entry, path, modTime, include)
+		if err = streamFileToTar(tw, entry, path, modTime, include); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
 	})
 }
 
-// Only restoreFirewallFiles may supply the state and journal. Another
+// Only replaceDatabases may supply the state and journal. Another
 // entry can reach the same directory through an overlapping rules root
 // or a link. Check the directory that will receive the rename.
 func installArchiveFile(src, dst, statePath string) (bool, error) {
@@ -1002,8 +975,4 @@ func installArchiveFile(src, dst, statePath string) (bool, error) {
 		return false, err
 	}
 	return true, parent.Sync()
-}
-
-func isFirewallBucket(name string) bool {
-	return strings.HasPrefix(name, "fw:")
 }

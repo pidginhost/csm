@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 	bolt "go.etcd.io/bbolt"
@@ -77,11 +79,11 @@ func TestMaybeCompactStateAtStartupCompactsSparseDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("maybeCompactStateAtStartup: %v", err)
 	}
-	if res == nil {
+	if len(res) != 1 {
 		t.Fatalf("sparse %d-byte state db was not compacted at startup", before)
 	}
-	if res.DstSize >= before {
-		t.Fatalf("startup compaction did not shrink: before=%d after=%d", before, res.DstSize)
+	if res[0].DstSize >= before {
+		t.Fatalf("startup compaction did not shrink: before=%d after=%d", before, res[0].DstSize)
 	}
 }
 
@@ -266,5 +268,54 @@ func TestRunStoreCompact_CleansUpTempOnFailure(t *testing.T) {
 	_, err := runStoreCompact("/proc/self/no-such-dir/that-cannot-be-made", StoreCompactOptions{})
 	if err == nil {
 		t.Error("expected error when state path is unusable")
+	}
+}
+
+// The firewall database follows the same limits as the other one, and both
+// ways to compact report it.
+func TestCompactionCoversTheFirewallDatabase(t *testing.T) {
+	statePath := t.TempDir()
+	db, _, err := store.OpenFirewall(statePath, func() (time.Time, error) { return time.Time{}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var many firewall.FirewallState
+	for i := range 20000 {
+		many.Blocked = append(many.Blocked, firewall.BlockedEntry{IP: fmt.Sprintf("2001:db8::%x", i+1), Reason: strings.Repeat("x", 64)})
+	}
+	_, revision, err := db.ReadFirewallState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revision, err = db.ReplaceFirewallState(revision, many); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ReplaceFirewallState(revision, firewall.FirewallState{Blocked: many.Blocked[:1]}); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{StatePath: statePath}
+	cfg.Retention.CompactFillRatio = 0.5
+	for floor, want := range map[int]int{0: 0, 1024: 0} {
+		cfg.Retention.CompactMinSizeMB = floor
+		if res, compactErr := maybeCompactStateAtStartup(cfg); compactErr != nil || len(res) != want {
+			t.Fatalf("floor %d compacted %+v, %v", floor, res, compactErr)
+		}
+	}
+	populateStore(t, statePath)
+	preview, err := runStoreCompact(statePath, StoreCompactOptions{Preview: true})
+	if err != nil || preview.Firewall == nil || preview.Firewall.Replaced || preview.Firewall.Reclaim <= 0 {
+		t.Fatalf("preview = %+v, %v", preview, err)
+	}
+	cfg.Retention.CompactMinSizeMB = 1
+	res, err := maybeCompactStateAtStartup(cfg)
+	if err != nil || len(res) != 2 || filepath.Base(res[1].DstPath) != "firewall.db" || res[1].Reclaim != preview.Firewall.Reclaim {
+		t.Fatalf("startup = %+v, %v", res, err)
+	}
+	done, err := runStoreCompact(statePath, StoreCompactOptions{})
+	if err != nil || done.Firewall == nil || !done.Firewall.Replaced {
+		t.Fatalf("compact = %+v, %v", done, err)
 	}
 }

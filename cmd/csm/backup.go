@@ -17,16 +17,9 @@ import (
 
 const daemonStateLockFileName = "csm.lock"
 
-var daemonStateTransientPaths = []string{
-	"firewall/confirm_pending",
-	"firewall/rollback.nft",
-	"firewall/rollback.nft.state.json",
-	"firewall/rollback.nft.config.json",
-	"firewall/rollback.sh",
-	// Where this host's logs were read to: nothing on another host, and old
-	// lines again after a later restore on this one.
-	"log-positions",
-}
+// Where this host's logs were read to: nothing on another host, and old
+// lines again after a later restore on this one.
+var daemonStateTransientPaths = append([]string{"log-positions"}, csmstore.TransientStatePaths...)
 
 var errBackupDaemonLive = errors.New("daemon is running; stop it first (systemctl stop csm)")
 
@@ -144,24 +137,27 @@ func WriteBackupArchive(out string, src BackupSources) (err error) {
 				_ = os.Remove(stateDBSnapshot)
 			}()
 		}
-		journalCopy := tmpPath + ".journal"
-		hasJournal, journalErr := csmstore.CopyFirewallJournal(src.StateDir, journalCopy, func(size int64) error {
+		firewallCopy := tmpPath + ".journal"
+		// #nosec G703 -- a fixed suffix on the private temporary file created above.
+		if err := os.Mkdir(firewallCopy, 0o700); err != nil {
+			return fmt.Errorf("copying the firewall state: %w", err)
+		}
+		defer func() {
+			// #nosec G703 -- a fixed suffix on the private temporary file created above.
+			_ = os.RemoveAll(firewallCopy)
+		}()
+		if err := csmstore.CopyFirewallFiles(src.StateDir, firewallCopy, func(size int64) error {
 			if size > maxBytes {
 				return errBackupSizeLimit
 			}
 			return requireBackupSpace(filepath.Dir(outAbs), size)
-		})
-		if (hasJournal || journalErr != nil) && !errors.Is(journalErr, os.ErrExist) {
-			defer func() {
-				// #nosec G703 -- a fixed suffix on the private temporary file created above.
-				_ = os.Remove(journalCopy)
-			}()
-		}
-		if journalErr != nil {
-			return fmt.Errorf("copying the firewall journal: %w", journalErr)
+		}); err != nil {
+			return fmt.Errorf("copying the firewall state: %w", err)
 		}
 		skip := append([]string{"csm.db", csmstore.FirewallJournalPath, daemonStateLockFileName, "exports"}, daemonStateTransientPaths...)
-		exclude = append(exclude, journalCopy)
+		for _, name := range csmstore.FirewallFiles {
+			skip = append(skip, "firewall/"+name)
+		}
 		if stateDBSnapshot != "" {
 			exclude = append(exclude, stateDBSnapshot)
 		}
@@ -173,8 +169,8 @@ func WriteBackupArchive(out string, src BackupSources) (err error) {
 				return err
 			}
 		}
-		if hasJournal {
-			if err := addFile(tw, journalCopy, "state/"+csmstore.FirewallJournalPath); err != nil {
+		for _, name := range csmstore.FirewallFiles {
+			if err := addFile(tw, filepath.Join(firewallCopy, name), "state/firewall/"+name); err != nil && !os.IsNotExist(err) {
 				return err
 			}
 		}

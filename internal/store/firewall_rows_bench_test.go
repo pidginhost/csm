@@ -15,12 +15,12 @@ import (
 
 // The snapshot worker follows Export's local-file copy lifetime. It does not
 // include compression or client I/O. Run with -cpu=4 -benchtime=2s -count=3.
-func BenchmarkFirewallSnapshot(b *testing.B) {
+func BenchmarkFirewallRows(b *testing.B) {
 	for _, count := range []int{100, 1000} {
 		for _, mode := range []string{"serial", "contended", "snapshot"} {
 			b.Run(fmt.Sprintf("rows=%d/%s", count, mode), func(b *testing.B) {
 				dir := b.TempDir()
-				db, openErr := Open(dir)
+				db, _, openErr := OpenFirewallDB(dir)
 				if openErr != nil {
 					b.Fatal(openErr)
 				}
@@ -62,7 +62,7 @@ func BenchmarkFirewallSnapshot(b *testing.B) {
 								return
 							}
 							start := time.Now()
-							err := db.bolt.View(func(tx *bolt.Tx) error { _, err := tx.WriteTo(file); return err })
+							err := db.db.View(func(tx *bolt.Tx) error { _, err := tx.WriteTo(file); return err })
 							if err != nil {
 								workerErrors <- err
 								return
@@ -115,7 +115,9 @@ func BenchmarkFirewallSnapshot(b *testing.B) {
 				b.ReportMetric((storageMetric(b, "csm_storage_firewall_write_wait_seconds_sum")-beforeWait)*1e6/float64(b.N), "wait-us/op")
 				b.ReportMetric((storageMetric(b, "csm_storage_firewall_write_transaction_seconds_sum")-beforeTx)*1e6/float64(b.N), "tx-us/op")
 				b.ReportMetric((storageMetric(b, "csm_storage_firewall_conflicts_total")-beforeConflicts)/float64(b.N), "conflicts/op")
-				b.ReportMetric(float64(db.SizeBytes()), "db-bytes")
+				if info, err := os.Stat(filepath.Join(dir, FirewallJournalName)); err == nil {
+					b.ReportMetric(float64(info.Size()), "db-bytes")
+				}
 				if copies > 0 {
 					b.ReportMetric(float64(copyTotal.Microseconds())/float64(copies), "copy-us")
 					b.ReportMetric(float64(copyMax.Microseconds()), "copy-max-us")

@@ -294,7 +294,7 @@ func TestFirewallJournalUndoSurvivesRestart(t *testing.T) {
 		t.Fatalf("failed transaction lost the reservation: %v", err)
 	}
 	backupDir := t.TempDir()
-	if err := j.SnapshotTo(filepath.Join(backupDir, FirewallJournalName)); err != nil {
+	if err := j.SnapshotArchive(backupDir); err != nil {
 		t.Fatal(err)
 	}
 	backup := openTestJournal(t, backupDir)
@@ -749,7 +749,7 @@ func TestFirewallJournalSnapshotDisarmsOpen(t *testing.T) {
 	finishJournal(t, j, "applied", firewall.JournalApplied, at)
 	dir := t.TempDir()
 	path := filepath.Join(dir, FirewallJournalName)
-	if err := j.SnapshotTo(path); err != nil {
+	if err := j.SnapshotArchive(dir); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
@@ -779,13 +779,13 @@ func TestFirewallJournalSnapshotFailure(t *testing.T) {
 	if err := os.WriteFile(path, []byte("prior"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.SnapshotTo(path); !errors.Is(err, os.ErrExist) {
+	if err := j.SnapshotArchive(dir); !errors.Is(err, os.ErrExist) {
 		t.Fatalf("snapshot over an existing file: %v", err)
 	}
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.SnapshotTo(path + ".new"); !errors.Is(err, bolterrors.ErrDatabaseNotOpen) {
+	if err := j.SnapshotArchive(dir); !errors.Is(err, bolterrors.ErrDatabaseNotOpen) {
 		t.Fatalf("snapshot of a closed journal: %v", err)
 	}
 	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 || files[0].Name() != FirewallJournalName {

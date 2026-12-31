@@ -460,13 +460,11 @@ func (d *Daemon) exportStore(cfg *config.Config, dstPath string, include func(st
 	hostname, _ := os.Hostname()
 	pi := platform.Detect()
 	return sdb.Export(store.ExportOptions{
-		StatePath:   cfg.StatePath,
-		RulesPath:   cfg.Signatures.RulesDir,
-		DstPath:     dstPath,
-		IncludeFile: include,
-		CopyJournal: func(path string, pin func() error) (bool, error) {
-			return d.fwJournal.copyTo(cfg.StatePath, path, pin)
-		},
+		StatePath:    cfg.StatePath,
+		RulesPath:    cfg.Signatures.RulesDir,
+		DstPath:      dstPath,
+		IncludeFile:  include,
+		CopyFirewall: func(dir string) error { return d.fwJournal.copyTo(cfg.StatePath, dir) },
 		Manifest: store.Manifest{
 			CSMVersion:     d.version,
 			SourceHostname: hostname,

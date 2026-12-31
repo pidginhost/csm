@@ -602,9 +602,8 @@ func TestSettleFinishesAnOlderClockResetFirst(t *testing.T) {
 func TestSettleStagedFirewall(t *testing.T) {
 	h := newSettleHost(t, "rows")
 	h.putState(t, "no stamp")
-	got, err := SettleStagedFirewall(h.path)
-	if err != nil || !got.Imported {
-		t.Fatalf("settled = %+v, %v", got, err)
+	if found, err := SettleStagedFirewall(h.path, filepath.Join(h.path, "csm.db")); err != nil || !found {
+		t.Fatalf("settled = %v, %v", found, err)
 	}
 	// It is closed again, and complete.
 	if rows, err := ReadFirewallRows(h.path); err != nil || !reflect.DeepEqual(rows, oneBlock("file")) {

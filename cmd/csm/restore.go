@@ -15,6 +15,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/antispam"
 	"github.com/pidginhost/csm/internal/antispam/learn"
+	"github.com/pidginhost/csm/internal/safepath"
 	"github.com/pidginhost/csm/internal/state"
 	csmstore "github.com/pidginhost/csm/internal/store"
 	"golang.org/x/sys/unix"
@@ -66,9 +67,8 @@ func RestoreBackupArchive(archive string, dst BackupSources) (err error) {
 				return err
 			}
 		}
-		journal := filepath.Join(stageRoot, "state", csmstore.FirewallJournalPath)
-		if err := csmstore.DisarmFirewallJournalSnapshot(journal); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("disarming restored firewall journal: %w", err)
+		if _, err := csmstore.SettleStagedFirewall(filepath.Join(stageRoot, "state"), stagedDB); err != nil {
+			return fmt.Errorf("checking the restored firewall state: %w", err)
 		}
 	}
 	if staged.hasLearning && !staged.hasState && dst.StateDir != "" {
@@ -355,13 +355,20 @@ func validBackupManifest(manifest []byte) bool {
 type restoreReplacement struct {
 	prepared   string
 	target     string
-	backup     string
+	backup     string // where an existing target goes, empty without one
+	begun      bool
 	hadOld     bool
 	deleteOnly bool
 	keepOld    bool
 }
 
 func commitBackupRestore(staged stagedBackupRestore, dst BackupSources) error {
+	if dst.StateDir != "" {
+		var err error // the list of renames needs full paths
+		if dst.StateDir, err = filepath.Abs(dst.StateDir); err != nil {
+			return err
+		}
+	}
 	type candidate struct {
 		source     string
 		target     string
@@ -449,79 +456,31 @@ func commitBackupRestore(staged stagedBackupRestore, dst BackupSources) error {
 		}
 	}()
 
-	committed := 0
 	for i := range replacements {
-		replacement := &replacements[i]
-		if _, err := os.Lstat(replacement.target); err == nil {
-			pattern := ".csm-restore-old-*"
-			if replacement.keepOld {
-				// Reserve the final archive name before any old targets are
-				// discarded, so failures can still roll back the whole restore.
-				pattern = filepath.Base(replacement.target) + ".old-" + time.Now().UTC().Format("20060102T150405Z") + "-*"
-			}
-			backup, reserveErr := reserveRestorePath(filepath.Dir(replacement.target), pattern)
-			if reserveErr != nil {
-				return errors.Join(reserveErr, rollbackRestoreReplacements(replacements[:committed]))
-			}
-			replacement.backup = backup
-			if renameErr := renameRestorePath(replacement.target, replacement.backup); renameErr != nil {
-				primary := fmt.Errorf("staging existing restore target %s: %w", replacement.target, renameErr)
-				return errors.Join(primary, rollbackRestoreReplacements(replacements[:committed]))
-			}
-			replacement.hadOld = true
-		} else if !os.IsNotExist(err) {
-			primary := fmt.Errorf("inspecting restore target %s: %w", replacement.target, err)
-			return errors.Join(primary, rollbackRestoreReplacements(replacements[:committed]))
+		if err := replacements[i].reserve(); err != nil {
+			return err
 		}
-		if replacement.deleteOnly {
-			if err := syncParentDir(filepath.Dir(replacement.target)); err != nil {
-				var restoreCurrentErr error
-				if replacement.hadOld {
-					if restoreErr := renameRestorePath(replacement.backup, replacement.target); restoreErr != nil {
-						restoreCurrentErr = fmt.Errorf("restoring stale target %s: %w", replacement.target, restoreErr)
-					}
-				}
-				primary := fmt.Errorf("syncing removal of stale restore target %s: %w", replacement.target, err)
-				return errors.Join(primary, restoreCurrentErr, rollbackRestoreReplacements(replacements[:committed]))
+	}
+	// From here a restore that is killed finishes at the next start: the
+	// databases of two archives must never run together.
+	listDir := ""
+	if staged.hasState || staged.learningDBOnly {
+		listDir = dst.StateDir
+	}
+	listed := false
+	for i := range replacements {
+		if !listed && replacements[i].listed(listDir) {
+			if err := csmstore.SaveReplaceList(listDir, restoreSteps(replacements, listDir)); err != nil {
+				return errors.Join(err, rollbackRestoreReplacements(replacements[:i]))
 			}
-			committed++
-			continue
+			listed = true
 		}
-
-		if err := renameRestorePath(replacement.prepared, replacement.target); err != nil {
-			var restoreCurrentErr error
-			if replacement.hadOld {
-				if restoreErr := renameRestorePath(replacement.backup, replacement.target); restoreErr != nil {
-					restoreCurrentErr = fmt.Errorf("restoring previous target %s: %w", replacement.target, restoreErr)
-				} else {
-					restoreCurrentErr = syncParentDir(filepath.Dir(replacement.target))
-				}
-			}
-			primary := fmt.Errorf("installing restore target %s: %w", replacement.target, err)
-			return errors.Join(primary, restoreCurrentErr, rollbackRestoreReplacements(replacements[:committed]))
+		if err := replacements[i].install(); err != nil {
+			return errors.Join(err, undoRestore(replacements[:i+1], listDir, listed))
 		}
-		if err := syncParentDir(filepath.Dir(replacement.target)); err != nil {
-			var restoreCurrentErr error
-			if removeErr := os.RemoveAll(replacement.target); removeErr != nil {
-				restoreCurrentErr = fmt.Errorf("removing unsynced restore target %s: %w", replacement.target, removeErr)
-			}
-			if replacement.hadOld {
-				if restoreErr := renameRestorePath(replacement.backup, replacement.target); restoreErr != nil {
-					restoreCurrentErr = errors.Join(restoreCurrentErr, fmt.Errorf("restoring previous target %s: %w", replacement.target, restoreErr))
-				} else if syncErr := syncParentDir(filepath.Dir(replacement.target)); syncErr != nil {
-					restoreCurrentErr = errors.Join(restoreCurrentErr, syncErr)
-				}
-			}
-			primary := fmt.Errorf("syncing restore target %s: %w", replacement.target, err)
-			return errors.Join(primary, restoreCurrentErr, rollbackRestoreReplacements(replacements[:committed]))
-		}
-		committed++
 	}
 	for _, replacement := range replacements {
-		if replacement.keepOld {
-			continue
-		}
-		if replacement.hadOld {
+		if replacement.hadOld && !replacement.keepOld {
 			if err := os.RemoveAll(replacement.backup); err != nil {
 				return fmt.Errorf("removing previous restore target %s: %w", replacement.backup, err)
 			}
@@ -530,7 +489,98 @@ func commitBackupRestore(staged stagedBackupRestore, dst BackupSources) error {
 			}
 		}
 	}
+	if listed {
+		return csmstore.DropReplaceList(listDir)
+	}
 	return nil
+}
+
+// reserve names the place an existing target moves to, before any changes.
+func (r *restoreReplacement) reserve() error {
+	switch _, err := os.Lstat(r.target); {
+	case os.IsNotExist(err):
+		return nil
+	case err != nil:
+		return fmt.Errorf("inspecting restore target %s: %w", r.target, err)
+	}
+	pattern := ".csm-restore-old-*"
+	if r.keepOld {
+		pattern = filepath.Base(r.target) + ".old-" + time.Now().UTC().Format("20060102T150405Z") + "-*"
+	}
+	backup, err := reserveRestorePath(filepath.Dir(r.target), pattern)
+	r.backup = backup
+	return err
+}
+
+// install moves an existing target aside and puts the prepared one in place.
+// begun tells the rollback that the target is no longer the old one.
+func (r *restoreReplacement) install() error {
+	if r.backup != "" {
+		if err := renameRestorePath(r.target, r.backup); err != nil {
+			return fmt.Errorf("staging existing restore target %s: %w", r.target, err)
+		}
+		r.hadOld = true
+	}
+	r.begun = true
+	if !r.deleteOnly {
+		if err := renameRestorePath(r.prepared, r.target); err != nil {
+			return fmt.Errorf("installing restore target %s: %w", r.target, err)
+		}
+	}
+	if err := syncParentDir(filepath.Dir(r.target)); err != nil {
+		return fmt.Errorf("syncing restore target %s: %w", r.target, err)
+	}
+	return nil
+}
+
+// listed reports whether the list in the state directory may name the target.
+func (r *restoreReplacement) listed(stateDir string) bool {
+	return stateDir != "" && safepath.Within(r.target, filepath.Dir(stateDir))
+}
+
+// restoreSteps finishes the restore from any point of the loop above.
+func restoreSteps(replacements []restoreReplacement, stateDir string) []csmstore.ReplaceStep {
+	var steps, old []csmstore.ReplaceStep
+	for i := range replacements {
+		r := &replacements[i]
+		if !r.listed(stateDir) {
+			continue
+		}
+		step := csmstore.ReplaceStep{To: r.target}
+		if !r.deleteOnly {
+			step.From = filepath.Base(r.prepared)
+		}
+		if r.keepOld && r.backup != "" {
+			step.Keep = filepath.Base(r.backup)
+		} else if r.backup != "" {
+			old = append(old, csmstore.ReplaceStep{To: r.backup})
+		}
+		steps = append(steps, step)
+	}
+	return append(steps, old...)
+}
+
+// undoRestore puts every begun target back. If it is killed or fails, the next
+// start goes on with putting them back, not with the restore.
+func undoRestore(replacements []restoreReplacement, stateDir string, listed bool) error {
+	if !listed {
+		return rollbackRestoreReplacements(replacements)
+	}
+	var steps []csmstore.ReplaceStep
+	for i := range replacements {
+		if r := &replacements[i]; r.begun && r.listed(stateDir) {
+			step := csmstore.ReplaceStep{To: r.target}
+			if r.hadOld {
+				step.From = filepath.Base(r.backup)
+			}
+			steps = append(steps, step)
+		}
+	}
+	err := csmstore.SaveReplaceList(stateDir, steps)
+	if rollbackErr := rollbackRestoreReplacements(replacements); rollbackErr != nil || err != nil {
+		return errors.Join(err, rollbackErr)
+	}
+	return csmstore.DropReplaceList(stateDir)
 }
 
 // #nosec G703 -- source is private staging or the stopped daemon's fixed
@@ -695,6 +745,9 @@ func rollbackRestoreReplacements(replacements []restoreReplacement) error {
 	var rollbackErr error
 	for i := len(replacements) - 1; i >= 0; i-- {
 		replacement := replacements[i]
+		if !replacement.begun {
+			continue
+		}
 		if err := os.RemoveAll(replacement.target); err != nil {
 			rollbackErr = errors.Join(rollbackErr, fmt.Errorf("removing restored target %s during rollback: %w", replacement.target, err))
 			continue
@@ -833,6 +886,9 @@ func acquireStoppedDaemonStateLock(stateDir string) (*state.LockFile, error) {
 		return nil, fmt.Errorf("state dir %q: %w", stateDir, err)
 	}
 	stateLock, err := state.AcquireLock(stateDir)
+	if unfinished := (*state.UnfinishedRestoreError)(nil); errors.As(err, &unfinished) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: state lock: %v", errRestoreDaemonLive, err)
 	}

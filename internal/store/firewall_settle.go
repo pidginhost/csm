@@ -412,13 +412,36 @@ func (j *FirewallDB) importFirewall(p firewallPlan) error {
 	return nil
 }
 
-// SettleStagedFirewall settles the files of an unpacked archive.
-func SettleStagedFirewall(statePath string) (FirewallSettled, error) {
-	db, result, err := OpenFirewall(statePath, nil)
-	if err != nil {
-		return result, err
+// SettleStagedFirewall settles the firewall files of an unpacked archive and
+// reports whether it holds saved rows. ledger is the database unpacked with
+// them. Damaged files are refused: a restore must not lose rows unnoticed.
+func SettleStagedFirewall(statePath, ledger string) (bool, error) {
+	err := DisarmFirewallJournalSnapshot(filepath.Join(statePath, FirewallJournalPath))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
 	}
-	return result, db.Close()
+	_, err = ReadFirewallRows(statePath)
+	if errors.Is(err, firewall.ErrStateUninitialized) {
+		return false, nil
+	}
+	if err == nil {
+		var db *FirewallDB
+		var result FirewallSettled
+		db, result, err = OpenFirewall(statePath, func() (time.Time, error) {
+			_, at, readErr := readLedgerPosition(ledger, true)
+			return at, readErr
+		})
+		if err == nil {
+			err = db.Close()
+		}
+		if err == nil && len(result.SetAside) != 0 {
+			err = fmt.Errorf("%w: a saved file is damaged", firewall.ErrStateCorrupt)
+		}
+	}
+	if errors.Is(err, firewall.ErrStateCorrupt) {
+		err = fmt.Errorf("%w: firewall state: %w", ErrCorruptArchive, err)
+	}
+	return err == nil, err
 }
 
 // ReadFirewallRows answers from the database if this process has it open.

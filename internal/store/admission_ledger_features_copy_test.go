@@ -231,31 +231,6 @@ func TestAdmissionLedgerFeaturesSurviveCopies(t *testing.T) {
 				t.Fatalf("imported unresolved intents = %d (%v), want the running attempt's", len(intents), readErr)
 			}
 
-			for _, live := range []bool{false, true} {
-				target := newLedgerFixture(t)
-				target.begin()
-				target.observedArrival("192.0.2.77", "offset=77")
-				if live {
-					if err = target.l.StartLive(admission.LegacyHandover{}); err != nil {
-						t.Fatal(err)
-					}
-				}
-				untouched := target.snapshot()
-				targetState := filepath.Dir(target.db.Path())
-				if err = target.db.Close(); err != nil {
-					t.Fatal(err)
-				}
-				if _, err = Import(ImportOptions{SrcPath: archive, StatePath: targetState, RulesPath: t.TempDir(), Only: "firewall", CurrentPlatform: defaultPlatform()}); err != nil {
-					t.Fatal(err)
-				}
-				if target.db, err = Open(targetState); err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = target.db.Close() }()
-				if !reflect.DeepEqual(untouched, target.snapshot()) {
-					t.Fatal("a firewall-only import changed the target's admission records")
-				}
-			}
 		})
 	}
 }

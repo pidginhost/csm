@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -186,6 +187,68 @@ func (db *DB) CompactInto(dstPath string, txMaxSize int64) (srcSize, dstSize int
 		return srcSize, 0, fmt.Errorf("stat dst: %w", err)
 	}
 	return srcSize, dstInfo.Size(), nil
+}
+
+// firewallCompactName is the compacted firewall database until it replaces the
+// live one, and what a preview leaves.
+const firewallCompactName = FirewallJournalName + ".compact.tmp"
+
+// CompactFirewall rewrites the firewall database below statePath without its
+// free pages, if due says so. path is empty if there was nothing to do, else
+// where the result is. The caller holds the state lock and no daemon runs.
+func CompactFirewall(statePath string, preview bool, due func(size, free int64) bool) (srcSize, dstSize int64, path string, err error) {
+	dir, err := openFirewallDir(statePath)
+	if os.IsNotExist(err) {
+		return 0, 0, "", nil
+	}
+	if err != nil {
+		return 0, 0, "", err
+	}
+	defer func() { _ = dir.Close() }()
+	if err = dir.Remove(firewallCompactName); err != nil && !os.IsNotExist(err) {
+		return 0, 0, "", err
+	}
+	f, err := dir.OpenFile(FirewallJournalName, os.O_RDWR, 0)
+	if os.IsNotExist(err) {
+		return 0, 0, "", nil
+	}
+	if err != nil {
+		return 0, 0, "", err
+	}
+	src, _, err := openFirewallDB(dir, f, journalSnapshot)
+	if err != nil {
+		return 0, 0, "", fmt.Errorf("opening the firewall database: %w", err)
+	}
+	defer func() { err = errors.Join(err, src.Close()) }()
+	live := filepath.Join(statePath, FirewallJournalPath)
+	db := &DB{bolt: src.db, path: live}
+	// bbolt counts free pages when a write transaction ends.
+	tx, err := src.db.Begin(true)
+	if err != nil {
+		return 0, 0, "", err
+	}
+	if err = tx.Rollback(); err != nil {
+		return 0, 0, "", err
+	}
+	size, err := db.Size()
+	if err != nil {
+		return 0, 0, "", err
+	}
+	free, err := db.FreeBytes()
+	if err != nil || !due(size, free) {
+		return 0, 0, "", err
+	}
+	tmp := filepath.Join(filepath.Dir(live), firewallCompactName)
+	if srcSize, dstSize, err = db.CompactInto(tmp, 0); err != nil {
+		return 0, 0, "", fmt.Errorf("compacting the firewall database: %w", err)
+	}
+	if preview {
+		return srcSize, dstSize, tmp, nil
+	}
+	if err = dir.ReplaceTo(firewallCompactName, dir, FirewallJournalName); err != nil {
+		return 0, 0, "", errors.Join(err, dir.Remove(firewallCompactName))
+	}
+	return srcSize, dstSize, live, dir.Sync()
 }
 
 // SweepReputationOlderThan deletes reputation entries whose CheckedAt is

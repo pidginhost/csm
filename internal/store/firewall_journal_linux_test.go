@@ -65,8 +65,7 @@ func TestFirewallJournalSnapshotPublication(t *testing.T) {
 	if _, err = unix.InotifyAddWatch(fd, dir, unix.IN_MOVED_FROM|unix.IN_MOVED_TO); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, FirewallJournalName)
-	if err = j.SnapshotTo(path); err != nil {
+	if err = j.SnapshotArchive(dir); err != nil {
 		t.Fatal(err)
 	}
 	buf := make([]byte, 4096)
@@ -95,12 +94,12 @@ func TestCopyFirewallJournalWriteFailure(t *testing.T) {
 		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Cur: uint64(2 * os.Getpagesize()), Max: limit.Max}); err != nil {
 			t.Fatal(err)
 		}
-		ok, err := CopyFirewallJournal(source, filepath.Join(out, FirewallJournalName))
+		err := CopyFirewallFiles(source, out)
 		if restoreErr := unix.Setrlimit(unix.RLIMIT_FSIZE, &limit); restoreErr != nil {
 			t.Fatal(restoreErr)
 		}
-		if ok || !errors.Is(err, unix.EFBIG) {
-			t.Fatalf("short write: %t, %v", ok, err)
+		if !errors.Is(err, unix.EFBIG) {
+			t.Fatalf("short write: %v", err)
 		}
 		if entries, err := os.ReadDir(out); err != nil || len(entries) != 0 {
 			t.Fatalf("failed write left %v, %v", entries, err)

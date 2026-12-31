@@ -31,6 +31,8 @@ type StoreCompactResult struct {
 	Preview  bool
 	DstPath  string // absolute path of the compacted file (or temp path in preview mode)
 	Replaced bool   // true if the live DB was actually replaced
+
+	Firewall *StoreCompactResult // the firewall database, nil if it was left alone
 }
 
 // runStoreCompact opens the bbolt store at statePath, snapshots it into a
@@ -70,7 +72,20 @@ func runStoreCompact(statePath string, opts StoreCompactOptions) (*StoreCompactR
 		return nil, fmt.Errorf("opening state DB: %w", err)
 	}
 
-	return compactOpenStore(db, opts)
+	result, err := compactOpenStore(db, opts)
+	if err != nil {
+		return nil, err
+	}
+	result.Firewall, err = compactFirewall(statePath, opts, func(int64, int64) bool { return true })
+	return result, err
+}
+
+func compactFirewall(statePath string, opts StoreCompactOptions, due func(size, free int64) bool) (*StoreCompactResult, error) {
+	src, dst, path, err := store.CompactFirewall(statePath, opts.Preview, due)
+	if err != nil || path == "" {
+		return nil, err
+	}
+	return &StoreCompactResult{SrcSize: src, DstSize: dst, Reclaim: src - dst, Preview: opts.Preview, DstPath: path, Replaced: !opts.Preview}, nil
 }
 
 func compactOpenStore(db *store.DB, opts StoreCompactOptions) (*StoreCompactResult, error) {
@@ -142,18 +157,36 @@ func openStateDBForCompaction(statePath string) (*store.DB, bool, error) {
 	return db, true, nil
 }
 
-// maybeCompactStateAtStartup compacts the bbolt state db before the daemon
+// maybeCompactStateAtStartup compacts each bbolt state db before the daemon
 // opens it, when the file is both large and mostly free pages. Compaction is
 // non-destructive (it only reclaims freelist slack, never deletes data), so it
 // runs independently of the opt-in retention sweeps -- operators disable it by
 // setting retention.compact_min_size_mb to 0. runDaemon calls this after the
 // daemon process lock is held and before any daemon bbolt handle is open, and
-// compactOpenStore keeps the source bbolt lock through the rename.
-// Returns the compaction result when one ran, or nil when skipped.
-func maybeCompactStateAtStartup(cfg *config.Config) (*StoreCompactResult, error) {
+// each source keeps its bbolt lock through the rename.
+// Returns the results of those that were compacted.
+func maybeCompactStateAtStartup(cfg *config.Config) ([]*StoreCompactResult, error) {
 	if cfg == nil {
 		return nil, nil
 	}
+	var done []*StoreCompactResult
+	main, mainErr := maybeCompactMain(cfg)
+	if main != nil {
+		done = append(done, main)
+	}
+	if cfg.StatePath == "" {
+		return done, mainErr
+	}
+	fw, fwErr := compactFirewall(cfg.StatePath, StoreCompactOptions{}, func(size, free int64) bool {
+		return store.CompactionDue(size, free, cfg.Retention.CompactMinSizeMB, cfg.Retention.CompactFillRatio)
+	})
+	if fw != nil {
+		done = append(done, fw)
+	}
+	return done, errors.Join(mainErr, fwErr)
+}
+
+func maybeCompactMain(cfg *config.Config) (*StoreCompactResult, error) {
 	db, exists, err := openStateDBForCompaction(cfg.StatePath)
 	if err != nil || !exists {
 		return nil, err
@@ -169,10 +202,7 @@ func maybeCompactStateAtStartup(cfg *config.Config) (*StoreCompactResult, error)
 		return nil, err
 	}
 	if !store.CompactionDue(size, free, cfg.Retention.CompactMinSizeMB, cfg.Retention.CompactFillRatio) {
-		if err := db.Close(); err != nil {
-			return nil, err
-		}
-		return nil, nil
+		return nil, db.Close()
 	}
 	fmt.Fprintf(os.Stderr, "state: auto-compacting bbolt db (size=%d bytes, free=%d bytes) before startup\n", size, free)
 	return compactOpenStore(db, StoreCompactOptions{})
@@ -200,11 +230,19 @@ func runStoreCompactCLI() {
 
 	cfg := loadConfigLite()
 	res, err := runStoreCompact(cfg.StatePath, opts)
+	if res != nil {
+		printStoreCompactResult(res)
+		if res.Firewall != nil {
+			printStoreCompactResult(res.Firewall)
+		}
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "csm store compact: %v\n", err)
 		os.Exit(1)
 	}
+}
 
+func printStoreCompactResult(res *StoreCompactResult) {
 	reclaimPct := 0.0
 	if res.SrcSize > 0 {
 		reclaimPct = 100.0 * float64(res.Reclaim) / float64(res.SrcSize)
@@ -217,7 +255,7 @@ func runStoreCompactCLI() {
 		fmt.Printf("  rerun without --preview to replace the live DB\n")
 		return
 	}
-	fmt.Printf("compact done: %d -> %d bytes (%.1f%% reclaimed)\n", res.SrcSize, res.DstSize, reclaimPct)
+	fmt.Printf("compact done: %s: %d -> %d bytes (%.1f%% reclaimed)\n", filepath.Base(res.DstPath), res.SrcSize, res.DstSize, reclaimPct)
 }
 
 func printStoreCompactUsage() {
@@ -507,16 +545,14 @@ func printStoreImportUsage() {
 	fmt.Fprintln(os.Stderr, `csm store import - restore from a backup archive
 
 Usage:
-  csm store import <path> [--only=all|baseline|firewall] [--force-platform-mismatch] [--force]
+  csm store import <path> [--only=all|baseline] [--force-platform-mismatch] [--force]
 
 Requires the daemon to be stopped (systemctl stop csm). The default
-"--only=all" restores bbolt, state files, and the signature cache.
+"--only=all" restores the databases, state files, and the signature cache.
 
   --only=baseline   Restore only the state JSON files (baseline file
-                    hashes). Skips bbolt and signature cache.
-  --only=firewall   Restore only the firewall buckets (fw:*) into the
-                    target bbolt; leaves history, attacks, reputation,
-                    and other buckets intact.
+                    hashes). Leaves the databases, the firewall's saved
+                    blocks and allows, and the signature cache alone.
 
   --force-platform-mismatch  Allow restore when the archive's source OS,
                              panel, or web server differs from the host.

@@ -163,14 +163,6 @@ func checkDamagedSnapshotReaders(t *testing.T, noFreelistSync bool, damage func(
 			_, err := listSnapshotBuckets(snapshot)
 			return err
 		}},
-		{"merge firewall buckets", false, func(snapshot, target string) error {
-			_, err := mergeFirewallBucketsFromSnapshot(snapshot, target)
-			return err
-		}},
-		{"merge into a damaged target", true, func(snapshot, target string) error {
-			_, err := mergeFirewallBucketsFromSnapshot(snapshot, target)
-			return err
-		}},
 		{"read ledger position", false, func(snapshot, _ string) error {
 			_, _, err := readLedgerPosition(snapshot, true)
 			return err

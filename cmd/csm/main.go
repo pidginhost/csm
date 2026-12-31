@@ -512,11 +512,13 @@ func runDaemon() {
 	// Reclaim bbolt slack before opening the db for the daemon. The daemon
 	// process lock is already held, but no daemon bbolt handle is open yet.
 	// Non-fatal: on any error the daemon continues with the un-compacted db.
-	if res, cerr := maybeCompactStateAtStartup(cfg); cerr != nil {
+	compacted, cerr := maybeCompactStateAtStartup(cfg)
+	if cerr != nil {
 		fmt.Fprintf(os.Stderr, "state: startup compaction skipped: %v\n", cerr)
-	} else if res != nil && res.Replaced {
-		fmt.Fprintf(os.Stderr, "state: compacted bbolt db %d -> %d bytes (%d reclaimed)\n",
-			res.SrcSize, res.DstSize, res.Reclaim)
+	}
+	for _, res := range compacted {
+		fmt.Fprintf(os.Stderr, "state: compacted %s %d -> %d bytes (%d reclaimed)\n",
+			filepath.Base(res.DstPath), res.SrcSize, res.DstSize, res.Reclaim)
 	}
 
 	if storeErr := ensureGlobalStore(cfg); storeErr != nil {
