@@ -1,0 +1,357 @@
+package store
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/firewall/statetest"
+	csmlog "github.com/pidginhost/csm/internal/log"
+	bolt "go.etcd.io/bbolt"
+)
+
+func dirNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func readStateCopy(t *testing.T, dir string) (firewall.FirewallState, *firewall.CopyStamp) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, ours, err := firewall.DecodeStateFile(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state, ours
+}
+
+func readLeaseCopy(t *testing.T, dir string) (firewall.LeaseCheckpoint, *firewall.CopyStamp) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, "lease.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ck, ours, err := firewall.DecodeLeaseFile(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ck, ours
+}
+
+// captureStderr returns what run logs.
+func captureStderr(t *testing.T, run func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Stderr
+	os.Stderr = w
+	csmlog.Init()
+	out := make(chan string)
+	go func() { data, _ := io.ReadAll(r); out <- string(data) }()
+	func() {
+		defer func() { os.Stderr = previous; csmlog.Init(); _ = w.Close() }()
+		run()
+	}()
+	return <-out
+}
+
+func TestEveryChangeIsCopied(t *testing.T) {
+	dir := t.TempDir()
+	d := openTestJournal(t, dir)
+	clock := firewall.LeaseCheckpoint{Lease: time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC), BootID: "boot"}
+	// The clock waits for the first rows: a stamp names the store.
+	if err := d.SaveLeaseCheckpoint(clock); err != nil {
+		t.Fatal(err)
+	}
+	if names := dirNames(t, dir); !slices.Equal(names, []string{FirewallJournalName}) {
+		t.Fatalf("files before any rows: %v", names)
+	}
+	next := statetest.Sample()
+	for rev, state := range []firewall.FirewallState{statetest.Sample(), {}, next} {
+		if _, err := d.ReplaceFirewallState(uint64(rev), state); err != nil {
+			t.Fatal(err)
+		}
+		got, ours := readStateCopy(t, dir)
+		if ours == nil || ours.Store != d.StoreID() || ours.Revision != uint64(rev+1) || !reflect.DeepEqual(got, state) {
+			t.Fatalf("copy of revision %d: %+v, %+v", rev+1, ours, got)
+		}
+		if ck, stamp := readLeaseCopy(t, dir); ck != clock || stamp == nil || stamp.Store != d.StoreID() {
+			t.Fatalf("clock copy = %+v, %+v", ck, stamp)
+		}
+	}
+	clock.Lease = clock.Lease.Add(time.Hour)
+	if err := d.SaveLeaseCheckpoint(clock); err != nil {
+		t.Fatal(err)
+	}
+	if ck, stamp := readLeaseCopy(t, dir); ck != clock || stamp == nil || stamp.Revision != 3 {
+		t.Fatalf("clock copy = %+v, %+v", ck, stamp)
+	}
+	for _, name := range []string{"state.json", "lease.json"} {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s: %v, %v", name, info, err)
+		}
+	}
+}
+
+// blockFile makes writing dir/name fail, also for root.
+func blockFile(t *testing.T, dir, name string) (unblock func()) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "in the way"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestFailedCopyKeepsTheChange(t *testing.T) {
+	dir := t.TempDir()
+	d := openTestJournal(t, dir)
+	clock := firewall.LeaseCheckpoint{Lease: time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC), BootID: "boot"}
+	if _, err := d.ReplaceFirewallState(0, statetest.Sample()); err != nil {
+		t.Fatal(err)
+	}
+	unblock := blockFile(t, dir, "state.json")
+	next := statetest.Sample()
+	next.Blocked[1].Reason = "a private reason"
+	logged := captureStderr(t, func() {
+		for rev := uint64(1); rev < 4; rev++ {
+			if got, err := d.ReplaceFirewallState(rev, next); err != nil || got != rev+1 {
+				t.Errorf("replace = %d, %v", got, err)
+			}
+			if err := d.SaveLeaseCheckpoint(clock); err != nil {
+				t.Error(err)
+			}
+			if err := d.CopyError(); err == nil {
+				t.Error("a failed copy is not reported")
+			}
+			if err := d.RefreshCopy(); err == nil {
+				t.Error("a blocked refresh reported success")
+			}
+		}
+	})
+	if n := strings.Count(logged, "\n"); n != 1 || strings.Contains(logged, "private") || strings.Contains(logged, "192.0.2.") {
+		t.Fatalf("logged %d lines:\n%s", n, logged)
+	}
+	if got, rev, err := d.ReadFirewallState(); err != nil || rev != 4 || !reflect.DeepEqual(got, next) {
+		t.Fatalf("rows = %+v, %d, %v", got, rev, err)
+	}
+	unblock()
+	if err := d.RefreshCopy(); err != nil || d.CopyError() != nil {
+		t.Fatalf("refresh = %v, %v", err, d.CopyError())
+	}
+	if got, ours := readStateCopy(t, dir); ours == nil || ours.Revision != 4 || !reflect.DeepEqual(got, next) {
+		t.Fatalf("copy = %+v, %+v", ours, got)
+	}
+	// The next failure is news again.
+	unblock = blockFile(t, dir, "lease.json")
+	logged = captureStderr(t, func() {
+		if err := d.SaveLeaseCheckpoint(clock); err != nil {
+			t.Error(err)
+		}
+		// Copying the rows does not make the clock copy current.
+		if _, err := d.ReplaceFirewallState(4, next); err != nil {
+			t.Error(err)
+		}
+	})
+	if strings.Count(logged, "\n") != 1 || d.CopyError() == nil {
+		t.Fatalf("copy error %v, logged %q", d.CopyError(), logged)
+	}
+	unblock()
+	if err := d.SaveLeaseCheckpoint(clock); err != nil || d.CopyError() != nil {
+		t.Fatalf("clock saved: %v, %v", err, d.CopyError())
+	}
+	if names := dirNames(t, dir); !slices.Equal(names, []string{FirewallJournalName, "lease.json", "state.json"}) {
+		t.Fatalf("left behind: %v", names)
+	}
+}
+
+func TestThousandChangesLeaveOneCopy(t *testing.T) {
+	dir := t.TempDir()
+	d := openTestJournal(t, dir)
+	state := statetest.Sample()
+	logged := captureStderr(t, func() {
+		for i := range 1000 {
+			state.Allowed[0].Port = i + 1
+			if _, err := d.ReplaceFirewallState(uint64(i), state); err != nil {
+				t.Error(err)
+				return
+			}
+			if err := d.SaveLeaseCheckpoint(firewall.LeaseCheckpoint{Lease: time.Unix(int64(i+1), 0).UTC(), BootID: "boot"}); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	if logged != "" {
+		t.Fatalf("logged %q", logged)
+	}
+	if names := dirNames(t, dir); !slices.Equal(names, []string{FirewallJournalName, "lease.json", "state.json"}) {
+		t.Fatalf("files: %v", names)
+	}
+}
+
+func TestFullDiskRefusesTheChange(t *testing.T) {
+	dir := t.TempDir()
+	d := openTestJournal(t, dir)
+	if _, err := d.ReplaceFirewallState(0, statetest.Sample()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	limited, err := bolt.Open(filepath.Join(dir, FirewallJournalName), 0o600, &bolt.Options{MaxSize: 1024 * 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.db = limited
+	before, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := statetest.Sample()
+	next.PortAllowed[0].Reason = strings.Repeat("x", 2*1024*1024)
+	if rev, replaceErr := d.ReplaceFirewallState(1, next); replaceErr == nil || rev != 0 {
+		t.Fatalf("replace = %d, %v", rev, replaceErr)
+	}
+	after, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("copy changed: %v", err)
+	}
+	if got, rev, err := d.ReadFirewallState(); err != nil || rev != 1 || !reflect.DeepEqual(got, statetest.Sample()) {
+		t.Fatalf("rows = %+v, %d, %v", got, rev, err)
+	}
+	if names := dirNames(t, dir); !slices.Equal(names, []string{FirewallJournalName, "state.json"}) {
+		t.Fatalf("files: %v", names)
+	}
+}
+
+// The commit can be on disk although it was reported as failed.
+func TestCopyIsBehindAfterAnUncertainCommit(t *testing.T) {
+	dir := t.TempDir()
+	d := openTestJournal(t, dir)
+	if _, err := d.ReplaceFirewallState(0, firewall.FirewallState{}); err != nil {
+		t.Fatal(err)
+	}
+	previous := boltUpdate
+	t.Cleanup(func() { boltUpdate = previous })
+	boltUpdate = func(b *bolt.DB, fn func(*bolt.Tx) error) error {
+		return errors.Join(b.Update(fn), errors.New("final sync failed"))
+	}
+	if _, err := d.ReplaceFirewallState(1, statetest.Sample()); !errors.Is(err, firewall.ErrStateCommitUncertain) {
+		t.Fatalf("replace = %v", err)
+	}
+	boltUpdate = previous
+	if d.CopyError() == nil {
+		t.Fatal("the copy may be behind and nothing says so")
+	}
+	if err := d.RefreshCopy(); err != nil || d.CopyError() != nil {
+		t.Fatalf("refresh = %v, %v", err, d.CopyError())
+	}
+	if got, ours := readStateCopy(t, dir); ours == nil || ours.Revision != 2 || !reflect.DeepEqual(got, statetest.Sample()) {
+		t.Fatalf("copy = %+v, %+v", ours, got)
+	}
+}
+
+func TestRefreshCopyWithoutRowsWritesNothing(t *testing.T) {
+	dir := t.TempDir()
+	d := openTestJournal(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"blocked":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RefreshCopy(); err != nil {
+		t.Fatal(err)
+	}
+	// Rows of an older version that were not taken over yet.
+	if data, err := os.ReadFile(filepath.Join(dir, "state.json")); err != nil || string(data) != `{"blocked":[]}` {
+		t.Fatalf("state.json = %q, %v", data, err)
+	}
+}
+
+func TestRefreshCopyWritesAMissingCopy(t *testing.T) {
+	dir := t.TempDir()
+	d := openTestJournal(t, dir)
+	if _, err := d.ReplaceFirewallState(0, statetest.Sample()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "state.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RefreshCopy(); err != nil {
+		t.Fatal(err)
+	}
+	if got, ours := readStateCopy(t, dir); ours == nil || !reflect.DeepEqual(got, statetest.Sample()) {
+		t.Fatalf("copy = %+v, %+v", ours, got)
+	}
+}
+
+func TestCopyIsBehindAfterAFailedClockSave(t *testing.T) {
+	d := openTestJournal(t, t.TempDir())
+	if _, err := d.ReplaceFirewallState(0, firewall.FirewallState{}); err != nil {
+		t.Fatal(err)
+	}
+	previous := boltUpdate
+	t.Cleanup(func() { boltUpdate = previous })
+	boltUpdate = func(b *bolt.DB, fn func(*bolt.Tx) error) error {
+		return errors.Join(b.Update(fn), errors.New("final sync failed"))
+	}
+	if err := d.SaveLeaseCheckpoint(firewall.LeaseCheckpoint{Lease: time.Unix(1, 0).UTC(), BootID: "boot"}); err == nil {
+		t.Fatal("a failed save reported success")
+	}
+	boltUpdate = previous
+	if d.CopyError() == nil {
+		t.Fatal("the clock copy may be behind and nothing says so")
+	}
+	if err := d.RefreshCopy(); err != nil || d.CopyError() != nil {
+		t.Fatalf("refresh = %v, %v", err, d.CopyError())
+	}
+}
+
+func TestRefreshCopyReadsBackWhatItWrote(t *testing.T) {
+	d := openTestJournal(t, t.TempDir())
+	if _, err := d.ReplaceFirewallState(0, statetest.Sample()); err != nil {
+		t.Fatal(err)
+	}
+	previous := readFirewallCopy
+	t.Cleanup(func() { readFirewallCopy = previous })
+	readFirewallCopy = func(path string) ([]byte, error) {
+		data, err := os.ReadFile(path)
+		return data[:len(data)/2], err
+	}
+	if err := d.RefreshCopy(); err == nil || d.CopyError() == nil {
+		t.Fatalf("a cut copy passed: %v, %v", err, d.CopyError())
+	}
+	readFirewallCopy = previous
+	if err := d.RefreshCopy(); err != nil || d.CopyError() != nil {
+		t.Fatalf("refresh = %v, %v", err, d.CopyError())
+	}
+}

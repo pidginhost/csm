@@ -118,7 +118,8 @@ func (j *FirewallDB) committedLocked() (*firewallRows, error) {
 }
 
 // ReplaceFirewallState writes only the rows that differ from the last
-// committed ones, with the new revision, in one transaction.
+// committed ones, with the new revision, in one transaction. The copy for
+// older versions follows; the change stands even if that fails.
 func (j *FirewallDB) ReplaceFirewallState(expectedRevision uint64, state firewall.FirewallState) (revision uint64, err error) {
 	defer func() { recordFirewallWriteError(err) }()
 	j.rowsMu.Lock()
@@ -177,11 +178,18 @@ func (j *FirewallDB) ReplaceFirewallState(expectedRevision uint64, state firewal
 		}
 		return b.Put(firewallMetaKey, meta)
 	})
+	if errors.Is(err, firewall.ErrStateCommitUncertain) {
+		copies := j.copies
+		copies.state = err
+		_ = j.setCopiesLocked(copies)
+	}
 	if err != nil {
 		return 0, err
 	}
 	committed = true
 	j.rows.Store(next)
+	// The first rows also name the store for a clock saved before them.
+	_ = j.copyLocked(expectedRevision == 0, true, false)
 	return next.meta.Revision, nil
 }
 
@@ -458,16 +466,27 @@ func (j *FirewallDB) SaveLeaseCheckpoint(ck firewall.LeaseCheckpoint) error {
 	if err != nil {
 		return err
 	}
-	return boltUpdate(j.db, func(tx *bolt.Tx) error {
-		if err := checkFirewallFormat(tx); err != nil {
-			return err
+	j.rowsMu.Lock()
+	defer j.rowsMu.Unlock()
+	err = boltUpdate(j.db, func(tx *bolt.Tx) error {
+		if formatErr := checkFirewallFormat(tx); formatErr != nil {
+			return formatErr
 		}
-		b, err := tx.CreateBucketIfNotExists(firewallMetaBucket)
-		if err != nil {
-			return err
+		b, bucketErr := tx.CreateBucketIfNotExists(firewallMetaBucket)
+		if bucketErr != nil {
+			return bucketErr
 		}
 		return b.Put(firewallLeaseKey, rowValue(firewallLeaseKey, content))
 	})
+	if err != nil {
+		// It may be on disk all the same.
+		copies := j.copies
+		copies.lease = err
+		_ = j.setCopiesLocked(copies)
+		return err
+	}
+	_ = j.copyLocked(true, false, false)
+	return nil
 }
 
 // checkFirewallFormat refuses a newer database. The clock does not depend on

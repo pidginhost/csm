@@ -279,6 +279,7 @@ var nonFirewallReferences = firewallExclusions{
 	"internal/store/archive.go:firewallStatePath":                         {firewallStateRef: {1, "archive member name"}},
 	"internal/store/archive.go:installArchiveFile":                        {firewallStateWriteRef: {1, "reject a second copy"}},
 	"internal/store/archive.go:openFirewallRows":                          {firewallStateWriteRef: {1, "open saved rows read-only for export"}},
+	"internal/store/firewall_copy.go:firewallStateCopy":                   {firewallStateRef: {1, "copy for older versions, written after the saved rows"}},
 	"internal/store/firewall_journal.go:ArchiveJournalSource":             {firewallStateRef: {1, "reject an archive over the saved rows"}},
 	"internal/webui/api.go:Server.apiBlockedIPs":                          {firewallStateRef: {1, "read saved blocks"}},
 	"internal/checks/firewall.go:CheckFirewall": {

@@ -42,8 +42,10 @@ var (
 // in one root-only file, so a fault in it cannot reach csm.db.
 type FirewallDB struct {
 	db     *bolt.DB
-	rowsMu sync.Mutex // one change of the rows at a time
+	dir    string     // where the copies go; empty for an archive's database
+	rowsMu sync.Mutex // one change of the rows or the copies at a time
 	rows   atomic.Pointer[firewallRows]
+	copies firewallCopies
 }
 
 var _ firewall.Journal = (*FirewallDB)(nil)

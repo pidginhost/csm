@@ -44,6 +44,7 @@ func OpenFirewallDB(dir string) (j *FirewallDB, setAside string, err error) {
 	if err = root.Sync(); err != nil {
 		return nil, setAside, errors.Join(err, j.Close())
 	}
+	j.dir = dir
 	return j, setAside, nil
 }
 
