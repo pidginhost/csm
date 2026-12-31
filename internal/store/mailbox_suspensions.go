@@ -125,20 +125,35 @@ func (db *DB) GetMailboxSuspension(id string) (MailboxSuspension, bool, error) {
 }
 
 // ListMailboxSuspensions returns every stored suspension, newest first.
+// On a decode error it still returns readable rows for log replay. A
+// damaged release date is zero, distinct from an open suspension (nil).
 func (db *DB) ListMailboxSuspensions() ([]MailboxSuspension, error) {
 	var out []MailboxSuspension
+	var damaged error
 	err := db.bolt.View(func(tx *bolt.Tx) error {
 		return tx.Bucket([]byte(mailboxSuspensionsBucket)).ForEach(func(k, v []byte) error {
 			var s MailboxSuspension
-			if err := json.Unmarshal(v, &s); err != nil {
-				return fmt.Errorf("mailbox suspension %s: %w", k, err)
+			if err := json.Unmarshal(v, &s); err == nil {
+				out = append(out, s)
+				return nil
+			} else if damaged == nil {
+				damaged = fmt.Errorf("mailbox suspension %s: %w", k, err)
 			}
-			out = append(out, s)
+			// Read the whole row again without the date. Unmarshal may
+			// have stopped before the actor or even the subject.
+			var rest struct {
+				MailboxSuspension
+				ReleasedAt json.RawMessage `json:"released_at"`
+			}
+			if json.Unmarshal(v, &rest) == nil && len(rest.ReleasedAt) > 0 {
+				rest.MailboxSuspension.ReleasedAt = &time.Time{}
+				out = append(out, rest.MailboxSuspension)
+			}
 			return nil
 		})
 	})
 	sort.SliceStable(out, func(i, j int) bool { return out[i].SuspendedAt.After(out[j].SuspendedAt) })
-	return out, err
+	return out, errors.Join(err, damaged)
 }
 
 // MarkMailboxSuspensionReleased commits the cleaned profiles, ledger cutoff

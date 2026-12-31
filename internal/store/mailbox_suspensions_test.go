@@ -1,11 +1,14 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"regexp"
 	"testing"
 	"time"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 func TestMailboxSuspensionIDStableAndCaseFolded(t *testing.T) {
@@ -90,6 +93,47 @@ func TestListMailboxSuspensionsNewestFirst(t *testing.T) {
 	}
 	if want := []string{"c@example.com", "b@example.com", "a@example.com"}; !reflect.DeepEqual(subjects, want) {
 		t.Fatalf("order = %v, want %v", subjects, want)
+	}
+}
+
+func TestListMailboxSuspensionsDamagedRelease(t *testing.T) {
+	db := openTestDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	released := testSuspension("alice@example.com", now)
+	released.ReleasedBy = "admin"
+	other := testSuspension("bob@example.com", now.Add(-time.Hour))
+	if err := db.PutMailboxSuspension(other); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(struct {
+		MailboxSuspension
+		ReleasedAt string `json:"released_at"`
+	}{released, "damaged"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.bolt.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(mailboxSuspensionsBucket))
+		if putErr := b.Put([]byte("!"), []byte("{")); putErr != nil {
+			return putErr
+		}
+		return b.Put([]byte(released.ID), data)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.ListMailboxSuspensions()
+	if err == nil {
+		t.Fatal("listing damaged suspensions succeeded")
+	}
+	// Only log replay can use the partial results. A damaged release
+	// must still be distinguishable from an open suspension.
+	released.ReleasedAt = &time.Time{}
+	if !reflect.DeepEqual(got, []MailboxSuspension{released, other}) {
+		t.Fatalf("readable suspension data = %+v", got)
+	}
+	if _, _, err := db.GetMailboxSuspension(released.ID); err == nil {
+		t.Fatal("a damaged release became available for server changes")
 	}
 }
 
