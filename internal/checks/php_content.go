@@ -2626,16 +2626,18 @@ func analyzePHPWindows(path string, f io.ReaderAt, head, tail []byte, tailOffset
 		// The skipped bytes may close a quote or comment that starts in the
 		// head. Score windows independently so head parser state cannot hide
 		// executable tail code we did read.
-		result := analyzePHPCode(path, phpCodeOnly(string(head)), readOK)
-		judge := func(source string) phpAnalysisResult {
-			return unprovenPHPTail(analyzePHPCode(path, phpCodeOnly(source), readOK))
+		headResult := analyzePHPCode(path, phpCodeOnly(string(head)), readOK)
+		result := headResult
+		sources, proven := phpTailSources(f, string(tail), tailOffset)
+		for _, source := range sources {
+			tailResult := unprovenPHPTail(analyzePHPCode(path, phpCodeOnly(source), readOK))
+			proven = proven && mergePHPAnalysisResults(headResult, tailResult).severity == alert.Critical
+			result = mergePHPAnalysisResults(result, tailResult)
 		}
-		source, guesses := phpTailSources(f, string(tail), tailOffset)
-		if source != "" {
-			result = mergePHPAnalysisResults(result, judge(source))
-		}
-		for _, guess := range guesses {
-			result = addPHPGuess(result, judge(guess))
+		// Critical can quarantine the file, so one reading that may be wrong
+		// does not raise it to that.
+		if result.severity == alert.Critical && headResult.severity != alert.Critical && !proven {
+			return suspiciousPHPResult(result.indicators, result.readOK)
 		}
 		return result
 	}
@@ -2661,16 +2663,6 @@ func mergePHPAnalysisResults(results ...phpAnalysisResult) phpAnalysisResult {
 		}
 	}
 	return phpAnalysisFromIndicators(indicators, readOK)
-}
-
-// addPHPGuess adds what a possibly wrong reading of the tail shows. Critical
-// can quarantine the file, so a guess never raises it to that.
-func addPHPGuess(result, guess phpAnalysisResult) phpAnalysisResult {
-	merged := mergePHPAnalysisResults(result, guess)
-	if merged.severity == alert.Critical && result.severity != alert.Critical {
-		return suspiciousPHPResult(merged.indicators, merged.readOK)
-	}
-	return merged
 }
 
 func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {

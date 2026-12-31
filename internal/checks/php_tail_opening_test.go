@@ -108,25 +108,40 @@ func TestPHPTailBehindTheReadLimitStaysHigh(t *testing.T) {
 	}
 }
 
-// "<?" alone opens PHP only on some servers. The tail must not hide in a
-// comment that the other servers print as text.
-func TestPHPTailIsReadWithAndWithoutShortTags(t *testing.T) {
+// Servers do not agree on these openings. The tail must not hide in what one
+// of them reads as text, and Critical needs all of them to see the shell.
+func TestPHPTailIsReadAsEachServerDoes(t *testing.T) {
 	for name, tc := range map[string]struct {
 		open     string
 		severity alert.Severity
 	}{
-		"comment only with short tags": {"?><? /* ", alert.High},
-		"same code either way":         {"?><?xml version='1.0'?><?php ", alert.Critical},
-		"code only with short tags":    {"?><? ", alert.Critical},
+		"text without short tags":        {"?><? ", alert.High},
+		"comment with short tags":        {"?><? /* ?><?php ", alert.High},
+		"no tag without short tags":      {"?><?php\f/* ?><?php ", alert.High},
+		"code with and without them":     {"?><?xml version='1.0'?><?php ", alert.Critical},
+		"string since PHP 8":             {"#['\n", alert.High},
+		"attribute":                      {"#[A('x')]\n", alert.Critical},
+		"string since PHP 7.3":           {"$s = <<<A\n A it's\nA;\n", alert.High},
+		"heredoc until PHP 7.2":          {"f(<<<A\nx\nA, 1);\n", alert.High},
+		"heredoc closed for all of them": {"$s = <<<A\n A its\nA;\n", alert.Critical},
+		"all at once":                    {"#[' ?><? /* ?><?php $s = <<<A\n A it's\nA;\n", alert.High},
 	} {
-		tag := ""
-		if tc.severity == alert.High {
-			tag = "<?php "
-		}
-		src := "<?php\n" + tc.open + strings.Repeat(" ", phpContentReadSize+phpContentTailSize) + tag + tailRequestShell
-		if got := analyzePHPString(t, src); got.severity != tc.severity {
+		src := "<?php\n" + tc.open + strings.Repeat(" ", phpContentReadSize+phpContentTailSize) + tailRequestShell
+		got := analyzePHPString(t, src)
+		// The other rule for this shell reads strings and comments too.
+		found := slices.Contains(got.indicators, "eval() directly wrapping encoding/compression function")
+		if !found || got.severity != tc.severity {
 			t.Errorf("%s: %v %q, want %v", name, got.severity, got.indicators, tc.severity)
 		}
+	}
+}
+
+// All readings of a file share one limit.
+func TestPHPTailReadingsAreBoundedTogether(t *testing.T) {
+	file := &phpFilledFile{start: "<?php ?><? /* */ #[A] ?><?php ", end: tailRequestShell, fill: ' ', size: phpTailLexBytes * 3 / 4}
+	got := analyzePHPContentReaderAt("", file, file.size)
+	if limit := int64(phpContentReadSize + phpContentTailSize + phpTailLexBytes); got.severity != alert.High || file.read > limit {
+		t.Errorf("severity %v, read %d bytes, want High and at most %d", got.severity, file.read, limit)
 	}
 }
 
@@ -137,11 +152,11 @@ func TestPHPTailOpeningGivesUp(t *testing.T) {
 		"label":   "<?php <<<" + strings.Repeat("A", phpLexLookahead) + "\n" + pad,
 		"spaces":  "<?php <<<" + pad + pad,
 	} {
-		if _, _, ok := phpTailOpening(strings.NewReader(src), int64(len(src)), true); ok {
+		if _, _, ok := phpTailOpening(strings.NewReader(src), int64(len(src)), 0); ok {
 			t.Errorf("%s: want no opening", name)
 		}
 	}
-	if _, _, ok := phpTailOpening(strings.NewReader("<?php "), 7, true); ok {
+	if _, _, ok := phpTailOpening(strings.NewReader("<?php "), 7, 0); ok {
 		t.Error("short file: want no opening")
 	}
 	src := "<?php $s = " + strings.Repeat(`"{$a[`, phpLexDepth) + strings.Repeat("1", 2*phpContentReadSize) +
@@ -157,7 +172,7 @@ func checkPHPTailOpenings(t *testing.T, src string) {
 	t.Helper()
 	regions, code := phpCodeRegions(src), stripPHPCommentsFromCode(phpCodeRegions(src))
 	for cut := range len(src) + 1 {
-		opening, _, ok := phpTailOpening(strings.NewReader(src), int64(cut), true)
+		opening, _, ok := phpTailOpening(strings.NewReader(src), int64(cut), 0)
 		if !ok {
 			t.Fatalf("%q at %d: no opening", src, cut)
 		}
@@ -186,8 +201,14 @@ func FuzzPHPTailOpening(f *testing.F) {
 		f.Add(src)
 	}
 	f.Fuzz(func(t *testing.T, src string) {
-		if len(src) <= 512 {
-			checkPHPTailOpenings(t, src)
+		if len(src) > 512 {
+			return
+		}
+		checkPHPTailOpenings(t, src)
+		for dialect := range phpDialects {
+			if _, _, ok := phpTailOpening(strings.NewReader(src), int64(len(src)), dialect); !ok {
+				t.Errorf("%q, dialect %d: no opening", src, dialect)
+			}
 		}
 	})
 }
@@ -197,7 +218,7 @@ func TestPHPTailOpeningAcrossChunks(t *testing.T) {
 	const text = "$a = \"it's {$b['\"']}\"; <<<AB\n ABC '\n  AB; /* ' */ // \"\n#[A] ?>'<?php\n"
 	for shift := range len(text) {
 		src := "<?php " + strings.Repeat(" ", phpLexChunk-shift) + text + strings.Repeat(" ", phpLexLookahead) + "'"
-		opening, _, ok := phpTailOpening(strings.NewReader(src), int64(len(src)), true)
+		opening, _, ok := phpTailOpening(strings.NewReader(src), int64(len(src)), 0)
 		if !ok || opening != "<?php\n'" {
 			t.Errorf("shift %d: opening %q, %t", shift, opening, ok)
 		}
@@ -216,7 +237,7 @@ func TestPHPTailOpeningCostIsBounded(t *testing.T) {
 		src := bytes.Repeat([]byte(shape), size/len(shape))
 		copy(src, "<?php ")
 		start := time.Now()
-		if _, _, ok := phpTailOpening(bytes.NewReader(src), int64(len(src)), true); !ok {
+		if _, _, ok := phpTailOpening(bytes.NewReader(src), int64(len(src)), 0); !ok {
 			t.Errorf("%q: no opening", shape)
 		}
 		took := time.Since(start)

@@ -3,17 +3,29 @@ package checks
 import (
 	"errors"
 	"io"
+	"slices"
 	"strings"
 )
 
 const (
-	// phpTailLexBytes bounds what is read to learn how the tail of a large
-	// file opens. Past it the tail is judged by guesses.
+	// phpTailLexBytes bounds what is read in all to learn how the tail of a
+	// large file opens. Past it the tail is judged by guesses.
 	phpTailLexBytes = 64 << 20
 	phpLexChunk     = 64 << 10
 	// phpLexLookahead is the longest heredoc opener the lexer follows.
 	phpLexLookahead = 4 << 10
 	phpLexDepth     = 256
+)
+
+// phpDialect says how a server reads PHP. The zero value is PHP 7.3 or later
+// with short tags, with "#[" as in PHP 8.
+type phpDialect uint8
+
+const (
+	phpNoShortTags  phpDialect = 1 << iota // "<?" alone is text
+	phpHashComment                         // "#[" opens a comment, until PHP 7.4
+	phpPlainHeredoc                        // a heredoc label closes only alone on its line, until PHP 7.2
+	phpDialects
 )
 
 // Lexer modes. A quote is its own mode.
@@ -31,11 +43,11 @@ const (
 // lines of the open heredocs, so a file of any size needs the same memory. It
 // must read PHP as phpCodeRegions and skipPHPNested do.
 type phpLexer struct {
-	modes         []byte       // innermost last
-	heredocs      []phpHeredoc // innermost last
-	lineStart     bool         // only spaces so far on this heredoc line
-	shortTags     bool         // "<?" alone opens PHP
-	shortTagFound bool
+	modes     []byte       // innermost last
+	heredocs  []phpHeredoc // innermost last
+	lineStart bool         // only spaces so far on this heredoc line
+	dialect   phpDialect
+	seen      phpDialect // dialects that read this file differently
 }
 
 type phpHeredoc struct{ opener, label string }
@@ -70,8 +82,8 @@ func (l *phpLexer) lexToken(code string, i int) (token phpLexToken, ok bool) {
 		case strings.HasPrefix(rest, "<?="):
 			return phpLexToken{width: 3, push: phpModeCode}, true
 		default:
-			l.shortTagFound = true
-			if l.shortTags {
+			l.seen |= phpNoShortTags
+			if l.dialect&phpNoShortTags == 0 {
 				return phpLexToken{width: 2, push: phpModeCode}, true
 			}
 		}
@@ -80,7 +92,7 @@ func (l *phpLexer) lexToken(code string, i int) (token phpLexToken, ok bool) {
 		switch {
 		case heredoc && (rest[0] == '\n' || rest[0] == '\r' || l.lineStart && (rest[0] == ' ' || rest[0] == '\t')):
 			return phpLexToken{width: 1, lineStart: true}, true
-		case heredoc && l.lineStart && phpHeredocClose(rest, 0, l.heredocs[len(l.heredocs)-1].label) >= 0:
+		case heredoc && l.lineStart && l.closesHeredoc(code, i):
 			return phpLexToken{width: len(l.heredocs[len(l.heredocs)-1].label), pop: true}, true
 		case !heredoc && rest[0] == mode:
 			return phpLexToken{width: 1, pop: true}, true
@@ -101,6 +113,9 @@ func (l *phpLexer) lexToken(code string, i int) (token phpLexToken, ok bool) {
 			return phpLexToken{width: 2, pop: true}, true
 		}
 	default:
+		if strings.HasPrefix(rest, "#[") {
+			l.seen |= phpHashComment
+		}
 		if strings.HasPrefix(rest, "<<<") {
 			end := 3
 			for end < len(rest) && (strings.IndexByte(" \t'\"", rest[end]) >= 0 || isPHPNameByte(rest[end])) {
@@ -122,7 +137,7 @@ func (l *phpLexer) lexToken(code string, i int) (token phpLexToken, ok bool) {
 			return phpLexToken{width: 1, push: rest[0]}, true
 		case strings.HasPrefix(rest, "/*"):
 			return phpLexToken{width: 2, push: phpModeBlockComment}, true
-		case isPHPLineCommentStart(code, i):
+		case isPHPLineCommentStart(code, i) || rest[0] == '#' && l.dialect&phpHashComment != 0:
 			return phpLexToken{width: 1, push: phpModeLineComment}, true
 		case mode == phpModeCode && strings.HasPrefix(rest, "?>"):
 			return phpLexToken{width: 2, pop: true}, true
@@ -137,6 +152,21 @@ func (l *phpLexer) lexToken(code string, i int) (token phpLexToken, ok bool) {
 		width++
 	}
 	return phpLexToken{width: width}, true
+}
+
+// closesHeredoc reports whether the innermost heredoc ends with the word at i,
+// the first one on its line.
+func (l *phpLexer) closesHeredoc(code string, i int) bool {
+	end := phpHeredocClose(code, i, l.heredocs[len(l.heredocs)-1].label)
+	if end < 0 {
+		return false
+	}
+	rest := strings.TrimPrefix(code[end:], ";")
+	if code[i-1] != ' ' && code[i-1] != '\t' && (rest == "" || rest[0] == '\n' || rest[0] == '\r') {
+		return true
+	}
+	l.seen |= phpPlainHeredoc
+	return l.dialect&phpPlainHeredoc == 0
 }
 
 // opening returns source that brings a lexer to this state.
@@ -174,29 +204,29 @@ func (l *phpLexer) opening() string {
 // phpTailOpening reads f up to offset and returns source to put before the
 // bytes there, so that they read as in the whole file. It ends with the start
 // of a token that offset cuts.
-func phpTailOpening(f io.ReaderAt, offset int64, shortTags bool) (opening string, shortTagFound, ok bool) {
+func phpTailOpening(f io.ReaderAt, offset int64, dialect phpDialect) (opening string, seen phpDialect, ok bool) {
 	src := io.NewSectionReader(f, 0, offset+phpLexLookahead)
 	chunk := make([]byte, phpLexChunk)
-	l := phpLexer{modes: []byte{phpModeHTML}, shortTags: shortTags}
+	l := phpLexer{modes: []byte{phpModeHTML}, dialect: dialect}
 	code, i, ended := "", 0, false
 	for left := offset; ; {
 		if !ended && len(code)-i < phpLexLookahead {
 			n, err := io.ReadFull(src, chunk)
 			ended = err != nil
 			if ended && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-				return "", false, false
+				return "", 0, false
 			}
 			// The bytes before "<<<" matter too.
 			from := max(i-3, 0)
 			code, i = code[from:]+string(chunk[:n]), i-from
 		}
 		if left > int64(len(code)-i) && ended {
-			return "", false, false
+			return "", 0, false
 		}
 		var token phpLexToken
 		if left > 0 {
 			if token, ok = l.lexToken(code, i); !ok {
-				return "", false, false
+				return "", 0, false
 			}
 		}
 		if int64(token.width) > left || left == 0 {
@@ -209,7 +239,7 @@ func phpTailOpening(f io.ReaderAt, offset int64, shortTags bool) (opening string
 				}
 				opening += strings.Repeat("<", shifts)
 			}
-			return opening + code[i:i+int(left)], l.shortTagFound, true
+			return opening + code[i:i+int(left)], l.seen, true
 		}
 		if token.pop {
 			if mode := l.modes[len(l.modes)-1]; mode == phpModeHeredoc || mode == phpModeNowdoc {
@@ -219,7 +249,7 @@ func phpTailOpening(f io.ReaderAt, offset int64, shortTags bool) (opening string
 		}
 		if token.push != 0 {
 			if len(l.modes) == phpLexDepth {
-				return "", false, false
+				return "", 0, false
 			}
 			l.modes = append(l.modes, token.push)
 		}
@@ -236,26 +266,37 @@ func phpTailOpening(f io.ReaderAt, offset int64, shortTags bool) (opening string
 var phpTailUnquoted = strings.NewReplacer("'", " ", `"`, " ", "`", " ", "/*", " ", "//", " ", "#", " ",
 	"<<<", " ", "<?php", " ", "<?=", " ", "<?", " ", "?>", ";")
 
-// phpTailSources returns the tail with the text that makes it read as in the
-// whole file, or "" when that is not known. A guess may read text as code.
-func phpTailSources(f io.ReaderAt, tail string, offset int64) (source string, guesses []string) {
-	if offset <= phpTailLexBytes {
-		if opening, shortTag, ok := phpTailOpening(f, offset, true); ok {
-			if !shortTag {
-				return opening + tail, nil
-			}
-			// Many servers do not open PHP at "<?" alone.
-			source = opening + tail
-			if other, _, known := phpTailOpening(f, offset, false); known {
-				if other != opening {
-					guesses = []string{other + tail}
-				}
-				return source, guesses
-			}
+// phpTailSources returns the tail behind each opening that a server can read
+// it with. If one is not known, there are guesses too, which may read text as
+// code.
+func phpTailSources(f io.ReaderAt, tail string, offset int64) (sources []string, known bool) {
+	var openings []string
+	var seen phpDialect
+	left := int64(phpTailLexBytes)
+	for dialect := range phpDialects {
+		if dialect&^seen != 0 {
+			continue
+		}
+		left -= offset
+		if known = left >= 0; !known {
+			break
+		}
+		var opening string
+		var found phpDialect
+		if opening, found, known = phpTailOpening(f, offset, dialect); !known {
+			break
+		}
+		seen |= found
+		if !slices.Contains(openings, opening) {
+			openings = append(openings, opening)
 		}
 	}
-	for _, opening := range []string{"", "<?php\n", "<?php '", `<?php "`, "<?php /*"} {
-		guesses = append(guesses, opening+tail)
+	if !known {
+		openings = append(openings, "", "<?php\n", "<?php '", `<?php "`, "<?php /*")
+		sources = append(sources, "<?php\n"+phpTailUnquoted.Replace(tail))
 	}
-	return source, append(guesses, "<?php\n"+phpTailUnquoted.Replace(tail))
+	for _, opening := range openings {
+		sources = append(sources, opening+tail)
+	}
+	return sources, known
 }
