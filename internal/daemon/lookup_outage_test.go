@@ -7,6 +7,9 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -321,5 +324,189 @@ func TestWebPeerTrustDoesNotWaitForNetworkLookup(t *testing.T) {
 	<-revoked
 	if n := <-done; n != 0 {
 		t.Error("a revoked log raised a forgery alert")
+	}
+}
+
+// A login that came during an outage counts, once the databases answer, as it
+// would have without the outage.
+func TestOutageLoginsAreJudgedAfterRecovery(t *testing.T) {
+	const day = 24 * time.Hour
+	for name, tc := range map[string]struct {
+		logins, sends []travelStep
+		signs         int
+		suspend       bool
+	}{
+		"new country":                   {logins: []travelStep{{"imap", airportIP, 3 * time.Hour}}, signs: 1},
+		"new country, then mail":        {logins: []travelStep{{"imap", airportIP, 3 * time.Hour}}, sends: []travelStep{{"smtp", airportIP, time.Hour}}, signs: 1},
+		"known country":                 {logins: []travelStep{{"imap", homeIP, 3 * time.Hour}}, sends: []travelStep{{"smtp", homeIP, time.Hour}}},
+		"repeated":                      {logins: []travelStep{{"imap", airportIP, 3 * day}, {"imap", airportIP, day}}, signs: 1},
+		"webmail":                       {logins: []travelStep{{"webmail", airportIP, 90 * time.Minute}}, sends: []travelStep{{"webmail send", "", time.Hour}}, signs: 1},
+		"two webmail logins":            {logins: []travelStep{{"webmail", hotelIP, 100 * time.Minute}, {"webmail", airportIP, 90 * time.Minute}}, signs: 2},
+		"satellite":                     {logins: []travelStep{{"imap", satelliteIP, 3 * time.Hour}}},
+		"thief sends from elsewhere":    {logins: []travelStep{{"imap", airportIP, 3 * time.Hour}}, sends: []travelStep{{"smtp", hotelIP, time.Hour}}, signs: 2, suspend: true},
+		"traveller answers after login": {logins: []travelStep{{"imap", airportIP, 20 * time.Hour}, {"imap", hotelIP, 3 * time.Hour}}, sends: []travelStep{{"smtp", hotelIP, time.Hour}}, signs: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			type outcome struct {
+				reports, signs, countries, newSince []string
+				networks, logins                    int
+				webmail                             string
+				suspended                           bool
+			}
+			run := func(outage bool) (o outcome) {
+				db, calls := travelCase(t)
+				down := flakyGeo(t)
+				for _, s := range tc.logins {
+					down[s.ip] = outage
+				}
+				got := travel(t, tc.logins...)
+				if outage && len(got) != 0 {
+					t.Errorf("reported without an answer: %+v", got)
+				}
+				clear(down)
+				got = append(got, travel(t, tc.sends...)...)
+				got = append(got, settleUnplacedLogins(eximAutoHoldConfig())...)
+				for _, f := range got {
+					o.reports = append(o.reports, f.Check+" "+f.Message)
+				}
+				slices.Sort(o.reports)
+				e, err := db.GetMailboxEvidence(travelMailbox)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, s := range e.Signals {
+					o.signs = append(o.signs, s.Kind+" "+s.Key)
+				}
+				slices.Sort(o.signs)
+				h, _ := db.GetGeoHistory(travelMailbox)
+				o.countries, o.newSince = sortedKeys(h.Countries), sortedKeys(h.NewSince)
+				o.networks, o.logins = len(h.Networks), h.LoginCount
+				if h.Webmail != nil {
+					o.webmail = fmt.Sprintf("%s %s %v", h.Webmail.IP, h.Webmail.Country, h.Webmail.New)
+				}
+				o.suspended = len(*calls) > 0
+				if len(unplacedLogins.at) != 0 {
+					t.Errorf("notes left: %+v", unplacedLogins.at)
+				}
+				return o
+			}
+			placed, outage := run(false), run(true)
+			if len(placed.signs) != tc.signs || placed.suspended != tc.suspend {
+				t.Fatalf("without an outage: %+v, want %d signs, suspended %v", placed, tc.signs, tc.suspend)
+			}
+			// The order of a login and a send only changes the wording.
+			placed.reports, outage.reports = reportedChecks(placed.reports), reportedChecks(outage.reports)
+			if !reflect.DeepEqual(placed, outage) {
+				t.Errorf("after an outage\n%+v\nwithout\n%+v", outage, placed)
+			}
+		})
+	}
+}
+
+func reportedChecks(reports []string) []string {
+	var out []string
+	for _, r := range reports {
+		check, _, _ := strings.Cut(r, " ")
+		out = append(out, check)
+	}
+	return out
+}
+
+func TestOutageLoginWaitsForAnAnswer(t *testing.T) {
+	db, _ := travelCase(t)
+	down := flakyGeo(t)
+	down[airportIP] = true
+	travel(t, travelStep{"imap", airportIP, 3 * time.Hour}, travelStep{"imap", airportIP, 2 * time.Hour})
+	cfg := eximAutoHoldConfig()
+	if got := settleUnplacedLogins(cfg); len(got) != 0 || len(unplacedLogins.at) != 1 {
+		t.Errorf("settled without an answer: %+v, notes %+v", got, unplacedLogins.at)
+	}
+	clear(down)
+	at := time.Now()
+	replayClock.Store(&at)
+	t.Cleanup(func() { replayClock.Store(nil) })
+	if got := settleUnplacedLogins(cfg); len(got) != 0 {
+		t.Errorf("judged on the clock of a replayed line: %+v", got)
+	}
+	replayClock.Store(nil)
+	if got := findingsOf(settleUnplacedLogins(cfg), "email_suspicious_geo"); len(got) != 1 {
+		t.Errorf("findings = %+v", got)
+	}
+	if got := settleUnplacedLogins(cfg); len(got) != 0 {
+		t.Errorf("judged twice: %+v", got)
+	}
+	h, _ := db.GetGeoHistory(travelMailbox)
+	if since := time.Since(h.NewSince["TR"]); since < 179*time.Minute || since > 181*time.Minute {
+		t.Errorf("new since %v ago, want the first login", since)
+	}
+}
+
+func TestOutageLoginBeforeAReleaseAddsNothing(t *testing.T) {
+	db, _ := travelCase(t)
+	down := flakyGeo(t)
+	down[airportIP] = true
+	travel(t, travelStep{"imap", airportIP, 3 * time.Hour})
+	if _, err := db.UpdateMailboxEvidence(travelMailbox, func(e *store.MailboxEvidence) {
+		e.ClearedAt = time.Now().Add(-time.Hour)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	clear(down)
+	if got := settleUnplacedLogins(eximAutoHoldConfig()); len(got) != 0 {
+		t.Errorf("reported a login from before the release: %+v", got)
+	}
+	if e, _ := db.GetMailboxEvidence(travelMailbox); len(e.Signals) != 0 {
+		t.Errorf("evidence from before the release: %+v", e.Signals)
+	}
+}
+
+// A line read late at start is only reported, never evidence. An outage at
+// that moment must not turn it into evidence.
+func TestReplayedOutageLoginStaysANotice(t *testing.T) {
+	db, _ := travelCase(t)
+	down := flakyGeo(t)
+	down[airportIP] = true
+	at := time.Now().Add(-3 * time.Hour)
+	replayClock.Store(&at)
+	t.Cleanup(func() { replayClock.Store(nil) })
+	travel(t, travelStep{"imap", airportIP, 3 * time.Hour})
+	replayClock.Store(nil)
+	clear(down)
+	if got := findingsOf(settleUnplacedLogins(eximAutoHoldConfig()), "email_suspicious_geo"); len(got) != 1 {
+		t.Errorf("findings = %+v, want the notice", got)
+	}
+	if e, _ := db.GetMailboxEvidence(travelMailbox); len(e.Signals) != 0 {
+		t.Errorf("an old line became evidence: %+v", e.Signals)
+	}
+}
+
+func TestLoginDuringSettlingIsKept(t *testing.T) {
+	var notes loginNotes
+	now := time.Now()
+	notes.add(travelMailbox, airportIP, now.Add(-time.Hour), false)
+	seen := notes.byMailbox()[travelMailbox]
+	notes.add(travelMailbox, airportIP, now, false)
+	notes.settled(travelMailbox, seen)
+	if len(notes.at) != 1 {
+		t.Error("a login that came while its note was judged was dropped")
+	}
+	notes.settled(travelMailbox, notes.byMailbox()[travelMailbox])
+	if len(notes.at) != 0 {
+		t.Errorf("notes left: %+v", notes.at)
+	}
+}
+
+// A new mailbox has to learn its home before a foreign login can be news.
+func TestOutageLoginsAreJudgedInTheirOrder(t *testing.T) {
+	db, _ := travelCase(t)
+	if err := db.SetGeoHistory(travelMailbox, store.GeoHistory{LoginCount: geoMinLoginCount - 2}); err != nil {
+		t.Fatal(err)
+	}
+	down := flakyGeo(t)
+	down[homeIP], down[airportIP] = true, true
+	travel(t, travelStep{"imap", homeIP, 3 * time.Hour}, travelStep{"imap", airportIP, 2 * time.Hour})
+	clear(down)
+	if got := findingsOf(settleUnplacedLogins(eximAutoHoldConfig()), "email_suspicious_geo"); len(got) != 1 || got[0].SourceIP != airportIP {
+		t.Errorf("findings = %+v, want the login from abroad", got)
 	}
 }

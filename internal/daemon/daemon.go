@@ -3016,6 +3016,10 @@ func (d *Daemon) startLogWatchers() {
 		runSenderProfileMaintenance(d.stopCh)
 	})
 
+	// Judge the mailbox logins that came during a GeoIP outage.
+	d.wg.Add(1)
+	obs.Go("unplaced-logins", d.runUnplacedLogins)
+
 	// Start background purge for SMTP brute-force tracker
 	d.wg.Add(1)
 	obs.Go("smtp-tracker-purge", func() {

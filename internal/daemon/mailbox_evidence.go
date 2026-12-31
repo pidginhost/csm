@@ -59,6 +59,7 @@ const (
 // summary, when set, is the summary-class finding that reports the sign
 // the first time the ledger holds it. Only a direct send (send) can
 // establish a pair. Webmail submissions inherit their login's location.
+// noticeOnly reports the sign without adding it to the ledger.
 type mailboxSignal struct {
 	kind        string
 	key         string
@@ -66,6 +67,7 @@ type mailboxSignal struct {
 	since       time.Time
 	send        bool
 	webmailSend bool
+	noticeOnly  bool
 	detail      string
 	summary     alert.Finding
 	source      *mailResponseSource
@@ -241,7 +243,7 @@ func saveMailboxSignal(db *store.DB, mailbox, addressID string, s mailboxSignal,
 // ledger reaches the compromise score it also suspends the mailbox and
 // returns the one incident finding.
 func observeMailboxSignal(cfg *config.Config, mailbox string, s mailboxSignal) (out []alert.Finding) {
-	if replayTooOldToAct(s.at) {
+	if s.noticeOnly || replayTooOldToAct(s.at) {
 		return s.loginNotice(mailbox)
 	}
 	mailbox = store.MailboxEvidenceKey(mailbox)

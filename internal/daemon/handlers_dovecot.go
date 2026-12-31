@@ -76,8 +76,7 @@ func webmailLogin(line string) (user, ip string, at time.Time, ok bool) {
 // login through a network that hides the country counts as a login, and its
 // first use is an email_unlocated_network notice.
 func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, webmail, record bool) []alert.Finding {
-	db := store.Global()
-	if db == nil {
+	if store.Global() == nil {
 		return nil
 	}
 	var info geoip.Info
@@ -85,6 +84,23 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 	if !skipSourceAddress(ip) && !isInfraIPDaemon(ip, cfg.InfraIPs) {
 		info, network = mailboxLocation(ip)
 	}
+	return judgeMailboxLogin(cfg, mailboxLogin{user: user, ip: ip, at: at, webmail: webmail, record: record}, info, network)
+}
+
+// mailboxLogin is one login to judge. noticeOnly marks one read too late to be
+// evidence.
+type mailboxLogin struct {
+	user, ip                    string
+	at                          time.Time
+	webmail, record, noticeOnly bool
+}
+
+func judgeMailboxLogin(cfg *config.Config, l mailboxLogin, info geoip.Info, network string) []alert.Finding {
+	db := store.Global()
+	if db == nil {
+		return nil
+	}
+	user, ip, at, webmail, record := l.user, l.ip, l.at, l.webmail, l.record
 	country := info.Country
 	now := logNow()
 	if at.After(now) {
@@ -161,7 +177,7 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 		if webmail && (h.Webmail == nil || !at.Before(h.Webmail.At)) {
 			if info.Unavailable {
 				h.Webmail = nil
-			} else if !unplacedLogins.superseded(user, at) {
+			} else if !unplacedLogins.superseded(user, ip, at) {
 				h.Webmail = &store.WebmailLogin{IP: ip, Country: country, At: at, New: novel}
 			}
 		}
@@ -221,7 +237,7 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 		return []alert.Finding{finding}
 	}
 	return observeMailboxSignal(cfg, user, mailboxSignal{
-		kind: signalNewCountry, key: country, at: at, summary: finding,
+		kind: signalNewCountry, key: country, at: at, noticeOnly: l.noticeOnly, summary: finding,
 		detail: fmt.Sprintf("%s login from %s (%s)", via, countryName, ip),
 	})
 }
