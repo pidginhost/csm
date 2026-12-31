@@ -243,6 +243,9 @@ func cloudRelayObserve(cfg *config.Config, user, ip, ptr string, now time.Time) 
 	defer func() { stampMailAccountOwner(detection.findings, user) }()
 	unlock := lockMailResponse(evidenceAddressLock(activeMailBackend.name(), user))
 	defer unlock()
+	if replayedBeforeRelease(user, now) {
+		return detection
+	}
 	w := lockCloudRelayWindowForUpdate(user, now)
 	defer w.mu.Unlock()
 

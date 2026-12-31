@@ -33,6 +33,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - In dry run, the action log lists each package permission fix once a day instead of at every scan.
 - Travelling, satellite or in-flight internet and Outlook's cloud sync no longer suspend a mailbox only because it was used from two new countries.
 - Mailbox alerts now follow the times in the mail logs and keep new incidents separate from released ones.
+- After a restart, one new message from a cloud server no longer suspends a released mailbox again; renewed abuse still does.
 - CSM no longer raises critical malware alerts for the public PHP developer tools PHPStan, ApiGen and Deployer.
 - CSM no longer quarantines plugins just for checking a callback or letting visitors choose between fixed commands.
 - PHP Shield lets more legitimate requests through when plugins store callbacks for later or reuse names in separate functions.

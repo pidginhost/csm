@@ -681,6 +681,27 @@ func completeMailboxRelease(db *store.DB, rec store.MailboxSuspension, actor str
 	return now, nil
 }
 
+// replayedBeforeRelease reports whether a send read again after a restart
+// predates the mailbox's release. Counted, it would let one new send suspend
+// the mailbox again. An unreadable ledger keeps the send counted.
+func replayedBeforeRelease(user string, at time.Time) bool {
+	db := store.Global()
+	if db == nil || !logReplaying() {
+		return false
+	}
+	e, err := db.GetMailboxEvidence(user)
+	return err == nil && !at.After(usableReleaseTime(e.ClearedAt))
+}
+
+// usableReleaseTime drops a release dated ahead of a clock that moved back:
+// it would hide new sends until the clock catches up.
+func usableReleaseTime(at time.Time) time.Time {
+	if at.After(time.Now()) {
+		return time.Time{}
+	}
+	return at
+}
+
 func releaseIncidentStart(db *store.DB, rec store.MailboxSuspension, now time.Time) time.Time {
 	start, err := db.MailboxIncidentStart(rec.ID, senderHourWindow)
 	if err == nil {

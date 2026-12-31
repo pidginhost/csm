@@ -235,7 +235,11 @@ func processCloudRelayScanRecord(line string, cfg *config.Config, since time.Tim
 			return
 		}
 		acc = newCloudRelayScanAccumulator()
+		acc.releasedAt = scannedMailboxRelease(user)
 		byUser[strings.Clone(user)] = acc
+	}
+	if !ts.After(acc.releasedAt) {
+		return
 	}
 	// Concurrent deliveries can reach the log out of timestamp order.
 	// Keep each cursor with its event without retaining the whole line.
@@ -251,6 +255,30 @@ func processCloudRelayScanRecord(line string, cfg *config.Config, since time.Tim
 	if len(acc.pending) == cloudRelayScanMaxEventsPerUser {
 		acc.flush()
 	}
+}
+
+// scannedMailboxRelease returns the time up to which a release settled the
+// mailbox's sends, or zero. Without a confirmed release every send counts.
+func scannedMailboxRelease(user string) time.Time {
+	db := store.Global()
+	if db == nil {
+		return time.Time{}
+	}
+	backend := activeMailBackend
+	rec, ok, err := db.GetMailboxSuspension(store.MailboxSuspensionID(backend.name(), user))
+	if err != nil || !ok {
+		return time.Time{}
+	}
+	if rec.ReleasedAt != nil {
+		return usableReleaseTime(*rec.ReleasedAt)
+	}
+	live, _ := backend.active([]store.MailboxSuspension{rec})
+	if still, known := live[rec.ID]; !known || still {
+		return time.Time{}
+	}
+	// Lifted outside CSM at an unknown time: only the sends the suspension
+	// answered are settled.
+	return usableReleaseTime(rec.SuspendedAt)
 }
 
 // cloudRelayRecord is where a mainlog line sits: the file's stream, empty for
@@ -286,6 +314,8 @@ type cloudRelayScanEvent struct {
 }
 
 type cloudRelayScanAccumulator struct {
+	// Sends up to a release were already answered, as in realtime.
+	releasedAt  time.Time
 	pending     []cloudRelayScanEvent
 	events      []cloudRelayScanEvent
 	ipCounts    map[string]int
