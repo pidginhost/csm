@@ -3352,7 +3352,7 @@ func (d *Daemon) handleMailLine(line string, obs alert.Observation, cfg *config.
 	}
 	var findings []alert.Finding
 	if trackers == d {
-		findings = parseDovecotLogLine(line, cfg, trustedMailLogin(obs))
+		findings = parseDovecotLogLine(line, cfg, trustedMailLogin(obs), obs)
 	}
 	// Mail postfix could not pass to rspamd has no scan record; the
 	// failure counts as a failed scan.
@@ -3552,16 +3552,18 @@ func (d *Daemon) dispatchLogLine(producer admission.ProducerID, line maillog.Lin
 	findings := handler(line.Message, obs, d.currentCfg())
 	at := lineReadAt(obs)
 	for i, f := range findings {
-		f.Observation = obs
-		if logReplaying() {
-			f.Timestamp = at
+		if !f.DeferredLog || checkpolicy.ProducerWritableLog(producer) {
+			f.Observation = obs
+			if logReplaying() {
+				f.Timestamp = at
+			}
+			if producer == checkpolicy.ProducerMailLog {
+				// File mail alerts must not consume a trusted finding's identity in
+				// batch deduplication or the persisted notification history.
+				f.DedupKey = "writable-log:" + f.Key()
+			}
+			setReplayIdentity(&f, producer, at)
 		}
-		if producer == checkpolicy.ProducerMailLog {
-			// File mail alerts must not consume a trusted finding's identity in
-			// batch deduplication or the persisted notification history.
-			f.DedupKey = "writable-log:" + f.Key()
-		}
-		setReplayIdentity(&f, producer, at)
 		if !alert.Enqueue(d.alertCh, f, d.stopCh) {
 			alert.RecordQueueLoss(d.alertCh, uint64(len(findings[i+1:])))
 			return false

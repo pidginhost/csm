@@ -266,6 +266,9 @@ type Finding struct {
 	// firewall block cannot reach it. A count that mixes direct records is
 	// not one.
 	ProxiedClient bool `json:"-"`
+	// DeferredLog marks a finding returned while reading a later line.
+	// Keep the original observation even if that line had no position.
+	DeferredLog bool `json:"-"`
 	// Observation is where the finding was read; zero when the producer has
 	// no position for it. Internal-only like Claims.
 	Observation Observation `json:"-"`

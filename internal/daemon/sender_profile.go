@@ -181,13 +181,13 @@ func observeEximSend(line string, cfg *config.Config, now time.Time) []alert.Fin
 		return nil
 	}
 	at, _ := eximlog.LineTime(line, now.Location()) // authenticatedSend validated the arrival prefix
+	findings := settleBeforeSend(cfg, user, at)
 	country, network, login := sendCountry(cfg, user, ip, at)
 	recipients := eximlog.Recipients(line)
-	var findings []alert.Finding
 	if ip != "" && !isHighVolumeSender(user, cfg.EmailProtection.HighVolumeSenders) {
 		detection := senderProfileAtCountry(cfg, user, ip, country, recipients, now)
 		detection.respond(cfg, now)
-		findings = detection.findings
+		findings = append(findings, detection.findings...)
 	}
 	if network != "" {
 		networkAt := at
@@ -239,14 +239,29 @@ func sendCountry(cfg *config.Config, user, ip string, now time.Time) (country, n
 			return "", "", nil
 		}
 		h, _ := db.GetGeoHistory(user)
-		if h.Webmail == nil || now.Before(h.Webmail.At) || now.Sub(h.Webmail.At) > webmailSendWindow {
-			return "", "", nil
+		// An outage note can appear and retire during the network check.
+		// Check a replacement once. If it keeps changing, leave the send
+		// unlocated rather than borrowing an unchecked session.
+		for range 2 {
+			origin := h.Webmail
+			if origin == nil || now.Before(origin.At) || now.Sub(origin.At) > webmailSendWindow {
+				break
+			}
+			// The login may predate a network database update or an upgrade.
+			info, gateway := mailboxLocation(origin.IP)
+			// A note retires only after the history changes. Check the
+			// history last so the replacement cannot slip between reads.
+			newer := unplacedLogins.superseded(user, origin.IP, origin.At)
+			h, _ = db.GetGeoHistory(user)
+			if h.Webmail == nil || h.Webmail.IP != origin.IP || !h.Webmail.At.Equal(origin.At) {
+				continue
+			}
+			if gateway != "" || info.Unavailable || newer {
+				break
+			}
+			return h.Webmail.Country, "", h.Webmail
 		}
-		// The login may predate a network database update or an upgrade.
-		if info, gateway := mailboxLocation(h.Webmail.IP); gateway != "" || info.Unavailable || unplacedLogins.superseded(user, h.Webmail.IP, h.Webmail.At) {
-			return "", "", nil
-		}
-		return h.Webmail.Country, "", h.Webmail
+		return "", "", nil
 	}
 	if skipSourceAddress(ip) || isInfraIPDaemon(ip, cfg.InfraIPs) {
 		return "", "", nil
@@ -265,10 +280,13 @@ func observeSendCountry(cfg *config.Config, user, ip, country string, webmail *s
 		return nil
 	}
 	var detail string
+	var since time.Time
+	source := ip
 	if webmail != nil {
 		if !webmail.New {
 			return nil
 		}
+		source, since = webmail.IP, webmail.At
 		detail = fmt.Sprintf("webmail send from %s (login from %s)", country, webmail.IP)
 	} else {
 		db := store.Global()
@@ -280,10 +298,6 @@ func observeSendCountry(cfg *config.Config, user, ip, country string, webmail *s
 			return nil
 		}
 		detail = fmt.Sprintf("authenticated send from %s (%s)", country, ip)
-	}
-	source := ip
-	if webmail != nil {
-		source = webmail.IP
 	}
 	mailbox, domain, _ := splitMailAccount(user)
 	summary := []alert.Finding{{
@@ -298,7 +312,7 @@ func observeSendCountry(cfg *config.Config, user, ip, country string, webmail *s
 	stampMailAccountOwner(summary, user)
 	return observeMailboxSignal(cfg, user, mailboxSignal{
 		kind: signalNewCountry, key: country, at: now, send: webmail == nil, webmailSend: webmail != nil,
-		detail: detail, summary: summary[0],
+		since: since, detail: detail, summary: summary[0],
 	})
 }
 

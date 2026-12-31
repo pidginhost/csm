@@ -53,8 +53,15 @@ Country blocking keeps its current address lists.
 
 A lookup waits at most 2 seconds, including for a batch of addresses. If the worker stops partway through a batch, CSM keeps completed answers and reports the rest as unavailable. When a worker fails, or its slow answers add up to 4 seconds within 30 seconds, CSM answers new lookups with "unknown" for 30 seconds and then tries again. Cached answers stay in use for up to an hour or until a database reload.
 
-- For up to 10 minutes after the ASN lookup stops working, CSM withholds new automatic web blocks when it cannot rule out a configured CDN edge. This includes blocks of a range containing a possible edge. Blocks already queued are not affected. The CSM log names up to 10 withheld addresses per scan. A host with only a City or Country database uses the built-in edge ranges as usual.
-- A mailbox login that cannot be placed adds no country to the login history. A newer webmail login clears the previous origin even when the lookup fails. CSM remembers up to 10,000 mailbox and address pairs in memory until restart. When lookups work again, CSM judges these logins within about a minute, at the time they came, and reports a new country as usual. Until then a login can explain later sends from its country for 30 days. This applies to longer interruptions too.
+For up to 10 minutes after the ASN lookup stops working, CSM withholds new automatic web blocks when it cannot rule out a configured CDN edge. This includes blocks of a range containing a possible edge. Blocks already queued are not affected. The log names up to 10 distinct addresses per scan. A host with only a City or Country database uses the built-in edge ranges as usual.
+
+### Mailbox logins during an outage
+
+A login that CSM cannot locate adds no country to the history until the lookup succeeds. A newer webmail login clears the previous origin immediately. A pending login can explain later sends from its country for 30 days, even during a long interruption.
+
+CSM retries every minute and before checking a later login or authenticated send for the same mailbox. It checks logins in order using the times in the logs. A login already too old to act on when CSM read the backlog can still produce a notice. A login from before a mailbox release adds no new evidence, even if the webmail session sends mail after release.
+
+CSM keeps up to 10,000 mailbox and address pairs in memory until restart. At most three logins per pair count toward the mailbox's history, including the first, the last and the latest webmail login.
 
 ## CLI
 

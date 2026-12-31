@@ -148,16 +148,41 @@ func scanNetworks(cfg *config.Config, findings []alert.Finding) proxyNetworks {
 		if f.AutoIPResponseEvaluated {
 			continue
 		}
-		via := checkpolicy.ResponsePolicyFor(f.Check).Subnet
-		if via == 0 && !BlockableFinding(cfg, *f) {
-			continue
-		}
-		if mayRelayRequest(f.Check, f.Attribution, f.Observation.Producer) {
-			add(extractIPFromFinding(*f))
-		}
-		for _, c := range f.SprayConstituents {
-			if via == admission.EntryASNCrawl || mayRelayRequest(f.Check, c.Attribution, c.Observation.Producer) {
-				add(c.Address)
+		// Only the requests that reach a proxy check can be held by an
+		// interrupted lookup. In particular a crawl warning asks for none.
+		switch checkpolicy.ResponsePolicyFor(f.Check).Subnet {
+		case admission.EntryASNCrawl:
+			if f.Severity != alert.Critical || len(f.CIDRs) == 0 {
+				continue
+			}
+			for _, cidr := range f.CIDRs {
+				inside := constituentsIn(f.SprayConstituents, cidr)
+				if len(inside) == 0 && mayRelayRequest(f.Check, f.Attribution, f.Observation.Producer) {
+					add(extractIPFromFinding(*f))
+				}
+				for _, c := range inside {
+					add(c.Address)
+				}
+			}
+		case admission.EntryMailSubnet:
+			if writableSpray(*f) || extractCIDRFromFinding(*f) == "" {
+				continue
+			}
+			if len(f.SprayConstituents) == 0 && mayRelayRequest(f.Check, f.Attribution, f.Observation.Producer) {
+				add(extractIPFromFinding(*f))
+			}
+			for _, c := range f.SprayConstituents {
+				if mayRelayRequest(f.Check, c.Attribution, c.Observation.Producer) {
+					add(c.Address)
+				}
+			}
+		default:
+			if !BlockableFinding(cfg, *f) || !mayRelayRequest(f.Check, f.Attribution, f.Observation.Producer) {
+				continue
+			}
+			ip := extractIPFromFinding(*f)
+			if ip != "" && !isInfraIP(ip, cfg.InfraIPs) && !IsTrustedProxy(ip, cfg) {
+				add(ip)
 			}
 		}
 	}

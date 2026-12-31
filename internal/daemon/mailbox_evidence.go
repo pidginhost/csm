@@ -55,7 +55,7 @@ const (
 )
 
 // mailboxSignal is one sign of compromise. since, when set, is when the
-// evidence began, earlier than its observation: a redirect's file time.
+// evidence began, such as a redirect's file time or a webmail login.
 // summary, when set, is the summary-class finding that reports the sign
 // the first time the ledger holds it. Only a direct send (send) can
 // establish a pair. Webmail submissions inherit their login's location.
@@ -71,6 +71,12 @@ type mailboxSignal struct {
 	detail      string
 	summary     alert.Finding
 	source      *mailResponseSource
+}
+
+// A webmail send inherits its login's verdict. A release ends that
+// evidence even if the session keeps submitting messages.
+func (s mailboxSignal) afterRelease(cleared time.Time) bool {
+	return s.at.After(cleared) && (!s.webmailSend || s.since.After(cleared))
 }
 
 // mailboxEvidenceScore weighs each kind of sign once, whatever its repeats.
@@ -222,7 +228,7 @@ func saveMailboxSignal(db *store.DB, mailbox, addressID string, s mailboxSignal,
 			reconcileCountrySends(e, history.NewSince)
 		}
 		expireMailboxEvidence(e, now)
-		if !s.at.After(e.ClearedAt) {
+		if !s.afterRelease(e.ClearedAt) {
 			return
 		}
 		fresh = recordMailboxSignal(e, s)
@@ -243,7 +249,9 @@ func saveMailboxSignal(db *store.DB, mailbox, addressID string, s mailboxSignal,
 // ledger reaches the compromise score it also suspends the mailbox and
 // returns the one incident finding.
 func observeMailboxSignal(cfg *config.Config, mailbox string, s mailboxSignal) (out []alert.Finding) {
-	if s.noticeOnly || replayTooOldToAct(s.at) {
+	// A deferred login already got its freshness verdict when read,
+	// even if another backlog line now prompted the retry.
+	if s.noticeOnly || !s.summary.DeferredLog && replayTooOldToAct(s.at) {
 		return s.loginNotice(mailbox)
 	}
 	mailbox = store.MailboxEvidenceKey(mailbox)
@@ -321,7 +329,7 @@ func observeMailboxSignal(cfg *config.Config, mailbox string, s mailboxSignal) (
 	}
 	expireMailboxEvidence(&e, time.Now())
 	score := mailboxEvidenceScore(e)
-	if mailboxResponseReported(e, s.kind) || !s.at.After(e.ClearedAt) || score < mailboxCompromiseScore {
+	if mailboxResponseReported(e, s.kind) || !s.afterRelease(e.ClearedAt) || score < mailboxCompromiseScore {
 		return out
 	}
 	if response.muted && e.ReportedAt != nil {

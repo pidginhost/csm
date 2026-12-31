@@ -30,6 +30,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - `csm store import --only=baseline` no longer changes blocks and allows, and `--only=firewall` is refused. Use a full import to restore them.
 - Stop CSM before editing its saved blocks and allows by hand. A running CSM overwrites the edit.
 - During a GeoIP interruption, the log now names addresses that CSM does not block yet because they may be CDN edges.
+- During a GeoIP outage, the log lists possible CDN edges whose automatic blocks are on hold.
 
 ### Fixed
 
@@ -69,6 +70,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - Standalone upgrades no longer wait for or stop unrelated programs that look like the CSM daemon.
 - Exports leave your previous backup and saved state intact if the destination is unsafe or the archive cannot be built.
+- After a GeoIP outage, CSM reports new mailbox countries without treating expired or previously cleared logins as fresh evidence.
 - Nginx configuration errors in CSM no longer expose directive values.
 - After a restart, old mail no longer triggers another suspension, and new abuse still counts after a clock change or a release outside CSM.
 - CSM now checks the address of a served WordPress site even when an unused copy shares its database.

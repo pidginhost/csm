@@ -106,12 +106,12 @@ func observeSendNetwork(user, ip, network string, at time.Time) []alert.Finding 
 	if !first {
 		return nil
 	}
-	return unlocatedNetworkFinding(user, ip, network, "send")
+	return unlocatedNetworkFinding(user, ip, network, "send", logNow())
 }
 
 // unlocatedNetworkFinding is a notice only: it is no evidence, so it can
 // neither suspend a mailbox nor open an incident.
-func unlocatedNetworkFinding(user, ip, network, use string) []alert.Finding {
+func unlocatedNetworkFinding(user, ip, network, use string, readAt time.Time) []alert.Finding {
 	name, advice := "a satellite or in-flight network", "been travelling or using satellite internet"
 	if network == networkOutlook {
 		name, advice = "Microsoft's Outlook servers", "added it to an Outlook app"
@@ -126,7 +126,7 @@ func unlocatedNetworkFinding(user, ip, network, use string) []alert.Finding {
 		SourceIP:  ip,
 		Mailbox:   mailbox,
 		Domain:    domain,
-		Timestamp: logNow(),
+		Timestamp: readAt,
 	}}
 	stampMailAccountOwner(findings, user)
 	return findings
