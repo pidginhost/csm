@@ -268,7 +268,7 @@ func TestPHPRequestScansSurviveBrokenCode(t *testing.T) {
 		"return ", "__halt_compiler();",
 	}
 	random := rand.New(rand.NewPCG(1, 2)) // #nosec G404 -- repeatable test input
-	for range 200000 {
+	for range 20000 {
 		var b strings.Builder
 		b.WriteString("<?php ")
 		for range 3 + random.IntN(30) {

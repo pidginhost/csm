@@ -1,6 +1,8 @@
 package checks
 
 import (
+	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -234,6 +236,12 @@ func TestYARAExecutableEvidenceImportCost(t *testing.T) {
 
 // Each input gives one step of the analysis as many places to start as fit.
 func TestYARAExecutableEvidenceCost(t *testing.T) {
+	// Race detection slows the scan about 15 times, more on a busy runner.
+	limit := 3 * time.Second
+	info, ok := debug.ReadBuildInfo()
+	if testing.CoverMode() != "" || ok && slices.Contains(info.Settings, debug.BuildSetting{Key: "-race", Value: "true"}) {
+		limit *= 10
+	}
 	const size = 1 << 18
 	open := "<?php /* " + string(makeHighEntropyContent(t, 8*size)) + " */ "
 	for name, part := range map[string][2]string{
@@ -251,7 +259,7 @@ func TestYARAExecutableEvidenceCost(t *testing.T) {
 		}
 		start := time.Now()
 		yaraExecutableEvidence("x.php", data, int64(len(data)))
-		if took := time.Since(start); took > 8*time.Second {
+		if took := time.Since(start); took > limit {
 			t.Errorf("%s took %v", name, took)
 		}
 	}
