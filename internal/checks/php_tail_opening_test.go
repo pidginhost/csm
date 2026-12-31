@@ -439,3 +439,41 @@ func TestPHPTailOpeningCostIsBounded(t *testing.T) {
 		}
 	}
 }
+
+// Before admission the gap stays unread, so only windows that no context
+// can make Critical count as cleaned.
+func TestPHPWindowsHarmlessWithoutGap(t *testing.T) {
+	for name, tc := range map[string]struct {
+		start, before, tail string
+		want                bool
+	}{
+		"clean":                {"", "", "echo 1;", true},
+		"weak evidence":        {"", "", tailHiddenCall, true},
+		"shell in head":        {tailRequestShell, "", "", false},
+		"shell in tail":        {"", "", tailRequestShell, false},
+		"after a string":       {"", "$s = '", "it'; " + tailRequestShell, false},
+		"after a heredoc":      {"", "$s = <<<A\n{$x[\"", "a\"]} it's\nA;\n" + tailRequestShell, false},
+		"after a comment":      {"", "/* it's ", "*/ " + tailRequestShell, false},
+		"text that only looks": {"", "$s = '", tailRequestShell, false},
+	} {
+		src := "<?php " + tc.start + strings.Repeat(" ", phpContentReadSize) + tc.before + tc.tail + strings.Repeat(" ", phpContentTailSize-len(tc.tail))
+		file := &countingReaderAt{Reader: strings.NewReader(src)}
+		if got := phpWindowsHarmless("", file, file.Size()); got != tc.want {
+			t.Errorf("%s: harmless=%t, want %t", name, got, tc.want)
+		}
+		if file.read > phpContentReadSize+phpContentTailSize {
+			t.Errorf("%s: read %d bytes", name, file.read)
+		}
+	}
+}
+
+type countingReaderAt struct {
+	*strings.Reader
+	read int
+}
+
+func (r *countingReaderAt) ReadAt(buf []byte, off int64) (int, error) {
+	n, err := r.Reader.ReadAt(buf, off)
+	r.read += n
+	return n, err
+}
