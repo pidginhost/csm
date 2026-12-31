@@ -28,6 +28,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- The archive scan tests build on NetBSD again, and the action log tests catch extra disk syncs on existing logs.
 - Older WordPress plugin findings now clear when their site checks clean, even if CSM cannot read another site.
 - One domain name that CSM cannot decode no longer keeps fixed findings listed on every account, and the scan warning now names the domain.
 - In dry run, the action log lists each package permission fix once a day instead of at every scan.

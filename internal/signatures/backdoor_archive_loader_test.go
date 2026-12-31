@@ -4,12 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 func TestArchiveLoaderFixtures(t *testing.T) {
@@ -40,17 +37,6 @@ func TestArchiveLoaderFixtures(t *testing.T) {
 	}
 }
 
-// threadCPU reports the CPU time of the calling thread. The caller holds
-// runtime.LockOSThread between two readings.
-func threadCPU(t *testing.T) time.Duration {
-	t.Helper()
-	var ts unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_THREAD_CPUTIME_ID, &ts); err != nil {
-		t.Fatal(err)
-	}
-	return time.Duration(ts.Nano())
-}
-
 // Reverification scans whole files, so the realtime prefix limit cannot keep
 // the archive proximity check cheap when both tokens occur far apart.
 func TestArchiveLoaderScanBudget(t *testing.T) {
@@ -76,36 +62,41 @@ func TestArchiveLoaderScanBudget(t *testing.T) {
 		}
 	}
 	control := &Scanner{rules: []Rule{controlRule}}
+	// Without the gap, only the scanner with the proximity check should hit.
+	// Otherwise the two timings could be measuring the same work.
+	const header = "<?php\n"
+	const eval = "eval('?>' . $t); "
+	const read = "$z->getFromName('data'); "
+	near := []byte(header + eval + read)
+	if hits := scanner.ScanContent(near, ".php"); len(hits) != 1 {
+		t.Fatalf("nearby archive read: got %d matches, want 1", len(hits))
+	}
+	if hits := control.ScanContent(near, ".php"); len(hits) != 0 {
+		t.Fatalf("control matched nearby archive read: %v", hits)
+	}
+	gap := strings.Repeat(" ", 2000)
 	for _, size := range []int{32 << 10, 64 << 10, 1 << 20} {
 		t.Run(fmt.Sprintf("%d_bytes", size), func(t *testing.T) {
-			part := "eval('?>' . $t); "
-			content := []byte("<?php\n" + strings.Repeat(part, (size-2048)/len(part)) + strings.Repeat(" ", 2000) + "$z->getFromName('data');")
-			// A busy machine takes the CPU away mid-scan. The scan stays on this
-			// goroutine, so its thread's CPU time counts only the scan's own work.
-			runtime.LockOSThread()
-			defer runtime.UnlockOSThread()
-			var used, baseline time.Duration
-			for run := 0; run < 3; run++ {
-				start := threadCPU(t)
-				if hits := control.ScanContent(content, ".php"); len(hits) != 0 {
-					t.Fatalf("control matched: %v", hits)
-				}
-				controlTime := threadCPU(t) - start
-				start = threadCPU(t)
-				if hits := scanner.ScanContent(content, ".php"); len(hits) != 0 {
-					t.Fatalf("unrelated archive read matched: %v", hits)
-				}
-				scanTime := threadCPU(t) - start
-				if run == 1 || run == 2 && scanTime < used {
-					used = scanTime
-				}
-				if run == 1 || run == 2 && controlTime < baseline {
-					baseline = controlTime
-				}
+			// Grow both lists of offsets. With only one archive read, even
+			// comparing every read with every eval takes linear time.
+			n := (size - len(header) - len(gap)) / (2*len(eval) + len(read))
+			content := []byte(header + strings.Repeat(eval, 2*n) + gap + strings.Repeat(read, n))
+			measure := func(s *Scanner) time.Duration {
+				return timeArchiveScan(t, func() {
+					if hits := s.ScanContent(content, ".php"); len(hits) != 0 {
+						t.Fatalf("unrelated archive read matched: %v", hits)
+					}
+				})
 			}
-			t.Logf("%d bytes: %s of CPU time, other branches: %s", len(content), used, baseline)
+			// Warm both scanners, then take the faster of two interleaved runs.
+			measure(control)
+			measure(scanner)
+			baseline, used := measure(control), measure(scanner)
+			baseline = min(baseline, measure(control))
+			used = min(used, measure(scanner))
+			t.Logf("%d bytes: %s, other branches: %s", len(content), used, baseline)
 			if used > 3*baseline {
-				t.Errorf("archive scan used %s of CPU time, budget is three times the other branches (%s)", used, baseline)
+				t.Errorf("archive scan took %s, budget is three times the other branches (%s)", used, baseline)
 			}
 		})
 	}
