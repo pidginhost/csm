@@ -3,6 +3,7 @@ package checks
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -134,4 +135,29 @@ func indexToken(s, tok string) int {
 		}
 	}
 	return -1
+}
+
+// PHP runs the last line of each source. A heredoc read differently leaves its
+// quote open and hides that line.
+func TestCodeBehindAnyHeredocIsJudged(t *testing.T) {
+	const want = "eval() directly wrapping encoding/compression function"
+	for name, heredoc := range map[string]string{
+		"label in UTF-8":           "<<<\xc3\x89\nit's\n\xc3\x89",
+		"label goes on in UTF-8":   "<<<A\nA\xc3\x89 it's\nA",
+		"behind a shift":           "1 <<<<<A\n7 it's\nA",
+		"label in an expression":   "<<<A\n{$a['\nA']}\nA",
+		"label in a nested string": "<<<A\n ${a[\"{$b['\nA']}\n A\"]}\n A",
+		"nested heredoc":           "<<<A\n{$a[<<<B\n{$b['\nB\nA']}\nB]}\nA",
+		"nested nowdoc":            "<<<A\n{$a[<<<'B'\n{$b['\nA\nB]}\nA",
+		"escaped expression":       "<<<A\n\\{$a->b['\nA",
+		"backslash before a break": "<<<A\nit's \\\nA",
+		"expression in a nowdoc":   "<<<'A'\n{$a['\nA",
+	} {
+		for _, pad := range []int{0, phpContentReadSize + phpContentTailSize} {
+			src := "<?php\n$x = " + heredoc + ";\n" + strings.Repeat("\n", pad) + tailRequestShell
+			if got := analyzePHPString(t, src); !slices.Contains(got.indicators, want) {
+				t.Errorf("%s, %d bytes: indicators %q", name, len(src), got.indicators)
+			}
+		}
+	}
 }

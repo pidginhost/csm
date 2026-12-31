@@ -1415,7 +1415,7 @@ func phpCodeRegions(src string) string {
 		// or a bare "<?" short tag.
 		i += 2
 		b.WriteString("  ")
-		if i+3 <= n && strings.EqualFold(src[i:i+3], "php") && (i+3 == n || isPHPSpace(src[i+3])) {
+		if i+3 <= n && strings.EqualFold(src[i:i+3], "php") && (i+3 == n || isPHPOpenTagSpace(src[i+3])) {
 			b.WriteString("   ")
 			i += 3
 		} else if i < n && src[i] == '=' {
@@ -1518,48 +1518,22 @@ func superglobalAliasAt(g *phpGaps, i int) (nameStart, nameEnd, end int, ok bool
 	return nameStart, nameEnd, end + 1, true
 }
 
-// phpHeredocEnds indexes the closing lines of every heredoc label in code. It
-// answers as phpHeredocEnd does, without reading the body again for heredocs
-// nested in each other.
-type phpHeredocEnds map[string][]int
+// phpHeredocEnds holds the end of every heredoc in code by the start of its
+// body. It answers as phpHeredocEnd does, without reading the body again for
+// heredocs nested in each other.
+type phpHeredocEnds map[int]int
 
 func indexPHPHeredocEnds(code string) phpHeredocEnds {
 	ends := phpHeredocEnds{}
-	for i := 0; ; i++ {
-		n := strings.Index(code[i:], "<<<")
-		if n < 0 {
-			break
-		}
-		i += n
-		if label, _, ok := phpHeredocOpen(code, i); ok {
-			ends[label] = nil
-		}
-	}
-	if len(ends) == 0 {
-		return ends
-	}
-	for i := 0; i < len(code); i++ {
-		for i < len(code) && (code[i] == ' ' || code[i] == '\t') {
-			i++
-		}
-		start := i
-		for i < len(code) && isPHPIdentifierPart(code[i]) {
-			i++
-		}
-		if closing, ok := ends[code[start:i]]; ok {
-			ends[code[start:i]] = append(closing, i)
-		}
-		for i < len(code) && code[i] != '\n' && code[i] != '\r' {
-			i++
-		}
+	if strings.Contains(code, "<<<") {
+		skipPHPNested(code, phpModeCode, phpOpenHeredoc{}, ends)
 	}
 	return ends
 }
 
-func (e phpHeredocEnds) find(code string, bodyStart int, label string) int {
-	closing := e[label]
-	if n := sort.SearchInts(closing, bodyStart+1); n < len(closing) {
-		return closing[n]
+func (e phpHeredocEnds) find(code string, bodyStart int) int {
+	if end, ok := e[bodyStart]; ok {
+		return end
 	}
 	return len(code)
 }
@@ -1606,8 +1580,8 @@ func canonicalSuperglobalAliases(code string) string {
 				continue
 			}
 		} else {
-			if label, body, ok := phpHeredocOpen(code, i); ok {
-				end := heredocs.find(code, body, label)
+			if _, body, ok := phpHeredocOpen(code, i); ok {
+				end := heredocs.find(code, body)
 				if strings.Contains(code[i:body], "'") {
 					i = end
 				} else {

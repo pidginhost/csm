@@ -84,8 +84,8 @@ func walkPHPInterpolations(code string, out []byte, quoteEnds map[int]int, dolla
 			}
 			continue
 		}
-		if label, body, ok := phpHeredocOpen(code, i); ok {
-			end := min(heredocs.find(code, body, label), current.end)
+		if _, body, ok := phpHeredocOpen(code, i); ok {
+			end := min(heredocs.find(code, body), current.end)
 			if strings.Contains(code[i:body], "'") {
 				i = end
 			} else {

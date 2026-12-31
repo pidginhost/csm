@@ -22,22 +22,23 @@ const (
 	phpModeCode         = 'p'
 	phpModeBrace        = '{' // code inside a string
 	phpModeHeredoc      = '<'
+	phpModeNowdoc       = 'n'
 	phpModeLineComment  = '/'
 	phpModeBlockComment = '*'
 )
 
-// phpLexer knows how PHP reads the next byte. It holds no source text, so a
-// file of any size needs the same memory. It must read PHP as phpCodeRegions
-// and skipPHPString do.
-// shortcut: an expression in a heredoc counts as its text, upgrade together with phpHeredocEnd.
+// phpLexer knows how PHP reads the next byte. It keeps no more than the opening
+// lines of the open heredocs, so a file of any size needs the same memory. It
+// must read PHP as phpCodeRegions and skipPHPNested do.
 type phpLexer struct {
-	modes         []byte // innermost last
-	heredoc       string // opening line of the open heredoc
-	label         string
-	lineStart     bool // only spaces so far on this heredoc line
-	shortTags     bool // "<?" alone opens PHP
+	modes         []byte       // innermost last
+	heredocs      []phpHeredoc // innermost last
+	lineStart     bool         // only spaces so far on this heredoc line
+	shortTags     bool         // "<?" alone opens PHP
 	shortTagFound bool
 }
+
+type phpHeredoc struct{ opener, label string }
 
 // phpLexToken is what the next bytes do. pop comes before push.
 type phpLexToken struct {
@@ -64,7 +65,7 @@ func (l *phpLexer) lexToken(code string, i int) (token phpLexToken, ok bool) {
 	case phpModeHTML:
 		switch {
 		case !strings.HasPrefix(rest, "<?"):
-		case len(rest) >= 5 && strings.EqualFold(rest[2:5], "php") && (len(rest) == 5 || isPHPSpace(rest[5])):
+		case len(rest) >= 5 && strings.EqualFold(rest[2:5], "php") && (len(rest) == 5 || isPHPOpenTagSpace(rest[5])):
 			return phpLexToken{width: 5, push: phpModeCode}, true
 		case strings.HasPrefix(rest, "<?="):
 			return phpLexToken{width: 3, push: phpModeCode}, true
@@ -74,25 +75,22 @@ func (l *phpLexer) lexToken(code string, i int) (token phpLexToken, ok bool) {
 				return phpLexToken{width: 2, push: phpModeCode}, true
 			}
 		}
-	case '\'', '"', '`':
+	case '\'', '"', '`', phpModeHeredoc, phpModeNowdoc:
+		heredoc := mode == phpModeHeredoc || mode == phpModeNowdoc
 		switch {
-		case rest[0] == '\\' && len(rest) > 1:
-			return phpLexToken{width: 2}, true
-		case rest[0] == mode:
+		case heredoc && (rest[0] == '\n' || rest[0] == '\r' || l.lineStart && (rest[0] == ' ' || rest[0] == '\t')):
+			return phpLexToken{width: 1, lineStart: true}, true
+		case heredoc && l.lineStart && phpHeredocClose(rest, 0, l.heredocs[len(l.heredocs)-1].label) >= 0:
+			return phpLexToken{width: len(l.heredocs[len(l.heredocs)-1].label), pop: true}, true
+		case !heredoc && rest[0] == mode:
 			return phpLexToken{width: 1, pop: true}, true
+		case mode == phpModeNowdoc:
+		case rest[0] == '\\' && len(rest) > 1 && (!heredoc || rest[1] != '\n' && rest[1] != '\r'):
+			return phpLexToken{width: 2}, true
 		case mode != '\'' && strings.HasPrefix(rest, "{$"):
 			return phpLexToken{width: 1, push: phpModeBrace}, true
 		case mode != '\'' && strings.HasPrefix(rest, "${"):
 			return phpLexToken{width: 2, push: phpModeBrace}, true
-		}
-	case phpModeHeredoc:
-		switch {
-		case rest[0] == '\n' || rest[0] == '\r':
-			return phpLexToken{width: 1, lineStart: true}, true
-		case l.lineStart && (rest[0] == ' ' || rest[0] == '\t'):
-			return phpLexToken{width: 1, lineStart: true}, true
-		case l.lineStart && strings.HasPrefix(rest, l.label) && (len(rest) == len(l.label) || !isPHPIdentifierPart(rest[len(l.label)])):
-			return phpLexToken{width: len(l.label), pop: true}, true
 		}
 	case phpModeLineComment:
 		if rest[0] == '\n' || rest[0] == '\r' || strings.HasPrefix(rest, "?>") {
@@ -104,14 +102,19 @@ func (l *phpLexer) lexToken(code string, i int) (token phpLexToken, ok bool) {
 		}
 	default:
 		if strings.HasPrefix(rest, "<<<") {
-			end := strings.IndexFunc(rest[3:], func(r rune) bool {
-				return !strings.ContainsRune(" \t'\"", r) && (r >= 0x80 || !isPHPIdentifierPart(byte(r)))
-			})
-			if end < 0 && len(rest) >= phpLexLookahead {
+			end := 3
+			for end < len(rest) && (strings.IndexByte(" \t'\"", rest[end]) >= 0 || isPHPNameByte(rest[end])) {
+				end++
+			}
+			if end == len(rest) && end >= phpLexLookahead {
 				return phpLexToken{}, false
 			}
 			if label, body, opens := phpHeredocOpen(code, i); opens {
-				return phpLexToken{width: body - i, push: phpModeHeredoc, label: label, lineStart: true}, body-i <= phpLexLookahead
+				token := phpLexToken{width: body - i, push: phpModeHeredoc, label: label, lineStart: true}
+				if strings.Contains(code[i:body], "'") {
+					token.push = phpModeNowdoc
+				}
+				return token, token.width <= phpLexLookahead
 			}
 		}
 		switch {
@@ -139,6 +142,7 @@ func (l *phpLexer) lexToken(code string, i int) (token phpLexToken, ok bool) {
 // opening returns source that brings a lexer to this state.
 func (l *phpLexer) opening() string {
 	var b strings.Builder
+	heredocs := l.heredocs
 	for i, mode := range l.modes {
 		switch mode {
 		case phpModeHTML:
@@ -150,9 +154,10 @@ func (l *phpLexer) opening() string {
 			} else {
 				b.WriteByte('{')
 			}
-		case phpModeHeredoc:
-			b.WriteString(l.heredoc)
-			if !l.lineStart {
+		case phpModeHeredoc, phpModeNowdoc:
+			b.WriteString(heredocs[0].opener)
+			heredocs = heredocs[1:]
+			if i == len(l.modes)-1 && !l.lineStart {
 				b.WriteByte('.')
 			}
 		case phpModeLineComment:
@@ -181,8 +186,8 @@ func phpTailOpening(f io.ReaderAt, offset int64, shortTags bool) (opening string
 			if ended && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 				return "", false, false
 			}
-			// The byte before a token can matter too.
-			from := max(i-1, 0)
+			// The bytes before "<<<" matter too.
+			from := max(i-3, 0)
 			code, i = code[from:]+string(chunk[:n]), i-from
 		}
 		if left > int64(len(code)-i) && ended {
@@ -196,13 +201,20 @@ func phpTailOpening(f io.ReaderAt, offset int64, shortTags bool) (opening string
 		}
 		if int64(token.width) > left || left == 0 {
 			opening = l.opening()
-			if mode := l.modes[len(l.modes)-1]; i > 0 && code[i-1] == '<' && (mode == phpModeCode || mode == phpModeBrace) {
-				// Behind another "<" no heredoc opens.
-				opening += "<<<<"
+			if mode := l.modes[len(l.modes)-1]; mode == phpModeCode || mode == phpModeBrace {
+				before := code[max(i-3, 0):i]
+				shifts := len(before) - len(strings.TrimRight(before, "<"))
+				if shifts == 3 {
+					shifts = 6 // no longer run opens a heredoc
+				}
+				opening += strings.Repeat("<", shifts)
 			}
 			return opening + code[i:i+int(left)], l.shortTagFound, true
 		}
 		if token.pop {
+			if mode := l.modes[len(l.modes)-1]; mode == phpModeHeredoc || mode == phpModeNowdoc {
+				l.heredocs = l.heredocs[:len(l.heredocs)-1]
+			}
 			l.modes = l.modes[:len(l.modes)-1]
 		}
 		if token.push != 0 {
@@ -211,8 +223,8 @@ func phpTailOpening(f io.ReaderAt, offset int64, shortTags bool) (opening string
 			}
 			l.modes = append(l.modes, token.push)
 		}
-		if token.push == phpModeHeredoc {
-			l.label, l.heredoc = strings.Clone(token.label), strings.Clone(code[i:i+token.width])
+		if token.label != "" {
+			l.heredocs = append(l.heredocs, phpHeredoc{strings.Clone(code[i : i+token.width]), strings.Clone(token.label)})
 		}
 		l.lineStart = token.lineStart
 		i += token.width

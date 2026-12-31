@@ -124,18 +124,18 @@ func TestHexNameAssignmentsInNestedExpressions(t *testing.T) {
 }
 
 func TestHeredocIndexMatchesTheScan(t *testing.T) {
-	const code = "<<<A\nx\n  A;\n<<<'B'\r\nAB\n\tB)\n<<<A\nA1\nBA\rA\n<<<C\nnever"
+	const code = "<<<A\nx\n  A;\n<<<'B'\r\nAB\n\tB)\n<<<A\nA1\nBA\rA\n<<<D\n{$a[\"\nD\"][<<<E\nD\nE]}\nD;<<<C\nnever"
 	ends := indexPHPHeredocEnds(code)
 	opened := 0
 	for i := range code {
 		if label, body, ok := phpHeredocOpen(code, i); ok {
 			opened++
-			if got, want := ends.find(code, body, label), phpHeredocEnd(code, body, label); got != want {
+			if got, want := ends.find(code, body), phpHeredocEnd(code, body, label); got != want {
 				t.Errorf("heredoc at %d ends at %d, want %d", i, got, want)
 			}
 		}
 	}
-	if opened != 4 {
-		t.Errorf("%d heredocs, want 4", opened)
+	if opened != 6 {
+		t.Errorf("%d heredocs, want 6", opened)
 	}
 }

@@ -180,6 +180,8 @@ func FuzzPHPTailOpening(f *testing.F) {
 		"<?php <<<A\nx\n    A, <<< 'B'\nA\nB\n; /*/ ' */ \"\\\\\"; '\\''; `\\``; {} ?>\n<<?<?php x();",
 		"<?php \"{$a{'b'}[/* } */ 1 // }\n]}\"; '{$'; \"$ {\"; \"{$",
 		"<?php <<<A\n'",
+		"<?php <<<\xc3\x89\nit's\n\xc3\x89a '\n\xc3\x89; 1 <<<<<A\n'\nA; 1<<<<<<<B\n'; g();'",
+		"<?php <<<A\n\\\n B {$a['\nA'][<<<B\n\\{$b[\"\nB\n\"]}\n B]}A ${c[<<<'A'\n{$x\nA]}\n A . '; g();'",
 	} {
 		f.Add(src)
 	}
