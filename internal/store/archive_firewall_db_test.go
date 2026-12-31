@@ -117,7 +117,7 @@ func TestArchiveHasJournalSnapshot(t *testing.T) {
 	source := journalHost(t, "source")
 	live := openTestJournal(t, filepath.Join(source, "firewall"))
 	held := exportHost(t, source, func(o *ExportOptions) {
-		o.CopyJournal = func(path string) (bool, error) { return true, live.SnapshotTo(path) }
+		o.CopyJournal = func(path string, pin func() error) (bool, error) { return true, live.SnapshotWithState(path, pin) }
 	})
 	if open, err := live.OpenFirewallActions(); err != nil || len(open) != 1 {
 		t.Fatalf("the export changed the live journal: %v, %v", open, err)
@@ -375,7 +375,7 @@ func TestExportJournalFaults(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	for _, failure := range []error{syscall.ENOSPC, errors.Join(errDamagedJournal, syscall.ENOSPC)} {
 		dst := filepath.Join(t.TempDir(), "snapshot.csmbak")
-		_, err = db.Export(ExportOptions{StatePath: source, DstPath: dst, Manifest: defaultManifest(), CopyJournal: func(path string) (bool, error) {
+		_, err = db.Export(ExportOptions{StatePath: source, DstPath: dst, Manifest: defaultManifest(), CopyJournal: func(path string, _ func() error) (bool, error) {
 			if writeErr := os.WriteFile(path, []byte("partial"), 0o600); writeErr != nil {
 				return false, writeErr
 			}
@@ -394,7 +394,7 @@ func TestExportDamagedOpenJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	archive := exportHost(t, source, func(o *ExportOptions) {
-		o.CopyJournal = func(path string) (bool, error) { return true, live.SnapshotTo(path) }
+		o.CopyJournal = func(path string, pin func() error) (bool, error) { return true, live.SnapshotWithState(path, pin) }
 	})
 	names := archiveEntryNames(t, archive)
 	if names[stateEntryPrefix+FirewallJournalPath] || !names["state/firewall/state.json"] {
@@ -440,12 +440,12 @@ func TestExportJournalAppearsDuringExport(t *testing.T) {
 	}
 	archive := exportHost(t, dir, func(o *ExportOptions) {
 		o.RulesPath = rules
-		o.CopyJournal = func(path string) (bool, error) {
+		o.CopyJournal = func(path string, pin func() error) (bool, error) {
 			live := openTestJournal(t, filepath.Join(dir, "firewall"))
 			if err := live.BeginFirewallAction(journalRecord("open", time.Now())); err != nil {
 				t.Fatal(err)
 			}
-			return true, live.SnapshotTo(path)
+			return true, live.SnapshotWithState(path, pin)
 		}
 	})
 	names := archiveEntryNames(t, archive)
@@ -468,7 +468,7 @@ func TestExportJournalAliasCheckFailure(t *testing.T) {
 	out := t.TempDir()
 	_, err = db.Export(ExportOptions{
 		StatePath: dir, RulesPath: rules, DstPath: filepath.Join(out, "backup"),
-		CopyJournal: func(string) (bool, error) {
+		CopyJournal: func(string, func() error) (bool, error) {
 			// A later lookup cannot tell whether the rule file is the journal.
 			return false, os.Symlink(FirewallJournalName, filepath.Join(dir, FirewallJournalPath))
 		},
@@ -492,7 +492,7 @@ func TestExportRejectsBrokenJournalCopy(t *testing.T) {
 	_, err = db.Export(ExportOptions{
 		StatePath: dir,
 		DstPath:   filepath.Join(out, "backup"),
-		CopyJournal: func(path string) (bool, error) {
+		CopyJournal: func(path string, _ func() error) (bool, error) {
 			writeTornBoltFile(t, path)
 			return true, nil
 		},
@@ -564,7 +564,7 @@ func TestExportJournalSnapshotCollision(t *testing.T) {
 	_, err = db.Export(ExportOptions{
 		StatePath: dir,
 		DstPath:   filepath.Join(t.TempDir(), "backup"),
-		CopyJournal: func(path string) (bool, error) {
+		CopyJournal: func(path string, _ func() error) (bool, error) {
 			prior = path
 			if writeErr := os.WriteFile(path, []byte("prior"), 0o600); writeErr != nil {
 				return false, writeErr

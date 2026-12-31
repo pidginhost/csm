@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,7 +57,10 @@ func TestActionShowLedgerThenJournal(t *testing.T) {
 	if resp, _ := c.ask(t, control.CmdFirewallAllowPort, control.FirewallPortArgs{IP: "192.0.2.10", Port: 443, Reason: "office"}); !resp.OK {
 		t.Fatal(resp.Error)
 	}
-	saved := c.d.fwEngine.Status()
+	saved, readErr := firewall.LoadState(c.d.cfg.StatePath)
+	if readErr != nil || len(saved.PortAllowed) != 1 {
+		t.Fatalf("expected one port allow before show, got %+v, %v", saved, readErr)
+	}
 	id := sink.records[0].ActionID
 	for _, ledger := range []bool{false, true} {
 		if ledger {
@@ -75,8 +79,9 @@ func TestActionShowLedgerThenJournal(t *testing.T) {
 	if resp, _ := c.ask(t, control.CmdActionShow, control.ActionShowArgs{ID: "cand_" + strings.Repeat("0", 32)}); resp.OK || !strings.Contains(resp.Error, "admission ledger has no record") {
 		t.Fatalf("unknown candidate: %+v", resp)
 	}
-	if now := c.d.fwEngine.Status(); now["port_allowed"] != saved["port_allowed"] {
-		t.Fatal("show changed the firewall")
+	now, readErr := firewall.LoadState(c.d.cfg.StatePath)
+	if readErr != nil || !slices.Equal(now.PortAllowed, saved.PortAllowed) {
+		t.Fatalf("show changed the port allow: %+v, %v", now, readErr)
 	}
 }
 
@@ -259,12 +264,14 @@ func TestStoreExportRefusesStagedJournalDestination(t *testing.T) {
 	if err := os.Symlink(dir, alias); err != nil {
 		t.Fatal(err)
 	}
-	args, err := json.Marshal(control.StoreExportArgs{Stage: true, DstPath: filepath.Join(alias, store.FirewallJournalName)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := (&ControlListener{d: d}).handleStoreExport(args); err == nil || !strings.Contains(err.Error(), "firewall journal") {
-		t.Fatalf("allowed the CLI to move the export over the journal: %v", err)
+	for _, name := range []string{store.FirewallJournalName, "state.json"} {
+		args, err := json.Marshal(control.StoreExportArgs{Stage: true, DstPath: filepath.Join(alias, name)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (&ControlListener{d: d}).handleStoreExport(args); err == nil || !strings.Contains(err.Error(), "firewall journal") {
+			t.Fatalf("allowed the CLI to move the export over %s: %v", name, err)
+		}
 	}
 	if entries := dirNames(t, filepath.Join(cfg.StatePath, "exports")); len(entries) != 0 {
 		t.Fatalf("refused export left staging files: %v", entries)

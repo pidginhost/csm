@@ -1,22 +1,22 @@
 # Durable action lifecycle
 
-CSM should save what it is about to change on the host before it changes it, and save the outcome afterwards. After a crash it can then say what happened, and an operator can look the change up. Firewall changes work this way today. Other host changes do not yet.
+CSM saves the intent of a firewall change before it changes the host and records the outcome afterwards. After a crash an operator can look up the change and see what CSM could confirm.
 
 ## Three records
 
 | Record | What it holds | Where |
 |--------|---------------|-------|
 | Admission ledger | Intent and outcome of every block, range and lift that admission executes | `csm.db` |
-| Firewall journal | Intent and outcome of the other firewall changes | `firewall/firewall.db` |
-| Action log | The outcome of each action, for operators and SIEM | `/var/log/csm/actions.jsonl` |
+| Firewall journal | Intent and outcome of the changes listed below | `firewall/firewall.db` |
+| Action log | Reports of actions and their outcomes for operators and SIEM | `/var/log/csm/actions.jsonl` |
 
 The first two are durable intent. The action log is evidence. A log line alone cannot distinguish a refused request from a change applied just before a crash. `action_id` links a log line to its durable record. See [action log](../action-log.md).
 
-An operation is recorded where it is carried out, not where it is requested. A CLI call and an automatic call then produce the same record.
+The engine records the change where it is carried out. Operator and automatic requests share the same journal format. Refusals before the engine prepares a change can appear only in the logs.
 
 ## The firewall journal
 
-The journal covers operator blocks, unblocks, ranges, allows, port allows and flushes. It also covers automatic blocks outside the ledger, longer blocks for repeat offenders, ruleset changes and undo.
+The journal covers operator blocks, unblocks, ranges, allows, port allows and flushes. It also covers automatic blocks and lifts outside the ledger, block extensions, promotions to permanent blocks, ruleset changes and undo.
 
 Three kinds of change have no record of their own:
 
@@ -28,59 +28,72 @@ Three kinds of change have no record of their own:
 
 ### Order of one change
 
-The engine holds its lock through all five steps.
+The engine holds its lock through the following steps for a journaled row change.
 
 1. Commit the intent to the journal.
-2. Write `state.json`.
-3. Change the kernel. If the kernel refuses, put `state.json` back.
+2. Save the new rows in `state.json`.
+3. Send the kernel batch if needed. If it fails, try to restore the previous rows.
 4. Commit the outcome.
 5. Write the audit records, then mark them delivered.
 
-A record holds the rows of the touched address or range before and after the change. A flush or ruleset change keeps only a summary, so it cannot be undone.
+A record holds the affected rows before and after the change, including any block displaced to make room. Port allows are saved immediately and reach the kernel on the next apply. A flush or ruleset change keeps only a summary, so it cannot be undone by ID.
+
+An apply builds the ruleset from the saved rows. A confirmation window has its own rollback snapshot. When the engine is running it journals the kernel restore. The rollback handler then restores the window's saved rows and reports the rollback in the action log.
 
 ### After a restart
 
 `state.json` always wins. The journal explains what happened. It never replays a change.
 
-CSM compares each open record with the saved rows before cleanup touches them. It saves the outcome once the ruleset is applied, because that makes the kernel match the saved rows.
+CSM compares open changes with the saved rows before startup cleanup. It commits the results only after a successful apply. Expired rows can be missing on either side of the comparison.
 
 | Saved rows | Outcome |
 |------------|---------|
-| Match the state before the change | `failed`: nothing changed |
-| Match the state after the change | `applied`, also if the block has expired since |
+| Match only the state before the change | `failed` |
+| Match only the state after the change | `applied`, even if the block has expired since |
 | Match both, because there was nothing to change | `applied` |
 | Match both only because rows have expired | `superseded` |
 | Match neither | `superseded`: something else changed the rows |
 
-If the ruleset cannot be applied, records stay open until it can.
+An interrupted ruleset change becomes `superseded` when a later apply replaces it. If the ruleset cannot be applied, earlier records stay open.
 
 ### An unclear result while running
 
-If the kernel does not answer, the outcome is `unknown`. Other addresses are not held up. The next change to the same target, or a check every ten minutes, compares the saved rows with the live rules and settles the record. `csm firewall restart` settles all of them.
+A lost kernel reply or an unconfirmed state restore can leave the outcome `unknown`. A missing outcome write leaves the intent open. Every ten minutes CSM compares the saved rows with the live rules. It also checks affected records before another change to the same target or a flush.
 
-### When the journal cannot be written
+If the two views disagree, the record stays open. If the kernel still does not answer for an individual target, a change to that target waits. Other addresses can still change. A successful `csm firewall restart` installs the saved rows and lets CSM settle the earlier records.
+
+### When intent cannot be saved
 
 | Change | What happens |
 |--------|--------------|
 | Blocks and lifts in the ledger | They continue. The ledger holds their intent. |
 | Automatic blocks outside the ledger | They are refused and the finding is kept. |
-| Operator changes and ruleset changes | They run, with a warning that recovery and undo are not available. |
+| Operator changes, startup and rollback | They continue. CSM warns that the change may lack recovery, undo or a log record. |
+| Undo by journal ID | It requires the original record and a new intent that reserves it. |
 
-A damaged journal is moved aside and a new one is started. A lock, permission or storage error leaves the file in place. Neither stops the daemon.
+When CSM detects damage on open, it tries to keep the file aside and start a new journal. A lock, permission or storage error leaves the file in place. Neither stops the daemon. The running engine retries opening the journal on the maintenance tick.
 
 ### Audit delivery
 
-A change whose audit record is still pending is live. Its caller sees a success with a warning and must not repeat it. CSM sends the record again until it is delivered, with the same ID. Delivery is at least once, so consumers should ignore repeats.
+A pending audit warning means the change is live. Count it as a success, keep any undo information and do not repeat it. Startup and rollback report journal faults without retrying the ruleset change.
+
+CSM retries delivery of the current outcome. A lost acknowledgement can cause duplicate records. In the action log, use `action_id`, `action_version` and `action` together to identify repeats. An eviction and its replacement share an ID and version. A final outcome replaces an earlier `unknown` version.
+
+The firewall audit file lists applied row changes. For timed address blocks and extensions it reports the timeout sent to the kernel when known. The action log keeps the requested duration and also reports failures and ruleset applies. The callers of lifts and rollbacks write their own action log records.
 
 ### Undo
 
-[`csm action undo <id>`](../firewall.md#undoing-a-firewall-change) puts back the rows from before one change, if the target still looks as that change left it. It is a change of its own, with its own record. Address protection and deny limits still apply. A stored command string never authorizes an undo.
+[`csm action undo <id>`](../firewall.md#undoing-a-firewall-change) checks the saved rows, later decisions and the live rules it would replace. A range undo checks both installed range sets because it rebuilds their union. Restored rows keep their remaining lifetimes. An evicted block returns only if its address is still free and eligible. Address protection and deny limits still apply.
+
+Each undo has its own record and can itself be undone. A stored command string never authorizes an undo.
 
 ### Retention and backups
 
-The journal keeps the newest 1,000 closed records, for at most [`retention.history_days`](../configuration.md) when that is set. Open records and undelivered audits are kept until they are settled.
+Maintenance keeps the newest 1,000 closed, delivered records. With retention enabled, a positive [`retention.history_days`](../configuration.md) also limits their age. Open records, undelivered audits and the originals of open undos are kept until settled.
 
-Backups and exports close open records in their copy, so a restore carries no pending work. The journal travels with `state.json`: whatever replaces one replaces the other.
+Backups and exports mark open records in their copy as `superseded` and clear pending audits. Restore and import do the same for older copies. A live export captures the saved rows at the journal snapshot. A damaged journal can be omitted with a warning.
+
+Full and baseline store imports replace the journal only when they replace `state.json`. If the archive has rows without a journal, the old journal is removed. `--only=firewall` merges database buckets and leaves both files alone.
 
 ## What is still missing
 

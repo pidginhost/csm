@@ -23,7 +23,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM reports each new mailbox country once across logins and sends, even when the activity spans midnight.
 - `csm disable --php-shield` now reports an error when a drop-in file still enables PHP Shield. Set it to false in that file.
 - Dry run now also previews file, process, permission, WP-Cron and database responses instead of making the change. To keep them active, set `auto_response.dry_run: false` and reload.
-- CSM warns when a firewall change took effect but its log record is still pending.
+- CSM warns when a firewall change or restart took effect but its log record is still pending.
 
 ### Fixed
 

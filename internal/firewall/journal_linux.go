@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/pidginhost/csm/internal/actionlog"
@@ -78,14 +77,10 @@ func (e *Engine) beginActionLocked(req ActionRequest, evicted string, prior, nex
 	}
 	op := req.op
 	req = normalizeActionRequest(req)
-	if e.openActions && !summarized(req.Operation) {
+	if e.openActions && !rulesetAction(req.Operation) {
 		// The new change would hide what became of the earlier one. A
 		// journal fault is left to the write below.
-		targets := req.targets(evicted)
-		if silent, _ := e.settleOpenLocked(func(rec JournalRecord) bool {
-			return !summarized(rec.Request.Operation) &&
-				slices.ContainsFunc(rec.Request.targets(rec.Evicted), func(t string) bool { return slices.Contains(targets, t) })
-		}); silent != nil {
+		if silent, _ := e.settleOpenLocked(&req, evicted); silent != nil {
 			return nil, silent
 		}
 	}
@@ -144,17 +139,26 @@ func (e *Engine) savedJournalStateLocked() (FirewallState, error) {
 }
 
 func (e *Engine) journalBeginFailureLocked(req ActionRequest, err error) error {
-	if req.UndoOf != "" {
+	// A sweep can remove the original or another undo can claim it.
+	if req.UndoOf != "" && (errors.Is(err, ErrActionMissing) || errors.Is(err, ErrActionUndone)) {
 		return err
 	}
 	if !errors.Is(err, ErrJournalUnavailable) {
 		err = fmt.Errorf("%w: %w", ErrJournalUnavailable, err)
 	}
 	e.noteJournalLocked(err)
-	if needsJournal(req) {
+	if req.UndoOf != "" || needsJournal(req) {
 		return err
 	}
 	return nil
+}
+
+// A lost reply can still be confirmed later. Keep the final timeout
+// even when the outcome of the send is unknown.
+func (a *journalAction) recordBlockTimeout(timeout time.Duration) {
+	if a != nil && timeout != a.rec.Request.TTL {
+		a.rec.AppliedTTL = &timeout
+	}
 }
 
 // Each retry can prove only its own rejection. Never let a later rejection
@@ -206,6 +210,14 @@ func (a *journalAction) finish(err error) error {
 	// Release hooks need the live outcome even if recording it fails.
 	a.rec.Phase = phase
 	rec, saveErr := a.e.journal.FinishFirewallAction(a.rec.Request.ID, phase, detail, time.Now(), a.rec.AppliedTTL)
+	if saveErr != nil && a.rec.AppliedTTL != nil {
+		// The saved deadline proves the outcome, but cannot tell us
+		// how much time was left when the last batch was sent.
+		if a.e.unsavedTTL == nil {
+			a.e.unsavedTTL = make(map[string]*time.Duration)
+		}
+		a.e.unsavedTTL[a.rec.Request.ID] = a.rec.AppliedTTL
+	}
 	if saveErr != nil && phase == JournalApplied && rulesetAction(a.rec.Request.Operation) {
 		// A successful rebuild cannot supersede itself if only the outcome
 		// write failed. The heartbeat can retry it without another rebuild.
@@ -223,8 +235,8 @@ func (a *journalAction) finish(err error) error {
 	}
 	a.rec.AuditPending = saveErr != nil
 	a.e.noteJournalLocked(saveErr)
-	// A logging fault must never fail startup or a successful rollback.
-	if err == nil && saveErr != nil && !rulesetAction(a.rec.Request.Operation) {
+	// A logging fault must never trigger another rollback.
+	if err == nil && saveErr != nil && a.rec.Request.Operation != "restore_ruleset" {
 		return fmt.Errorf("%w: %w", ErrActionAuditPending, saveErr)
 	}
 	return err

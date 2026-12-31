@@ -53,7 +53,8 @@ const (
 	stateEntryPrefix   = "state/"
 	rulesEntryPrefix   = "rules/"
 	stateLockFileName  = "csm.lock"
-	firewallStateEntry = stateEntryPrefix + "firewall/state.json"
+	firewallStatePath  = "firewall/state.json"
+	firewallStateEntry = stateEntryPrefix + firewallStatePath
 	journalEntry       = stateEntryPrefix + FirewallJournalPath
 )
 
@@ -111,12 +112,12 @@ type Manifest struct {
 
 // ExportOptions configures Export.
 type ExportOptions struct {
-	StatePath   string                         // /var/lib/csm/state, source for state JSON files
-	RulesPath   string                         // /opt/csm/rules, source for signature cache (empty -> skip)
-	DstPath     string                         // .csmbak file to create
-	IncludeFile func(string, os.FileInfo) bool // optional selection of regular state and rule files for diagnostics
-	CopyJournal func(string) (bool, error)     // copies the firewall journal when the caller has it open; nil opens it here
-	Manifest    Manifest                       // caller fills CSMVersion/SourceHostname/SourcePlatform; rest filled here
+	StatePath   string                                                 // /var/lib/csm/state, source for state JSON files
+	RulesPath   string                                                 // /opt/csm/rules, source for signature cache (empty -> skip)
+	DstPath     string                                                 // .csmbak file to create
+	IncludeFile func(string, os.FileInfo) bool                         // optional selection of regular state and rule files for diagnostics
+	CopyJournal func(path string, pinState func() error) (bool, error) // live journal copy, nil for a stopped daemon
+	Manifest    Manifest                                               // caller fills CSMVersion/SourceHostname/SourcePlatform; rest filled here
 }
 
 // ExportResult summarises a successful export.
@@ -227,11 +228,26 @@ func (db *DB) Export(opts ExportOptions) (*ExportResult, error) {
 	journalPath := snapPath + ".journal"
 	journalSource := filepath.Join(stateRoot, FirewallJournalPath)
 	var hasJournal bool
+	var rows *os.File
+	defer func() {
+		if rows != nil {
+			_ = rows.Close()
+		}
+	}()
+	liveSnapshot := false
 	// A diagnostic filter must see the original path and inode, not the
 	// unrelated name and inode of the sanitized copy.
 	if opts.IncludeFile == nil || journal != nil && opts.IncludeFile(journalSource, journal) {
 		if opts.CopyJournal != nil {
-			hasJournal, err = opts.CopyJournal(journalPath)
+			hasJournal, err = opts.CopyJournal(journalPath, func() error {
+				if rows != nil {
+					_ = rows.Close()
+				}
+				var openErr error
+				rows, openErr = openFirewallRows(stateRoot)
+				liveSnapshot = openErr == nil
+				return openErr
+			})
 		} else {
 			hasJournal, err = CopyFirewallJournal(stateRoot, journalPath)
 		}
@@ -315,6 +331,17 @@ func (db *DB) Export(opts ExportOptions) (*ExportResult, error) {
 
 	// 3. state files (skip runtime-owned files captured separately or not at all).
 	stateSkip := append([]string{"csm.db", FirewallJournalPath, stateLockFileName, "exports"}, transientStatePaths...)
+	if liveSnapshot {
+		// Absence at the time of the snapshot matters too. A first
+		// change during the walk belongs to the next archive.
+		stateSkip = append(stateSkip, firewallStatePath)
+		if rows != nil {
+			path := filepath.Join(stateRoot, firewallStatePath)
+			if err = streamOpenFileToTar(tw, firewallStateEntry, path, rows, man.ExportTS, include); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if err = walkDirIntoTar(tw, stateRoot, stateEntryPrefix, stateSkip, man.ExportTS, dstDirInfo, include); err != nil {
 		return nil, err
 	}
@@ -497,6 +524,12 @@ func Import(opts ImportOptions) (*ImportResult, error) {
 			_ = f.Close()
 			return nil, fmt.Errorf("staging copy %s: %w", clean, copyErr)
 		}
+		if clean == firewallStateEntry || clean == journalEntry {
+			if syncErr := f.Sync(); syncErr != nil {
+				_ = f.Close()
+				return nil, fmt.Errorf("syncing staged %s: %w", clean, syncErr)
+			}
+		}
 		if closeErr := f.Close(); closeErr != nil {
 			return nil, fmt.Errorf("closing staged file: %w", closeErr)
 		}
@@ -656,15 +689,71 @@ func restoreFirewallFiles(stage, statePath string, journal bool) error {
 		return err
 	}
 	defer func() { _ = dst.Close() }()
-	if err = src.ReplaceTo("state.json", dst, "state.json"); err != nil {
+
+	// Retire the old journal first. A crash between renames can then
+	// leave rows without history, never history for different rows.
+	// A regular placeholder also prevents moving a directory into stage.
+	old, err := src.CreateTemp()
+	if err != nil {
 		return err
 	}
-	if journal {
-		err = src.ReplaceTo(FirewallJournalName, dst, FirewallJournalName)
-	} else if err = dst.Remove(FirewallJournalName); os.IsNotExist(err) {
-		err = nil
+	if err = old.Close(); err != nil {
+		return err
 	}
-	return errors.Join(err, dst.Sync())
+	err = dst.ReplaceTo(FirewallJournalName, src, old.Name())
+	hadJournal := err == nil
+	if !hadJournal && !os.IsNotExist(err) {
+		return err
+	}
+	restoreJournal := func(cause error) error {
+		if !hadJournal {
+			return cause
+		}
+		return errors.Join(cause, src.ReplaceTo(old.Name(), dst, FirewallJournalName), dst.Sync())
+	}
+	if hadJournal {
+		if err = dst.Sync(); err != nil {
+			return restoreJournal(err)
+		}
+	}
+
+	// Exchange keeps the previous state available for rollback without
+	// ever removing the authoritative name from the live directory.
+	const rows = "state.json"
+	info, err := dst.Stat(rows)
+	hadRows := !os.IsNotExist(err)
+	switch {
+	case !hadRows:
+		err = src.RenameTo(rows, dst, rows)
+	case err != nil && !errors.Is(err, syscall.ELOOP):
+		return restoreJournal(err)
+	case info != nil && info.IsDir():
+		return restoreJournal(fmt.Errorf("%s is a directory", rows))
+	default:
+		err = src.ExchangeTo(rows, dst, rows)
+	}
+	if err != nil {
+		return restoreJournal(err)
+	}
+	if err = dst.Sync(); err == nil {
+		if !journal {
+			return nil
+		}
+		if err = src.RenameTo(FirewallJournalName, dst, FirewallJournalName); err == nil {
+			return dst.Sync()
+		}
+	}
+	var rollback error
+	if hadRows {
+		rollback = src.ReplaceTo(rows, dst, rows)
+	} else {
+		rollback = dst.Remove(rows)
+	}
+	if rollback = errors.Join(rollback, dst.Sync()); rollback != nil {
+		// Do not put old history beside rows we could not put back.
+		return errors.Join(err, fmt.Errorf("restoring previous firewall state: %w", rollback))
+	}
+	return restoreJournal(err)
 }
 
 func isTransientStateArchiveEntry(name string) bool {
@@ -770,6 +859,24 @@ func sha256File(path string) (string, error) {
 
 type archiveFilter func(string, os.FileInfo) (bool, error)
 
+// Pin the inode, not just its name. Like the state walk, omit links and
+// missing files. The engine writes a new inode on every state change.
+func openFirewallRows(root string) (*os.File, error) {
+	dir, err := openFirewallDir(root)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	f, err := dir.OpenFile("state.json", os.O_RDONLY, 0)
+	if os.IsNotExist(err) || errors.Is(err, syscall.ELOOP) {
+		return nil, nil
+	}
+	return f, err
+}
+
 func streamFileToTar(tw *tar.Writer, name, srcPath string, modTime time.Time, include archiveFilter) error {
 	// #nosec G304 -- srcPath is supplied by Export's caller (the daemon's control handler, sourced from cfg.StatePath / cfg.Signatures.RulesDir) or is the bbolt snapshot path created via os.CreateTemp earlier in Export. Both are root-controlled; csm runs as root via systemd. Not attacker-controlled.
 	f, err := os.OpenFile(srcPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -777,6 +884,10 @@ func streamFileToTar(tw *tar.Writer, name, srcPath string, modTime time.Time, in
 		return fmt.Errorf("open %s: %w", srcPath, err)
 	}
 	defer f.Close()
+	return streamOpenFileToTar(tw, name, srcPath, f, modTime, include)
+}
+
+func streamOpenFileToTar(tw *tar.Writer, name, srcPath string, f *os.File, modTime time.Time, include archiveFilter) error {
 	info, err := f.Stat()
 	if err != nil {
 		return fmt.Errorf("stat %s: %w", srcPath, err)

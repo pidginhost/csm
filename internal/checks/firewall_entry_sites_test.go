@@ -276,8 +276,10 @@ var nonFirewallReferences = firewallExclusions{
 	"internal/state/state.go:Open":                                        {firewallStateRef: {1, "finding state"}},
 	"internal/state/state.go:Store.save":                                  {firewallStateWriteRef: {1, "finding state"}},
 	"internal/state/worker_suppression.go:ReadRawAt":                      {firewallStateWriteRef: {1, "open finding state read-only"}},
-	"internal/store/archive.go:firewallStateEntry":                        {firewallStateRef: {1, "archive member name"}},
+	"internal/store/archive.go:firewallStatePath":                         {firewallStateRef: {1, "archive member name"}},
 	"internal/store/archive.go:installArchiveFile":                        {firewallStateWriteRef: {1, "reject a second copy"}},
+	"internal/store/archive.go:openFirewallRows":                          {firewallStateWriteRef: {1, "open saved rows read-only for export"}},
+	"internal/store/firewall_journal.go:ArchiveJournalSource":             {firewallStateRef: {1, "reject an archive over the saved rows"}},
 	"internal/webui/api.go:Server.apiBlockedIPs":                          {firewallStateRef: {1, "read saved blocks"}},
 	"internal/checks/firewall.go:CheckFirewall": {
 		nftCommandRef + ` cmdExec.RunContextStdout(ctx, "nft", "-s", "-t", "list", "table", "inet", "csm")`: {1, "list table"},

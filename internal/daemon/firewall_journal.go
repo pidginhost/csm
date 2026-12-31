@@ -75,13 +75,16 @@ func (j *firewallJournal) open() ([]firewall.JournalRecord, error) {
 
 // copyTo writes a backup copy. The lock keeps the journal from being opened
 // while nobody but the copy holds it.
-func (j *firewallJournal) copyTo(statePath, path string) (bool, error) {
+func (j *firewallJournal) copyTo(statePath, path string, pin func() error) (bool, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.db == nil {
+		if err := pin(); err != nil {
+			return false, err
+		}
 		return store.CopyFirewallJournal(statePath, path)
 	}
-	return true, j.db.SnapshotTo(path)
+	return true, j.db.SnapshotWithState(path, pin)
 }
 
 func (j *firewallJournal) close() {

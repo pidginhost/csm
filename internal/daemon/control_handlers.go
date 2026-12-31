@@ -407,10 +407,8 @@ func prepareExportStagingPath(statePath, dstPath string, now time.Time) (string,
 		return "", fmt.Errorf("destination must name an archive file")
 	}
 	// Export checks the staging path. The CLI will move it to dstPath.
-	if base == store.FirewallJournalName {
-		if _, err := store.ArchiveJournalSource(statePath, dstPath); err != nil {
-			return "", err
-		}
+	if _, err := store.ArchiveJournalSource(statePath, dstPath); err != nil {
+		return "", err
 	}
 	exportDir := filepath.Join(statePath, "exports")
 	if err := os.MkdirAll(exportDir, 0o700); err != nil {
@@ -459,7 +457,9 @@ func (d *Daemon) exportStore(cfg *config.Config, dstPath string, include func(st
 		RulesPath:   cfg.Signatures.RulesDir,
 		DstPath:     dstPath,
 		IncludeFile: include,
-		CopyJournal: func(path string) (bool, error) { return d.fwJournal.copyTo(cfg.StatePath, path) },
+		CopyJournal: func(path string, pin func() error) (bool, error) {
+			return d.fwJournal.copyTo(cfg.StatePath, path, pin)
+		},
 		Manifest: store.Manifest{
 			CSMVersion:     d.version,
 			SourceHostname: hostname,

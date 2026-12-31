@@ -184,7 +184,7 @@ func (e *Engine) planUndoLocked(rec JournalRecord, prior, saved FirewallState) (
 
 	// Older files can spell a single block several ways. Use the same
 	// deadline for the kernel batch as saveState will keep.
-	previous := FirewallState(e.undoRowsLocked(rec.Before, rec.Request, rec.Evicted))
+	previous := FirewallState(e.adjustedRowsLocked(rec.Before, rec.Request, rec.Evicted))
 	normalizeFirewallStateIPs(&previous)
 	// The address this block pushed out returns only if it is still free.
 	// Its place in the undo of an undo is not optional.
@@ -210,7 +210,7 @@ func (e *Engine) planUndoLocked(rec JournalRecord, prior, saved FirewallState) (
 		}
 	}
 	before := journalRows(previous, rec.Request, p.evicted)
-	after := e.undoRowsLocked(rec.After, rec.Request, p.evicted)
+	after := e.adjustedRowsLocked(rec.After, rec.Request, p.evicted)
 	p.cur, _ = journalRows(prior, rec.Request, p.evicted).unexpired(lease, now, wall)
 	p.want, _ = before.unexpired(lease, now, wall)
 	liveAfter, _ := after.unexpired(lease, now, wall)
@@ -345,6 +345,20 @@ func (e *Engine) planRangeUndoLocked(p *journalUndo, prior FirewallState, now, l
 	if set, _, _ := e.resolveSubnetSet(network); set == nil {
 		return fmt.Errorf("no matching set for %s (IPv6 disabled?)", network)
 	}
+	// Replacing the merged ranges rewrites both installed sets. Check
+	// the entire union, including any coverage outside this prefix.
+	for _, set := range e.subnetSets(blockFamilies{v4: true, v6: true}) {
+		if set == nil {
+			continue
+		}
+		got := p.live.elements(set)
+		if got.err != nil {
+			return errors.Join(ErrActionUnknown, got.err)
+		}
+		if !slices.Equal(got.actual, got.want) {
+			return fmt.Errorf("%w: live subnet blocks differ from the saved ranges", ErrActionStale)
+		}
+	}
 	// A conditional release can leave other owners at this range.
 	// Their rows, even expired ones awaiting retirement, stay theirs.
 	p.next.BlockedNet = slices.DeleteFunc(p.next.BlockedNet, func(row SubnetEntry) bool {
@@ -380,7 +394,7 @@ func (e *Engine) planRangeUndoLocked(p *journalUndo, prior FirewallState, now, l
 
 // Move both snapshots before testing expiry or comparing them to the
 // saved rows. ReleaseClock moved those rows by the same amounts.
-func (e *Engine) undoRowsLocked(rows JournalRows, req ActionRequest, evicted string) JournalRows {
+func (e *Engine) adjustedRowsLocked(rows JournalRows, req ActionRequest, evicted string) JournalRows {
 	out := journalRows(FirewallState(rows), req, evicted)
 	if e.held.now.IsZero() {
 		for i := range out.Blocked {
@@ -483,50 +497,55 @@ func (e *Engine) undoAddressLocked(prior FirewallState, p journalUndo) (resultEr
 		until time.Time
 	}
 	var adds, deletes []element
-	// The kernel can have expired an element a moment ago, and one missing
-	// element rejects the whole batch. Delete only what it still holds.
-	removeLive := func(set *nftables.Set, key []byte) error {
-		live, err := p.live.holds(set, key)
+	timed := false
+	checkAllow := len(p.cur.Allowed) > 0 || len(p.want.Allowed) > 0
+	for _, ip := range slices.DeleteFunc([]string{p.req.Target, p.evicted}, func(ip string) bool { return ip == "" }) {
+		is := func(row BlockedEntry) bool { return row.IP == ip }
+		old, back := slices.IndexFunc(p.cur.Blocked, is), slices.IndexFunc(p.want.Blocked, is)
+		set, key, err := e.resolveIPSet(ip, e.setBlocked, e.setBlocked6)
 		if err != nil {
-			return fmt.Errorf("the firewall did not answer; nothing was changed: %w", errors.Join(ErrActionUnknown, err))
+			return err
+		}
+		// Expiry can leave a missing element. A new element or another
+		// lifetime is a different decision, even if the file did not move.
+		got := p.live.elements(set)
+		if got.err != nil {
+			return fmt.Errorf("the firewall did not answer; nothing was changed: %w", errors.Join(ErrActionUnknown, got.err))
+		}
+		_, live := got.members[ip]
+		if live && (old < 0 || !got.agreeBlock(ip, p.cur.Blocked[old], true)) {
+			return fmt.Errorf("%w: the live block for %s changed", ErrActionStale, ip)
+		}
+		if old >= 0 && back >= 0 && SameBlockedEntry(p.cur.Blocked[old], p.want.Blocked[back]) {
+			continue
 		}
 		if live {
 			deletes = append(deletes, element{set: set, key: key})
 		}
-		return nil
-	}
-	timed := false
-	for _, ip := range slices.DeleteFunc([]string{p.req.Target, p.evicted}, func(ip string) bool { return ip == "" }) {
-		is := func(row BlockedEntry) bool { return row.IP == ip }
-		old, back := slices.IndexFunc(p.cur.Blocked, is), slices.IndexFunc(p.want.Blocked, is)
-		if old < 0 && back < 0 || old >= 0 && back >= 0 && SameBlockedEntry(p.cur.Blocked[old], p.want.Blocked[back]) {
-			continue
-		}
-		set, key, err := e.resolveIPSet(ip, e.setBlocked, e.setBlocked6)
-		if err == nil {
-			err = removeLive(set, key)
-		}
-		if err != nil {
-			return err
-		}
 		if back >= 0 {
+			// A new allow also prevents restoring a block. The evicted
+			// address was checked separately by freeAddress.
+			checkAllow = checkAllow || ip == p.req.Target
 			until := p.want.Blocked[back].ExpiresAt
 			adds = append(adds, element{set, key, until})
 			timed = timed || !until.IsZero()
 		}
 	}
-	if len(p.cur.Allowed) > 0 || len(p.want.Allowed) > 0 {
+	if checkAllow {
 		set, key, err := e.resolveIPSet(p.req.Target, e.setAllowed, e.setAllowed6)
 		if err != nil {
 			return err
 		}
-		if len(p.want.Allowed) == 0 {
-			if err := removeLive(set, key); err != nil {
-				return err
-			}
-		} else if live, err := p.live.holds(set, key); err != nil {
+		live, err := p.live.holds(set, key)
+		if err != nil {
 			return errors.Join(ErrActionUnknown, err)
-		} else if !live {
+		}
+		if live && len(p.cur.Allowed) == 0 {
+			return fmt.Errorf("%w: %s has a live allow", ErrActionStale, p.req.Target)
+		}
+		if live && len(p.want.Allowed) == 0 {
+			deletes = append(deletes, element{set: set, key: key})
+		} else if !live && len(p.want.Allowed) > 0 {
 			adds = append(adds, element{set: set, key: key})
 		}
 	}
@@ -562,8 +581,8 @@ func (e *Engine) undoAddressLocked(prior FirewallState, p journalUndo) (resultEr
 				if left, ok = blockTimeout(el.until, e.leaseNowLocked()); !ok {
 					return errors.New("restored block expired before send")
 				}
-				if net.IP(el.key).String() == p.req.Target && left != p.req.TTL {
-					act.rec.AppliedTTL = &left
+				if net.IP(el.key).String() == p.req.Target {
+					act.recordBlockTimeout(left)
 				}
 			}
 			if err := conn.SetAddElements(el.set, []nftables.SetElement{{Key: el.key, Timeout: left}}); err != nil {

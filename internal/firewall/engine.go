@@ -32,12 +32,13 @@ import (
 // Manages the nftables ruleset via netlink.
 type Engine struct {
 	journal                Journal
-	journalOn              bool               // AttachJournal was called, even with nil
-	journalErr             error              // last write or audit failure
-	journalReadErr         error              // a successful read cannot prove writes are back
-	openActions            bool               // some action may have no outcome yet
-	settlement             *JournalSettlement // after startup, verdicts still to be saved
-	applying               *journalAction     // the ruleset change in progress
+	journalOn              bool                      // AttachJournal was called, even with nil
+	journalErr             error                     // last write or audit failure
+	journalReadErr         error                     // a successful read cannot prove writes are back
+	openActions            bool                      // some action may have no outcome yet
+	settlement             *JournalSettlement        // after startup, verdicts still to be saved
+	unsavedTTL             map[string]*time.Duration // kernel timeouts lost to a failed outcome write
+	applying               *journalAction            // the ruleset change in progress
 	unverifiedBlockActions map[string]bool
 	failedBlockActions     map[string]bool
 	blockActionsUnproven   error
@@ -730,13 +731,16 @@ func (e *Engine) Apply() (resultErr error) {
 	}
 	e.applying = act
 	defer func() { e.applying = nil }()
-	if err := act.finish(e.applyRulesetLocked()); err != nil {
-		return err
+	if err := e.applyRulesetLocked(); err != nil {
+		return act.finish(err)
 	}
+	auditErr := act.finish(nil)
 	if restart != nil {
-		// A journal fault is reported in status. The new rules are live.
+		// The rules are live even if the caller needs an audit warning.
 		_ = e.finishOpenLocked(restart)
+		return auditErr
 	}
+	// Startup reports journal faults through status and keeps the engine.
 	return nil
 }
 
@@ -2753,11 +2757,12 @@ func (e *Engine) lengthenBlock(ip, reason, findingID string, timeout time.Durati
 	if err := e.conn.SetAddElements(targetSet, []nftables.SetElement{{Key: key, Timeout: kernelTTL}}); err != nil {
 		return rollback(fmt.Errorf("promoting %s: re-add element: %w", ip, err))
 	}
+	act.recordBlockTimeout(kernelTTL)
 	if err := act.flushed(e.conn.Flush()); err != nil {
 		return rollback(fmt.Errorf("promoting %s: flush: %w", ip, err))
 	}
 	source = entry.Source
-	e.legacyFileAuditLocked(op, "permblock", ip, reason, entry.Source, timeout)
+	e.legacyFileAuditLocked(op, "permblock", ip, reason, entry.Source, kernelTTL)
 	return BlockOutcomeLive, act.finish(nil)
 }
 
@@ -2958,23 +2963,19 @@ func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Dur
 			return BlockOutcomeNoop, fmt.Errorf("evicting temp block %s: %w", evictTempIP, err)
 		}
 	}
-	// A lost reply can still be confirmed from the saved intent later.
-	if act != nil && timeout != req.TTL {
-		act.rec.AppliedTTL = &timeout
+	flushErr := act.flushed(conn.Flush())
+	if flushErr != nil && (replaceExisting || evictSet != nil) && act.missingElement(flushErr) {
+		// The replacement or eviction element expired before the delete.
+		// Each retry updates the timeout in elem before sending.
+		flushErr = e.retryBlockAddAfterMissingElement(targetSet, elem, evictSet, evictKey, replaceExisting, expiresAt, act)
+		timeout = elem[0].Timeout
 	}
-	if err := act.flushed(conn.Flush()); err != nil {
-		if (replaceExisting || evictSet != nil) && act.missingElement(err) {
-			// state.json said blocked but the kernel had already expired the
-			// replacement or eviction element, so the whole batch was rejected
-			// on that delete. Retry without whichever stale delete failed.
-			err = e.retryBlockAddAfterMissingElement(targetSet, elem, evictSet, evictKey, replaceExisting, expiresAt, act)
+	act.recordBlockTimeout(timeout)
+	if flushErr != nil {
+		if restoreErr := act.restored(e.restoreBlockStateAfterFailureLocked(priorState, ip)); restoreErr != nil {
+			return BlockOutcomeNoop, fmt.Errorf("flushing: %w (state restore failed: %v)", flushErr, restoreErr)
 		}
-		if err != nil {
-			if restoreErr := act.restored(e.restoreBlockStateAfterFailureLocked(priorState, ip)); restoreErr != nil {
-				return BlockOutcomeNoop, fmt.Errorf("flushing: %w (state restore failed: %v)", err, restoreErr)
-			}
-			return BlockOutcomeNoop, fmt.Errorf("flushing: %w", err)
-		}
+		return BlockOutcomeNoop, fmt.Errorf("flushing: %w", flushErr)
 	}
 	if evictTempIP != "" {
 		e.legacyActionAuditLocked(req.op, "evict_temp", evictTempIP, evictTempReason, SourceSystem, 0)

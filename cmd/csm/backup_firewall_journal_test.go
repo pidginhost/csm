@@ -258,6 +258,16 @@ func TestBackupCannotOverwriteJournal(t *testing.T) {
 	if after, err := os.ReadFile(out); err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("backup changed the journal: %v", err)
 	}
+	rows := filepath.Join(link, "state.json")
+	if err := os.WriteFile(rows, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteBackupArchive(rows, BackupSources{StateDir: state}); err == nil {
+		t.Fatal("allowed backup onto firewall state")
+	}
+	if after, err := os.ReadFile(rows); err != nil || string(after) != "{}" {
+		t.Fatalf("backup changed the firewall state: %v", err)
+	}
 }
 
 func TestBackupDamagedJournalWarning(t *testing.T) {

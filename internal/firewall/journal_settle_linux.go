@@ -115,23 +115,18 @@ func (s *JournalSettlement) compareRows(e *Engine, view *journalSnapshot, open [
 	}
 }
 
-// A release can move both sides of an open undo before its outcome
-// is saved. Only addresses can have allows, which keep wall deadlines
-// even while the engine clock is held.
+// A clock release can move both sides of an open action before its outcome
+// is saved. Startup still compares any marks left on disk as they stand.
 func (e *Engine) journalVerdictLocked(rec JournalRecord, state FirewallState, lease, now, wall time.Time) journalVerdict {
-	if rec.Request.UndoOf != "" {
-		// Startup compares the rows before moving an earlier hold's
-		// deadlines. A mark still on disk is evidence as it stands.
-		saved := journalRows(state, rec.Request, rec.Evicted)
-		held := slices.ContainsFunc(saved.Blocked, func(row BlockedEntry) bool { return !row.Held.At.IsZero() }) ||
-			slices.ContainsFunc(saved.BlockedNet, func(row SubnetEntry) bool { return !row.Held.At.IsZero() })
-		if !held {
-			rec.Before = e.undoRowsLocked(rec.Before, rec.Request, rec.Evicted)
-			rec.After = e.undoRowsLocked(rec.After, rec.Request, rec.Evicted)
-		}
-		if len(rec.Before.Allowed)+len(rec.After.Allowed) > 0 {
-			now = wall
-		}
+	held := slices.ContainsFunc(state.Blocked, func(row BlockedEntry) bool { return !row.Held.At.IsZero() }) ||
+		slices.ContainsFunc(state.BlockedNet, func(row SubnetEntry) bool { return !row.Held.At.IsZero() })
+	if !held {
+		rec.Before = e.adjustedRowsLocked(rec.Before, rec.Request, rec.Evicted)
+		rec.After = e.adjustedRowsLocked(rec.After, rec.Request, rec.Evicted)
+	}
+	// A single action never changes both ranges and allows.
+	if len(rec.Before.Allowed)+len(rec.After.Allowed) > 0 {
+		now = wall
 	}
 	phase, detail := rec.verdict(state, lease, now)
 	return journalVerdict{phase, detail}
@@ -176,8 +171,11 @@ func (e *Engine) finishComparedLocked(pick func(JournalRecord) bool) ([]JournalR
 	}
 	s := e.settlement
 	s.compare(e, open)
-	if len(open) == 0 && s != nil {
-		clear(s.verdicts)
+	if len(open) == 0 {
+		clear(e.unsavedTTL)
+		if s != nil {
+			clear(s.verdicts)
+		}
 	}
 	e.openActions = false
 	var errs []error
@@ -213,10 +211,11 @@ func (e *Engine) finishComparedLocked(pick func(JournalRecord) bool) ([]JournalR
 
 // settleActionLocked closes an open action and delivers its audit.
 func (e *Engine) settleActionLocked(rec JournalRecord, v journalVerdict) error {
-	closed, err := e.journal.FinishFirewallAction(rec.Request.ID, v.phase, v.detail, time.Now(), nil)
+	closed, err := e.journal.FinishFirewallAction(rec.Request.ID, v.phase, v.detail, time.Now(), e.unsavedTTL[rec.Request.ID])
 	if err != nil {
 		e.keepVerdictLocked(rec.Request.ID, v)
 	} else {
+		delete(e.unsavedTTL, rec.Request.ID)
 		if e.settlement != nil {
 			delete(e.settlement.verdicts, rec.Request.ID)
 		}
@@ -250,7 +249,7 @@ func (e *Engine) SettleOpenActions() error {
 		}
 		e.noteJournalLocked(nil)
 	}
-	silent, err := e.settleOpenLocked(func(JournalRecord) bool { return true })
+	silent, err := e.settleOpenLocked(nil, "")
 	if readErr != nil {
 		e.journalReadErr = errors.Join(readErr, e.journalReadErr)
 	}
@@ -260,10 +259,39 @@ func (e *Engine) SettleOpenActions() error {
 	return errors.Join(silent, err, readErr, dueErr)
 }
 
-// settleOpenLocked settles the open actions pick selects. silent is the
-// kernel's failure to answer, err a fault of the journal or the saved rows.
-func (e *Engine) settleOpenLocked(pick func(JournalRecord) bool) (silent, err error) {
-	open, err := e.finishComparedLocked(pick)
+// A flush replaces all address blocks, including the ones an allow or
+// an undo removed. It does not touch ranges or port policy.
+func (req ActionRequest) touchesBlocks() bool {
+	switch req.Operation {
+	case "block", "unblock", "promote", "lift", "allow", "temp_allow", "flush":
+		return true
+	case "remove_allow":
+		return req.UndoOf != ""
+	}
+	return false
+}
+
+// settleOpenLocked checks actions the next change could obscure, or every
+// action on a maintenance tick. Only silence on the same target can hold
+// up a change. A journal or saved state fault is returned separately.
+func (e *Engine) settleOpenLocked(next *ActionRequest, evicted string) (silent, err error) {
+	var targets []string
+	if next != nil {
+		targets = next.targets(evicted)
+	}
+	open, err := e.finishComparedLocked(func(rec JournalRecord) bool {
+		switch {
+		case next == nil:
+			return true
+		case next.Operation == "flush":
+			return len(rec.Before.Blocked)+len(rec.After.Blocked) > 0 || rec.Request.Operation == "flush"
+		case rec.Request.Operation == "flush":
+			return next.touchesBlocks()
+		case rulesetAction(rec.Request.Operation):
+			return false
+		}
+		return slices.ContainsFunc(rec.Request.targets(rec.Evicted), func(t string) bool { return slices.Contains(targets, t) })
+	})
 	if len(open) == 0 {
 		return nil, err
 	}
@@ -283,7 +311,11 @@ func (e *Engine) settleOpenLocked(pick func(JournalRecord) bool) (silent, err er
 		rows := index.rows(rec)
 		agree, liveErr := live.agree(rec, rows)
 		if liveErr != nil {
-			unanswered = append(unanswered, fmt.Errorf("%w: %s %s: %w", ErrActionUnknown, rec.Request.Operation, rec.Request.Target, liveErr))
+			// A dump for an interrupted flush can fail on another
+			// address family. Never turn it into a global hold.
+			if next == nil || next.Operation != "flush" && rec.Request.Operation != "flush" {
+				unanswered = append(unanswered, fmt.Errorf("%w: %s %s: %w", ErrActionUnknown, rec.Request.Operation, rec.Request.Target, liveErr))
+			}
 			continue
 		}
 		if agree {
@@ -484,7 +516,7 @@ func (l liveSets) agree(rec JournalRecord, rows FirewallState) (bool, error) {
 		return l.agreeRange(rec.Request.Target)
 	case "remove_allow":
 		if rec.Request.UndoOf == "" { // an undo can swap the allow for a block
-			return l.agreeAllow(rows.Allowed, rec.Request.Target, l.now)
+			return l.agreeAllow(rows.Allowed, rec.Request.Target)
 		}
 	case "flush":
 		return l.flush()
@@ -512,14 +544,14 @@ func (l liveSets) agree(rec JournalRecord, rows FirewallState) (bool, error) {
 	}
 	if rec.Request.UndoOf != "" {
 		for _, ip := range rec.Request.targets(rec.Evicted) {
-			if ok, err := l.agreeAllow(rows.Allowed, ip, l.wall); !ok || err != nil {
+			if ok, err := l.agreeAllow(rows.Allowed, ip); !ok || err != nil {
 				return false, err
 			}
 		}
 		return true, nil
 	}
 	if allowAction(rec.Request.Operation) {
-		return l.agreeAllow(rows.Allowed, rec.Request.Target, l.now)
+		return l.agreeAllow(rows.Allowed, rec.Request.Target)
 	}
 	return true, nil
 }
@@ -533,7 +565,7 @@ func (got *liveSetRead) agreeBlock(ip string, row BlockedEntry, want bool) bool 
 	return snap.proves(row, blockObservation{el: el, before: got.before, after: got.after}, present)
 }
 
-func (l liveSets) agreeAllow(rows []AllowedEntry, target string, at time.Time) (bool, error) {
+func (l liveSets) agreeAllow(rows []AllowedEntry, target string) (bool, error) {
 	if l.e.setAllowed == nil {
 		return false, errors.New("allowed set unavailable")
 	}
@@ -548,7 +580,7 @@ func (l liveSets) agreeAllow(rows []AllowedEntry, target string, at time.Time) (
 	ip := journalAddress(target)
 	_, present := got.members[ip]
 	want := slices.ContainsFunc(rows, func(row AllowedEntry) bool {
-		return journalAddress(row.IP) == ip && (row.ExpiresAt.IsZero() || row.ExpiresAt.After(at))
+		return journalAddress(row.IP) == ip && (row.ExpiresAt.IsZero() || row.ExpiresAt.After(l.wall))
 	})
 	return present == want, got.err
 }

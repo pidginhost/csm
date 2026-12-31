@@ -423,6 +423,8 @@ func (r JournalRecord) audit() ([]actionlog.Record, []AuditEntry) {
 	entry := AuditEntry{Timestamp: r.UpdatedAt, Action: action, IP: req.Target, Reason: req.Reason, Source: req.Source}
 	if action == "block" {
 		entry.Source = req.blockEntrySource()
+	}
+	if action == "block" || action == "permblock" {
 		// Only the firewall audit reports time left at the kernel send.
 		// The action log keeps the duration the caller requested.
 		if r.AppliedTTL != nil {

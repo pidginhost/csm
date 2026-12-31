@@ -437,7 +437,7 @@ func openFirewallDir(statePath string) (*safepath.Dir, error) {
 }
 
 // ArchiveJournalSource identifies the live file to exclude from every input
-// tree. Protect its name even before the first action creates the journal.
+// tree. Protect both names even before the first action creates either file.
 func ArchiveJournalSource(statePath, output string) (os.FileInfo, error) {
 	dir, err := openFirewallDir(statePath)
 	if os.IsNotExist(err) {
@@ -447,7 +447,7 @@ func ArchiveJournalSource(statePath, output string) (os.FileInfo, error) {
 		return nil, err
 	}
 	defer func() { _ = dir.Close() }()
-	if parent, name := filepath.Split(output); name == FirewallJournalName {
+	if parent, name := filepath.Split(output); name == FirewallJournalName || name == "state.json" {
 		src, statErr := dir.Info()
 		if statErr != nil {
 			return nil, statErr
@@ -460,7 +460,7 @@ func ArchiveJournalSource(statePath, output string) (os.FileInfo, error) {
 			return nil, statErr
 		}
 		if os.SameFile(src, dst) {
-			return nil, errors.New("archive output must not overwrite the firewall journal")
+			return nil, errors.New("archive output must not overwrite the firewall journal or its saved state")
 		}
 	}
 	info, err := dir.Stat(FirewallJournalName)
@@ -533,6 +533,12 @@ func CopyFirewallJournal(statePath, path string, checks ...func(int64) error) (b
 // actions are closed and its audits settled: a restore must neither resume
 // work nor report old changes again.
 func (j *FirewallJournal) SnapshotTo(path string) error {
+	return j.SnapshotWithState(path, nil)
+}
+
+// SnapshotWithState pins the live state file at the same journal version
+// the export copies. The engine can keep replacing state.json during I/O.
+func (j *FirewallJournal) SnapshotWithState(path string, pin func() error) error {
 	dir, err := safepath.OpenDir(filepath.Dir(path))
 	if err != nil {
 		return err
@@ -544,7 +550,7 @@ func (j *FirewallJournal) SnapshotTo(path string) error {
 	if err != nil {
 		return err
 	}
-	if err = j.writeSnapshot(dir, out); err == nil {
+	if err = j.writeSnapshot(dir, out, pin); err == nil {
 		err = dir.RenameTo(out.Name(), dir, filepath.Base(path))
 	}
 	if err != nil {
@@ -554,11 +560,29 @@ func (j *FirewallJournal) SnapshotTo(path string) error {
 }
 
 // writeSnapshot closes out even if the source cannot be read.
-func (j *FirewallJournal) writeSnapshot(dir *safepath.Dir, out *os.File) error {
-	err := j.db.View(func(tx *bolt.Tx) error {
-		_, copyErr := tx.WriteTo(out)
-		return copyErr
-	})
+func (j *FirewallJournal) writeSnapshot(dir *safepath.Dir, out *os.File, pin func() error) error {
+	// Bracket the open with two short reads of the commit number. If
+	// a writer got there first, pin again before copying any pages.
+	// No file lookup or nested transaction holds the journal read lock.
+	version := -1
+	var err error
+	for {
+		var changed bool
+		err = j.db.View(func(tx *bolt.Tx) error {
+			if pin != nil && version != tx.ID() {
+				version, changed = tx.ID(), true
+				return nil
+			}
+			_, copyErr := tx.WriteTo(out)
+			return copyErr
+		})
+		if err != nil || !changed {
+			break
+		}
+		if err = pin(); err != nil {
+			break
+		}
+	}
 	if err == nil {
 		err = out.Sync()
 	}
