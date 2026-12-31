@@ -43,6 +43,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Enabling or disabling PHP Shield restarts all affected PHP-FPM services that share their settings.
 - Restarting a container or resetting the saved clock no longer delays automatic blocks or ends temporary blocks early.
 - With SELinux enforcing, requests that PHP Shield blocks under PHP-FPM now raise findings.
+- `csm doctor` no longer counts CSM's own download workers as CageFS accounts without the PHP Shield mount.
 - `csm doctor` no longer warns about PHP-FPM in containers, and counts PHP-FPM pools that load PHP Shield themselves.
 - CSM restarts only PHP-FPM services it can confirm belong to the host.
 
