@@ -86,6 +86,21 @@ func TestWebmailLoginDuringALookupOutageHasNoOrigin(t *testing.T) {
 	}
 }
 
+// The login was placed, but whether its address hides the country is asked
+// again at each send. Without that answer the send shows no country.
+func TestWebmailSendDuringALookupOutageHasNoCountry(t *testing.T) {
+	travelCase(t)
+	down := flakyGeo(t)
+	travel(t, travelStep{"webmail", airportIP, time.Hour})
+	for _, out := range []bool{false, true} {
+		down[airportIP] = out
+		country, _, login := sendCountry(eximAutoHoldConfig(), travelMailbox, "::1", time.Now())
+		if out != (country == "") || out != (login == nil) {
+			t.Errorf("outage %v: country %q, login %+v", out, country, login)
+		}
+	}
+}
+
 func TestUnplacedLoginsAreBounded(t *testing.T) {
 	var l loginNotes
 	now := time.Now()

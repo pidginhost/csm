@@ -780,7 +780,7 @@ Each kind has its own supervisor, in units `csm-parse-worker-remote<slot>-<gener
 
 An unchanged download is checked again with `verify_geoip`. CSM downloads it again only when the worker refuses the file or the file is missing, not when the worker fails.
 
-`geoip.DB` holds the installed databases as open files and passes them with each lookup (op `lookup_geoip`, up to 100 addresses). The worker maps them for that request only. `geoip.CheckInfo` checks every answer. `DB` caches answers, bounds how long a caller waits and pauses after a failure. Use `LookupAll` for lists.
+`geoip.DB` holds the installed databases as open files and passes them with each lookup (op `lookup_geoip`, up to 100 addresses). The worker maps them for that request only. `geoip.CheckInfo` checks every answer. `DB` caches answers, bounds how long a caller waits, and pauses after a failure or repeated slow answers. Use `LookupAll` for lists.
 
 `Info.Unavailable` marks an address the worker could not be asked about. Treat it as an unknown country, and never store it. A caller about to block an address asks `checks.MayBeKnownProxy`, a caller about to trust one asks `checks.KnownProxyPeer`. The recheck of queued blocks also asks `KnownProxyPeer`, because an outage says nothing new about their addresses.
 
