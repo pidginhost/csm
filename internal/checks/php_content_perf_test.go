@@ -33,7 +33,7 @@ func runCodeEvalPrimitiveWithTimeout(t *testing.T, code string) bool {
 	t.Helper()
 	done := make(chan bool, 1)
 	go func() {
-		done <- hasCodeEvalPrimitiveWithRequest(code)
+		done <- phpExpressionsIn(code).hasCodeEvalPrimitiveWithRequest()
 	}()
 
 	// The budget separates linear peeling from a runaway scan, and the gap is

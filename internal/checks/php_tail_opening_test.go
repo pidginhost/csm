@@ -2,6 +2,8 @@ package checks
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -136,6 +138,162 @@ func TestPHPTailIsReadAsEachServerDoes(t *testing.T) {
 	}
 }
 
+// Changing a setting can change the reading on either side of the cut.
+// Each server has to see enough evidence in its own two windows.
+func TestPHPLargeFileDialectAcrossWindows(t *testing.T) {
+	const eval = "eval() directly wrapping encoding/compression function"
+	for name, tc := range map[string]struct {
+		head, before, tail string
+		want               alert.Severity
+	}{
+		"short tag in tail":           {"", "?>", "<? " + tailRequestShell, alert.High},
+		"short tag disabled in tail":  {"", "?>", "<? /* ?><?php " + tailRequestShell, alert.High},
+		"hash comment in tail":        {"", "", "#[A] " + tailRequestShell, alert.High},
+		"hash comment hides quote":    {"", "", "#['\n" + tailRequestShell, alert.High},
+		"heredoc in tail":             {"", "", "$s = <<<A\n value\n A;\n" + tailRequestShell, alert.High},
+		"indent before cut":           {"", "$s = <<<A\n value\n ", "A;\n" + tailRequestShell, alert.High},
+		"cut through a closing label": {"", "$s = <<<ABC\n value\n A", "BC;\n" + tailRequestShell, alert.High},
+		"closing label with suffix":   {"", "$s = <<<A\n", "A it's\nA;\n" + tailRequestShell, alert.High},
+		"second change after cut":     {"", "#[' ?>", "<? /* ?><?php " + tailRequestShell, alert.High},
+		"settings agree again":        {"", "?>", "<?xml version='1.0'?><?php #[A]\n" + tailRequestShell, alert.Critical},
+		"only short tags in head":     {"?><? " + tailRequestShell + "?><?php ", "", "", alert.Critical},
+		"only old PHP in head":        {"#['\n" + tailRequestShell, "", "", alert.High},
+		"head evidence varies":        {"?><? " + tailHiddenCall + "?><?php ", "", "eval(base64_decode($s));", alert.High},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := "<?php " + tc.head + strings.Repeat(" ", phpContentReadSize) + tc.before +
+				tc.tail + strings.Repeat(" ", phpContentTailSize-len(tc.tail))
+			got := analyzePHPString(t, src)
+			if got.severity != tc.want || !slices.Contains(got.indicators, eval) {
+				t.Fatalf("got %v %q, want %v including %q", got.severity, got.indicators, tc.want, eval)
+			}
+		})
+	}
+}
+
+// Both windows were read, but the bytes that tell how the second one
+// starts were unavailable. The scan must stay eligible for a retry.
+type phpGapReadError struct {
+	*strings.Reader
+	err error
+}
+
+func (f phpGapReadError) ReadAt(buf []byte, off int64) (int, error) {
+	if off >= phpContentReadSize && off < phpContentReadSize+phpLexChunk {
+		return 0, f.err
+	}
+	return f.Reader.ReadAt(buf, off)
+}
+
+func TestPHPTailContextReadError(t *testing.T) {
+	for _, readErr := range []error{io.ErrClosedPipe, io.EOF} {
+		for _, end := range []string{"", tailRequestShell} {
+			src := "<?php " + strings.Repeat(" ", phpContentReadSize+phpLexChunk+phpContentTailSize) + end
+			file := phpGapReadError{strings.NewReader(src), readErr}
+			got := analyzePHPContentReaderAt("", file, file.Size())
+			if got.readOK || got.severity == alert.Critical || (got.severity == alert.High) != (end != "") {
+				t.Errorf("error %v, end %q: readOK=%t, severity=%v, indicators=%q", readErr, end, got.readOK, got.severity, got.indicators)
+			}
+		}
+	}
+}
+
+// A scan that sees two versions of the gap cannot use one for each
+// dialect, even if the two individual readings happen to agree.
+type changingPHPGap struct {
+	*strings.Reader
+	reads int
+}
+
+func (f *changingPHPGap) ReadAt(buf []byte, off int64) (int, error) {
+	n, err := f.Reader.ReadAt(buf, off)
+	if off == phpContentReadSize && n > 0 {
+		f.reads++
+		if f.reads > 1 {
+			buf[0] = '\n'
+		}
+	}
+	return n, err
+}
+
+func TestPHPTailChangedDuringScan(t *testing.T) {
+	src := "<?php ?><? ?><?php " + strings.Repeat(" ", phpContentReadSize+phpContentTailSize) + tailRequestShell
+	stable := strings.NewReader(src)
+	got := analyzePHPContentReaderAt("", stable, stable.Size())
+	if !got.readOK || got.severity != alert.Critical || got.digest != fmt.Sprintf("%x", sha256.Sum256([]byte(src))) {
+		t.Errorf("stable: readOK=%t, severity=%v, digest=%q", got.readOK, got.severity, got.digest)
+	}
+	f := &changingPHPGap{Reader: strings.NewReader(src)}
+	if got := analyzePHPContentReaderAt("", f, f.Size()); f.reads != 2 || got.readOK || got.severity != alert.High || got.digest != "" {
+		t.Errorf("gap changed between %d reads: readOK=%t, severity=%v, digest=%q", f.reads, got.readOK, got.severity, got.digest)
+	}
+	for _, missing := range []int{1, phpContentTailSize, phpContentTailSize + 100} {
+		r := strings.NewReader(src[:len(src)-missing])
+		if got := analyzePHPContentReaderAt("", r, f.Size()); got.readOK || got.severity == alert.Critical {
+			t.Errorf("short by %d: readOK=%t, severity=%v", missing, got.readOK, got.severity)
+		}
+	}
+}
+
+// PHP runs short tags unless the server turns them off. Padding must not
+// spare a shell at the start of a file from the quarantine a small one gets.
+func TestPHPPaddingKeepsShellInHeadCritical(t *testing.T) {
+	const shell = "<? $_POST[0]($_POST[1]); ?>"
+	want := analyzePHPString(t, shell)
+	got := analyzePHPString(t, shell+strings.Repeat(" ", phpContentReadSize+phpContentTailSize))
+	if want.severity != alert.Critical || got.severity != want.severity || !slices.Equal(got.indicators, want.indicators) {
+		t.Errorf("padded: %v %q, small: %v %q", got.severity, got.indicators, want.severity, want.indicators)
+	}
+}
+
+// Changing where the lexer batches ordinary bytes cannot move an
+// indicator from the unscored gap into the tail.
+func TestPHPTailIgnoresCodeBeforeWindow(t *testing.T) {
+	const middle = "eval(base64_decode(0));"
+	for _, shift := range []int{0, 5, 28, 63} {
+		src := "<?php " + strings.Repeat(" ", phpContentReadSize+shift) + middle +
+			strings.Repeat(" ", phpContentTailSize-len(tailHiddenCall)) + tailHiddenCall
+		got := analyzePHPString(t, src)
+		if got.severity != alert.High || !slices.Equal(got.indicators, []string{"call_user_func with obfuscated function names"}) {
+			t.Errorf("shift %d: severity %v, indicators %q", shift, got.severity, got.indicators)
+		}
+	}
+}
+
+// Archive data may itself contain PHP examples. It does not prove that
+// the containing file runs them. Similarly named methods are ordinary PHP.
+func TestPHPTailAfterCompilerHalt(t *testing.T) {
+	const halt = "__halt_compiler();"
+	for name, tc := range map[string]struct {
+		head, gap, tail string
+		want            alert.Severity
+	}{
+		"head":                {halt, "", "", alert.High},
+		"gap":                 {"", "__HALT_COMPILER /* archive */ ();", "", alert.High},
+		"cut through keyword": {"", "__halt_", "compiler();", alert.High},
+		"tail":                {"", "", halt, alert.High},
+		"live head":           {tailRequestShell + halt, "", "", alert.Critical},
+		"method":              {"", "$o->" + halt, "", alert.Critical},
+		"variable":            {"", "$" + halt, "", alert.Critical},
+		"string":              {"", "$x = '" + halt + "';", "", alert.Critical},
+		"comment":             {"", "/*" + halt + "*/", "", alert.Critical},
+	} {
+		end := tc.tail + tailRequestShell
+		src := "<?php " + tc.head + strings.Repeat(" ", phpContentReadSize) + tc.gap + end + strings.Repeat(" ", phpContentTailSize-len(end))
+		if got := analyzePHPString(t, src); got.severity != tc.want {
+			t.Errorf("%s: got %v %q, want %v", name, got.severity, got.indicators, tc.want)
+		}
+	}
+}
+
+func TestPHPTailReadLimitIncludesLookahead(t *testing.T) {
+	file := &phpFilledFile{start: "<?php ?><? ?><?php ", end: tailRequestShell, fill: ' ', size: phpTailLexBytes/2 + phpContentTailSize}
+	got := analyzePHPContentReaderAt("", file, file.size)
+	if limit := int64(phpContentReadSize + phpContentTailSize + phpTailLexBytes); got.severity != alert.Critical || file.read > limit {
+		t.Errorf("severity %v, read %d bytes, want Critical and at most %d", got.severity, file.read, limit)
+	}
+}
+
 // All readings of a file share one limit.
 func TestPHPTailReadingsAreBoundedTogether(t *testing.T) {
 	file := &phpFilledFile{start: "<?php ?><? /* */ #[A] ?><?php ", end: tailRequestShell, fill: ' ', size: phpTailLexBytes * 3 / 4}
@@ -166,21 +324,56 @@ func TestPHPTailOpeningGivesUp(t *testing.T) {
 	}
 }
 
+// Give the stream reader the same lookahead as the saved tail window.
+func phpTailOpening(f io.ReaderAt, offset int64, dialect phpDialect) (string, phpDialect, bool) {
+	var tail [phpLexLookahead]byte
+	n, err := f.ReadAt(tail[:], offset)
+	if err != nil && err != io.EOF {
+		return "", 0, false
+	}
+	scan := phpTailScan{f: f, tail: string(tail[:n]), offset: offset}
+	r, ok := scan.opening(dialect)
+	return r.opening, r.seen, ok
+}
+
 // checkPHPTailOpenings cuts src at every byte and wants each tail to read as it
 // does in the whole source.
 func checkPHPTailOpenings(t *testing.T, src string) {
 	t.Helper()
-	regions, code := phpCodeRegions(src), stripPHPCommentsFromCode(phpCodeRegions(src))
-	for cut := range len(src) + 1 {
-		opening, _, ok := phpTailOpening(strings.NewReader(src), int64(cut), 0)
-		if !ok {
-			t.Fatalf("%q at %d: no opening", src, cut)
+	for d := range phpDialects {
+		regions := phpCodeRegions(d.view(src))
+		code := stripPHPCommentsFromCode(regions)
+		structure := stripPHPStringsFromCode(code)
+		// The unrestricted reader tells us exactly which cut would
+		// exceed the streaming stack. Every earlier cut must work.
+		limit := len(src) + 1
+		l := phpLexer{modes: []byte{phpModeHTML}, dialect: d}
+		for i := 0; i < len(src); {
+			token, _ := l.lexToken(src, i)
+			l.advance(src, i, token)
+			i += token.width
+			if len(l.modes) > phpLexDepth {
+				limit = i
+				break
+			}
 		}
-		if got := phpCodeRegions(opening + src[cut:])[len(opening):]; got != regions[cut:] {
-			t.Fatalf("%q at %d, opening %q: PHP part %q, want %q", src, cut, opening, got, regions[cut:])
-		}
-		if got := stripPHPCommentsFromCode(phpCodeRegions(opening + src[cut:]))[len(opening):]; got != code[cut:] {
-			t.Fatalf("%q at %d, opening %q: code %q, want %q", src, cut, opening, got, code[cut:])
+		for cut := range len(src) + 1 {
+			scan := phpTailScan{f: strings.NewReader(src), offset: int64(cut), tail: src[cut:]}
+			r, ok := scan.opening(d)
+			if ok != (cut < limit) {
+				t.Fatalf("%q at %d, dialect %d: opening ok=%t, depth limit reached at %d", src, cut, d, ok, limit)
+			}
+			if !ok {
+				continue
+			}
+			opening := r.opening
+			part := phpCodeRegions(d.view(opening + src[cut:]))
+			plain := stripPHPCommentsFromCode(part)
+			for j, pair := range [][2]string{{part, regions}, {plain, code}, {stripPHPStringsFromCode(plain), structure}} {
+				if got, want := pair[0][len(opening):], pair[1][cut:]; got != want {
+					t.Fatalf("%q at %d, dialect %d, opening %q, mask %d: %q, want %q", src, cut, d, opening, j, got, want)
+				}
+			}
 		}
 	}
 }
@@ -189,12 +382,15 @@ func FuzzPHPTailOpening(f *testing.F) {
 	for _, start := range phpTailStarts {
 		f.Add(start.source(1, 2, tailRequestShell))
 	}
+	f.Add("<?php \"{$a" + strings.Repeat("{", phpLexDepth))
 	for _, src := range []string{
 		"<?php $a=\"{$b[\"x{$c['}']}\"]} ${d[`{$e}`]} \\\" {$f(<<<A\n}\"\n A)}\"; g();",
 		"<?php <<<\"A\"\r\n AB\r\n\tA; <<<<A\n'; # it's ?>'<?= '?>' ?><?PHP\n#[A('x')]\n// '\r h();",
 		"<?php <<<A\nx\n    A, <<< 'B'\nA\nB\n; /*/ ' */ \"\\\\\"; '\\''; `\\``; {} ?>\n<<?<?php x();",
 		"<?php \"{$a{'b'}[/* } */ 1 // }\n]}\"; '{$'; \"$ {\"; \"{$",
 		"<?php <<<A\n'",
+		"<?php <<<PAGE\n{$a(function () { ?>it's }\nPAGE\n<? #[x] ?><?php return 1; })}\nPAGE; g();",
+		"<?php <<<ABC\n   ABC;\nABC text\nABC;\n#['] ?><? /* ?><?php g();",
 		"<?php <<<\xc3\x89\nit's\n\xc3\x89a '\n\xc3\x89; 1 <<<<<A\n'\nA; 1<<<<<<<B\n'; g();'",
 		"<?php <<<A\n\\\n B {$a['\nA'][<<<B\n\\{$b[\"\nB\n\"]}\n B]}A ${c[<<<'A'\n{$x\nA]}\n A . '; g();'",
 	} {
@@ -205,11 +401,6 @@ func FuzzPHPTailOpening(f *testing.F) {
 			return
 		}
 		checkPHPTailOpenings(t, src)
-		for dialect := range phpDialects {
-			if _, _, ok := phpTailOpening(strings.NewReader(src), int64(len(src)), dialect); !ok {
-				t.Errorf("%q, dialect %d: no opening", src, dialect)
-			}
-		}
 	})
 }
 
@@ -233,6 +424,7 @@ func TestPHPTailOpeningCostIsBounded(t *testing.T) {
 	}
 	for _, shape := range []string{
 		" ", "\x00", "<", "<<<", "<<<A", "<<<A\nA\n", "'\\", "\"{$a}\"", "#\n", "/**/", "?><?php ", "<? ?>", "{}",
+		"_", "__halt_compiler;", "<<<END\n  ENDmore\nEND;\n",
 	} {
 		src := bytes.Repeat([]byte(shape), size/len(shape))
 		copy(src, "<?php ")

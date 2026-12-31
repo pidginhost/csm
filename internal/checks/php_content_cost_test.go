@@ -117,7 +117,7 @@ func TestHexNameAssignmentsInNestedExpressions(t *testing.T) {
 		`$a = ` + hidden + `; $a = "x"; call_user_func($a);`:           false,
 		`call_user_func($a); $a = ` + hidden + `;`:                     false,
 	} {
-		if got := hasCallUserFuncHexNameBuild(code); got != want {
+		if got := phpExpressionsIn(code).hasCallUserFuncHexNameBuild(); got != want {
 			t.Errorf("%s: %t, want %t", code, got, want)
 		}
 	}

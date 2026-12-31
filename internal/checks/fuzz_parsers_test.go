@@ -630,7 +630,7 @@ func FuzzHasPregReplaceEvalWithRequest(f *testing.F) {
 	f.Add("")
 	f.Add("preg_replace")
 	f.Fuzz(func(t *testing.T, s string) {
-		_ = hasPregReplaceEvalWithRequest(s)
+		_ = phpExpressionsIn(s).hasPregReplaceEvalWithRequest()
 	})
 }
 
@@ -645,7 +645,7 @@ func FuzzHasCallUserFuncHexNameBuild(f *testing.F) {
 	f.Add("$ .= ")
 	f.Add("")
 	f.Fuzz(func(t *testing.T, s string) {
-		_ = hasCallUserFuncHexNameBuild(s)
+		_ = phpExpressionsIn(stripPHPCommentsFromCode(s)).hasCallUserFuncHexNameBuild()
 	})
 }
 
