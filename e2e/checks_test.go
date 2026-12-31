@@ -230,6 +230,22 @@ func TestRealCheckDatabaseDumps(t *testing.T) {
 		_ = cmd.Wait()
 	})
 
+	// Start can return before the kernel exposes the new command line, and a
+	// scan in that gap has nothing to match.
+	cmdlinePath := filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid), "cmdline")
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		cmdline, err := os.ReadFile(cmdlinePath) // #nosec G304 -- proc entry of the child started above.
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(cmdline), "mysqldump") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("command line of pid %d never appeared", cmd.Process.Pid)
+		}
+	}
+
 	cfg, store := newCheckCtx(t)
 	ctx, cancel := realCheckTimeout()
 	defer cancel()
