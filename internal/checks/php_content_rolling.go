@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/bootclock"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/contenttype"
 	"github.com/pidginhost/csm/internal/store"
@@ -242,16 +243,23 @@ func rollingContentCoverage(ctx context.Context, cfg *config.Config, scan *phpCo
 // Tests zero this only for fixtures written just before their first scan.
 var rollingChangedMargin = 2 * time.Minute
 
+// A container can reset /proc/uptime while the host's boot ID stays the
+// same. That masks a backward clock step if wall time catches up between
+// passes. Use the elapsed clock directly. Tests control it independently.
+var phpContentSinceBoot = bootclock.SinceBoot
+
 // rollingChangedPass uses the existing host-wide file budget. Only one
 // account's file list is retained at a time, and no content-cache sweep is
 // needed to discover changes: forced cache expiry must not create a backlog.
 func rollingChangedPass(ctx context.Context, cfg *config.Config, scan *phpContentScan, db *store.DB, accounts []rollingAccount, budget int, findings *[]alert.Finding) int {
 	start := phpContentNow()
-	uptime, clockOK := procUptime()
-	boot, _ := osFS.ReadFile("/proc/sys/kernel/random/boot_id")
-	clock := rollingChangeClock{wall: start, uptime: uptime}
-	if clockOK {
-		clock.boot = strings.TrimSpace(string(boot))
+	origin, uptime, err := bootclock.Read("/proc", osFS.ReadFile, phpContentSinceBoot)
+	clock := rollingChangeClock{wall: start}
+	if err == nil {
+		// Old cursors measured /proc/uptime. Comparing one to the host's
+		// longer uptime would queue the entire tree on upgrade.
+		clock.boot = "boottime:" + origin.BootID
+		clock.uptime = uptime.Seconds()
 	}
 	ordered := rollingChangedOrder(db, accounts)
 	// Logical service time keeps rotation fair through backward clock steps.
@@ -303,7 +311,7 @@ type rollingChangeClock struct {
 
 func (clock rollingChangeClock) update(cur *store.ScanCursorRecord) {
 	if clock.boot == "" && cur.ChangedBootID != "" {
-		// Keep the last verifiable reference and bound until procfs recovers.
+		// Keep the last verifiable reference and bound until the clock recovers.
 		cur.ChangedLapFailed = true
 		return
 	}
@@ -316,7 +324,7 @@ func (clock rollingChangeClock) update(cur *store.ScanCursorRecord) {
 		// After a reboot only the wall clocks compare: one now behind the last
 		// pass rewinds the bound below. Rereading every file instead would
 		// leave new files waiting behind that backlog for days.
-		// procfs uptime is rounded; the overlap absorbs subsecond jitter.
+		// The overlap absorbs subsecond jitter between samples.
 		if delta < -time.Second {
 			through = through.Add(delta)
 		}

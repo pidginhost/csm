@@ -289,6 +289,7 @@ func TestClockSetBack(t *testing.T) {
 		{"checkpoint after the correction", stalled, reading(t0.Add(9*time.Minute), bootA, time.Hour+10*time.Minute), 10 * time.Minute},
 		{"checkpoint before the correction", ahead, reading(t0.Add(9*time.Minute), bootA, time.Hour+10*time.Minute), 11 * time.Minute},
 		{"another boot", stalled, reading(t0.Add(9*time.Minute), bootB, time.Minute), 0},
+		{"another boot with longer uptime", stalled, reading(t0.Add(9*time.Minute), bootB, 10*time.Hour), 0},
 	} {
 		back, err := tc.c.SetBack(tc.now)
 		if err != nil || !back.Now().Equal(tc.now.Wall) {
@@ -311,10 +312,12 @@ func TestClockSetBack(t *testing.T) {
 		}
 	}
 	for name, r := range map[string]ClockReading{
-		"not behind": reading(t0.Add(48*time.Hour), bootA, 2*time.Hour),
-		"ahead":      reading(t0.Add(49*time.Hour), bootA, 2*time.Hour),
-		"no wall":    reading(time.Time{}, bootA, 2*time.Hour),
-		"bad boot":   reading(t0, "x", 2*time.Hour),
+		"not behind":                      reading(t0.Add(48*time.Hour), bootA, 2*time.Hour),
+		"ahead":                           reading(t0.Add(49*time.Hour), bootA, 2*time.Hour),
+		"no wall":                         reading(time.Time{}, bootA, 2*time.Hour),
+		"bad boot":                        reading(t0, "x", 2*time.Hour),
+		"zero checkpoint":                 reading(time.Unix(3600, 0), bootA, 2*time.Hour+time.Minute),
+		"zero checkpoint with another ID": reading(time.Unix(3600, 0), bootB, 2*time.Hour+time.Minute),
 	} {
 		if got, err := stalled.SetBack(r); refusalReason(err) != ReasonInvalid || got != stalled {
 			t.Errorf("%s: %+v, %v", name, got, err)

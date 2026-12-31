@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pidginhost/csm/internal/bootclock"
 	"github.com/pidginhost/csm/internal/processctx"
 )
 
@@ -22,6 +23,13 @@ var (
 	pureFTPDConfigFiles = []string{"/etc/pure-ftpd.conf", "/etc/pure-ftpd/pure-ftpd.conf"}
 	pureFTPDOptionDir   = "/etc/pure-ftpd/conf"
 )
+
+// Sample wall time first so a slow clock read can only date a start earlier.
+var pureFTPDBootTime = func() (time.Time, error) {
+	wall := time.Now()
+	since, err := bootclock.SinceBoot()
+	return wall.Add(-since), err
+}
 
 // PureFTPDDontResolve returns the pure-ftpd configuration sources present on
 // the host and those that do not turn DontResolve on. Without it pure-ftpd
@@ -91,8 +99,9 @@ func PureFTPDConfigChanged(configs []string) (changed time.Time, ok bool) {
 // have read: it started after every source last changed. The server never
 // reads it again, so the record holds for the life of that process.
 type PureFTPDRecord struct {
-	PID         int           `json:"pid"`
-	BootID      string        `json:"boot_id"`
+	PID    int    `json:"pid"`
+	BootID string `json:"boot_id"`
+	// Host-relative so different time namespaces can compare the same PID.
 	StartOffset time.Duration `json:"start_offset_ns"`
 	SHA256      string        `json:"config_sha256"`
 }
@@ -131,18 +140,35 @@ func PureFTPDReadConfig(rec PureFTPDRecord, proc *processctx.ProcReader, pid int
 	if !ok {
 		return rec, false
 	}
-	bootID, offset := proc.StartIdentity(started)
-	if bootID == "" {
-		// Without a boot identity only the timestamps can prove freshness.
-		return rec, started.After(changed)
+	origin, local := proc.StartIdentity(started)
+	offset, err := origin.Uptime(local)
+	if err != nil {
+		return rec, false
 	}
-	if rec.PID == pid && rec.BootID == bootID && rec.StartOffset == offset {
-		// Removing a source can leave only old files. Never replace the
-		// known configuration of a process that reads it just once.
-		return rec, rec.SHA256 == sum
+	bootID := origin.TimeID()
+	if rec.PID == pid && rec.BootID != "" {
+		// The daemon and doctor can see different boot IDs in a container.
+		// That alone cannot prove a replacement: removing a source can
+		// leave only old files that would pass the timestamp test.
+		if rec.BootID == bootID && rec.StartOffset == offset {
+			return rec, rec.SHA256 == sum
+		}
+		if rec.SHA256 != sum && (bootID == "" || processctx.StartOffsetsOverlap(rec.StartOffset, offset)) {
+			return rec, false
+		}
 	}
 	if !started.After(changed) {
 		return rec, false
+	}
+	// A container can give /proc/stat its own boot time while process
+	// ticks still count from the host's boot. Require the start derived
+	// from those ticks and CLOCK_BOOTTIME to agree on freshness.
+	boot, err := pureFTPDBootTime()
+	if err != nil || !boot.Add(local).After(changed) {
+		return rec, false
+	}
+	if bootID == "" {
+		return rec, true
 	}
 	return PureFTPDRecord{PID: pid, BootID: bootID, StartOffset: offset, SHA256: sum}, true
 }
