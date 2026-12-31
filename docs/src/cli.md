@@ -282,7 +282,7 @@ Doctor also counts PHP-FPM when every pool sets `auto_prepend_file` to the insta
 
 Use absolute PHP-FPM include paths. Doctor can follow a pattern such as `/etc/php-fpm.d/*.conf`. It cannot verify a relative include from the configuration filename alone. If a pool name, setting, or include is ambiguous, doctor keeps the warning.
 
-CSM leaves PHP-FPM services with a different root directory from the host's init process out of host checks and restarts. Doctor can still count pools in a container that load a matching copy of the Shield. If CSM cannot verify the roots, check the services manually.
+CSM leaves PHP-FPM services with a different root directory from the host's init process out of host checks and restarts. Doctor can still count pools in a container that load a matching copy of the Shield. There, settings written in the first 10 seconds count as read, because containers finish their setup after they start. If CSM cannot verify the roots, check the services manually.
 
 Only the exact name `auto_prepend_file` counts toward coverage. CSM checks how PHP 7 and PHP 8 read quoted values. If either reading disables the Shield, doctor warns. CSM ignores directives and restore markers that both versions read as quoted text. A heading that starts with `PATH` or `HOST` opens a conditional section, and a later ordinary heading does not end it.
 

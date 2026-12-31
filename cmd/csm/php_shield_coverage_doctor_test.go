@@ -323,6 +323,25 @@ func TestPHPShieldCoverageDoctorCountsPoolsThatLoadTheShield(t *testing.T) {
 	if len(checks) != 1 || checks[0].Status != "ok" || !strings.Contains(checks[0].Message, "pool") {
 		t.Fatalf("pool that loads the Shield: %+v", checks)
 	}
+	// Those pools say nothing about another PHP-FPM on the host, but one in a
+	// container is not this host's to cover.
+	for _, tc := range []struct{ root, status string }{{t.TempDir(), "ok"}, {"", "warn"}} {
+		if tc.root == "" {
+			host, err := os.Readlink(filepath.Join(phpShieldProcRoot, "1/root"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.root = host
+		}
+		setupShieldFPMInRoot(t, tc.root, "44", "/srv/other/php-fpm.conf", "100000")
+		checks = phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{})
+		if len(checks) != 1 || checks[0].Status != tc.status || (tc.status == "warn") != strings.Contains(checks[0].Message, "/srv/other/php-fpm.conf") {
+			t.Errorf("another PHP-FPM, want %s: %+v", tc.status, checks)
+		}
+		if err := os.RemoveAll(filepath.Join(phpShieldProcRoot, "44")); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// A directory set up by hand is covered by the pools of the PHP that reads it.
 	phpShieldManualIniDirGlobs = []string{ini}
 	if err := os.MkdirAll(ini, 0o755); err != nil {

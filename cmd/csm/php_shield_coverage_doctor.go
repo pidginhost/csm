@@ -132,6 +132,19 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 		warnings = append(warnings, "cannot confirm PHP Shield coverage in "+strings.Join(missing, ", "))
 		fixes = append(fixes, "check for auto_prepend_file overrides in PHP, pool and web server settings. Run `csm enable --php-shield`, then restart PHP")
 	}
+	if !installed && poolsLoad {
+		// The pools that load the Shield say nothing about another PHP-FPM here.
+		var unknown []string
+		for _, m := range masters {
+			if m.IniDir != "" {
+				unknown = append(unknown, m.Config)
+			}
+		}
+		if len(unknown) > 0 {
+			warnings = append(warnings, "cannot confirm that the PHP-FPM configured in "+strings.Join(unknown, ", ")+" loads the Shield")
+			fixes = append(fixes, "if it serves sites, set `php_admin_value[auto_prepend_file] = "+phpShieldPath+"` in each of its pools, then restart it")
+		}
+	}
 	if warning, fix := fpmCoverageWarning(masters, scanErr, written, refused); warning != "" {
 		warnings = append(warnings, warning)
 		fixes = append(fixes, fix)

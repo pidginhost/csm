@@ -327,8 +327,9 @@ func TestFPMPoolShieldMustBeTheRunningOne(t *testing.T) {
 	const conf = "/srv/php/php-fpm.conf"
 	for name, change := range map[string]func(*poolHost, string){
 		"changed after the start": func(h *poolHost, root string) {
-			now := time.Now()
-			if err := os.Chtimes(filepath.Join(root, conf), now, now); err != nil {
+			// Past the time a container gets to finish its setup.
+			late := time.Now().Add(containerSetup + time.Second)
+			if err := os.Chtimes(filepath.Join(root, conf), late, late); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -372,5 +373,35 @@ func TestFPMPoolShieldMustBeTheRunningOne(t *testing.T) {
 				t.Fatal("counted as loading the Shield")
 			}
 		})
+	}
+}
+
+// A container runtime creates mount points after it starts the process, and an
+// entrypoint can write settings before it becomes PHP-FPM.
+func TestFPMPoolContainerSetup(t *testing.T) {
+	const conf = "/srv/php/php-fpm.conf"
+	h := newPoolHost(t)
+	container := filepath.Join(t.TempDir(), "root")
+	h.put(filepath.Join(container, h.script), "<?php // shield")
+	for _, root := range []string{h.host, container} {
+		h.put(filepath.Join(root, conf), "[global]\ninclude = /srv/php/pool.d/*.conf\n")
+		h.put(filepath.Join(root, "srv/php/pool.d/www.conf"), "[www]\nphp_value[auto_prepend_file] = "+h.script+"\n")
+	}
+	m := h.start(container, conf)
+	m.Started = m.Started.Add(-time.Second)
+	if !h.loads(m) {
+		t.Error("did not count a container set up just after its process started")
+	}
+	m.Started = m.Started.Add(-time.Minute)
+	if h.loads(m) {
+		t.Error("counted a container whose settings changed long after it started")
+	}
+	if err := os.RemoveAll(filepath.Join(h.proc, "42")); err != nil {
+		t.Fatal(err)
+	}
+	m = h.start(h.host, conf)
+	m.Started = m.Started.Add(-time.Second)
+	if h.loads(m) {
+		t.Error("counted settings of a host service changed after it started")
 	}
 }

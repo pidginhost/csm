@@ -17,6 +17,14 @@ import (
 // maxPoolFiles bounds the number of files read across all includes.
 const maxPoolFiles = 4096
 
+// containerSetup is how long after its start a container's settings may still
+// change before PHP-FPM reads them. The runtime creates mount points in the
+// started process, and an entrypoint can write files before it becomes PHP-FPM.
+//
+// shortcut: a change PHP-FPM missed in that time counts as read. Compare with
+// the time of the exec instead if the kernel ever reports it.
+const containerSetup = 10 * time.Second
+
 // LoadsShield reports whether every pool of m sets auto_prepend_file to
 // script, m started after its configuration last changed, and the script it
 // opens is the installed Shield. Everything is read below the root directory
@@ -51,9 +59,13 @@ func (m FPMMaster) LoadsShield(procRoot string, shield []byte, script string) bo
 	if own, _, err := readRootFile(root, script); err != nil || !bytes.Equal(own, shield) {
 		return false
 	}
+	started := m.Started
+	if m.IniDir == "" {
+		started = started.Add(containerSetup)
+	}
 	// PHP 7 and PHP 8 read some quotes differently. Both have to agree.
 	for _, old := range []bool{false, true} {
-		c := poolConfig{root: root, started: m.Started, script: script, old: old, pools: map[string]bool{}}
+		c := poolConfig{root: root, started: started, script: script, old: old, pools: map[string]bool{}}
 		if !c.read(m.Config, 1) || len(c.pools) == 0 {
 			return false
 		}
