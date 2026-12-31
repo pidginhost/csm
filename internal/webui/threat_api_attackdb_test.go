@@ -260,3 +260,16 @@ func TestThreatIPAlternateIPv6KeepsAddressEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestThreatAPIRefusesAVerdictWithoutFirewallRows(t *testing.T) {
+	const ip = "192.0.2.27"
+	seedAttackDB(t, map[string]*attackdb.IPRecord{ip: {IP: ip, ThreatScore: 20, EventCount: 2, LastSeen: time.Now()}})
+	s := newTestServer(t, "")
+	writeCorruptFirewallState(t, s.cfg.StatePath)
+	single := httptest.NewRecorder()
+	s.apiThreatIP(single, httptest.NewRequest("GET", "/?ip="+ip, nil))
+	assertJSONError(t, "lookup", single, 500)
+	batch := httptest.NewRecorder()
+	s.apiThreatTopAttackers(batch, httptest.NewRequest("GET", "/", nil))
+	assertJSONError(t, "batch", batch, 500)
+}

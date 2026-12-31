@@ -19,7 +19,7 @@ import (
 func newKernelBatchEngine(t *testing.T) *Engine {
 	t.Helper()
 	isolatedFirewallNamespace(t)
-	e, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: true}, t.TempDir())
+	e, err := newFileStoreEngine(&FirewallConfig{Enabled: true, IPv6: true}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestKernelBlockBatchUnverifiedRowsStayOutOfTheKernel(t *testing.T) {
 func TestKernelApplySavesTheLeaseCheckpoint(t *testing.T) {
 	isolatedFirewallNamespace(t)
 	dir := t.TempDir()
-	e, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: true}, dir)
+	e, err := newFileStoreEngine(&FirewallConfig{Enabled: true, IPv6: true}, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestKernelApplySavesTheLeaseCheckpoint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var ck leaseCheckpoint
+		var ck LeaseCheckpoint
 		want := at.Add(time.Duration(i) * time.Minute)
 		if err := json.Unmarshal(data, &ck); err != nil || !ck.Lease.Equal(want) || ck.BootID != leaseBootA || ck.SinceBoot != boot.since {
 			t.Fatalf("apply %d checkpoint %s, %v", i, data, err)

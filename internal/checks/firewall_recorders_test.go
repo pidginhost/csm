@@ -23,7 +23,7 @@ type firewallEffects struct {
 // outside writeStateLocked (including a clock reset).
 func (e *firewallEffects) add(name string) {
 	switch name {
-	case firewallStateRef, "writeStateLocked", "writeFirewallStateJSON", "ReplaceFirewallState",
+	case firewallStateRef, "writeStateLocked", "writeFirewallStateJSON", "ReplaceFirewallState", "ResetFirewallClock",
 		"AtomicWrite", "AtomicWriteJSON", "WriteFile", "OpenFile", "Create",
 		"Rename", "Renameat", "Renameat2", "RenameTo", "ExchangeTo", "ReplaceTo", "Remove", "RemoveAll",
 		"Unlink", "Unlinkat", "Truncate", "Write", "WriteAt", "WriteConfig", "ReplaceConfig":
@@ -275,7 +275,7 @@ func firewallMutationPaths(t *testing.T, dir string) (map[string]firewallEffects
 var firewallNonMutating = []string{
 	"AppliedRuleset", "AttachJournal", "AutoBlockSoftAllowed", "BlockActionIDsForStartup",
 	"BlockActionsUnproven", "BlockAdmissionSnapshot", "BlockProtected", "BlockedCount",
-	"BlockedEntries", "BlockedSubnetCovering", "BlockedSubnets", "CheckBlockBatch",
+	"BlockedEntries", "BlockedSubnetCovering", "BlockedSubnets", "CaptureRuleset", "CheckBlockBatch",
 	"CheckBlockBatchEffects", "ClockHeld", "CloudflareCovers", "CloudflareIPs",
 	"CompareOpenActions", "Config", "DropInfraResolved", "FinishOpenActions",
 	"HeldBlockActions", "HoldBlockBatches", "HoldClock", "IsAllowed", "IsBlocked",
@@ -285,7 +285,7 @@ var firewallNonMutating = []string{
 	"SetBlockActionsUnproven", "SetBootClock", "SetCloudflareRanges", "SetConfig",
 	"SetDOSExemptProviderNets", "SetDryRunEnabledFunc", "SetDryRunRecorder", "SetLeaseFloor",
 	"SetOperatorReleaseHook", "SetShutdownContext", "SetSoftAllowChecker", "SetVerdictAsker",
-	"SettleOpenActions", "StateSetAside", "Status", "UpdateInfraResolved", "ValidateSubnetBlock",
+	"SettleOpenActions", "Status", "UpdateInfraResolved", "ValidateSubnetBlock",
 }
 
 func TestFirewallMutationsHaveRecorders(t *testing.T) {

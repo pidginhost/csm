@@ -125,9 +125,12 @@ type Daemon struct {
 	fwJournal       firewallJournal
 	fwSettlement    *firewall.JournalSettlement // used only by the start
 	fwCompared      bool
+	fwRowsLost      bool   // damaged rows were replaced by empty ones
 	fwStartupError  string // finalized before status servers start
 	fwStateAsideMu  sync.RWMutex
 	fwStateAside    string
+	// fwSettledFinding is what startup reports about damaged saved rows.
+	fwSettledFinding *alert.Finding
 	// The dumped rules can be restored at startup even without an engine.
 	// Keep their configuration for comparison with the settings on disk.
 	fwRestored     atomic.Pointer[firewall.FirewallConfig]
@@ -1080,7 +1083,10 @@ func (d *Daemon) Run() error {
 	// Set before the firewall installs its release hook, which reads it.
 	d.stalwartUnban = newStalwartUnban(d)
 
-	// Start firewall engine if enabled
+	// Even with enforcement off, readers must see the result of opening
+	// the saved rows, including a failure until the next successful retry.
+	firewall.SetStateSource(d.fwJournal.readRows)
+	defer firewall.SetStateSource(store.ReadFirewallRows)
 	d.startFirewall()
 
 	// Settle any apply-confirmed window the restart interrupted. Must run

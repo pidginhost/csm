@@ -3,9 +3,6 @@
 package daemon
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -22,11 +19,11 @@ func TestAutomationStatusFirewallManaged(t *testing.T) {
 	t.Cleanup(func() { config.SetActive(prev) })
 
 	stateRoot := t.TempDir()
-	eng, err := firewall.NewEngine(cfg.Firewall, stateRoot)
+	eng, err := engineOnDisk(t, cfg.Firewall, stateRoot)
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
-	writeAutomationFirewallState(t, stateRoot, firewall.FirewallState{
+	saveRows(t, rowsOnDisk(t, stateRoot), firewall.FirewallState{
 		Blocked: []firewall.BlockedEntry{
 			{IP: "203.0.113.10", Reason: "test", BlockedAt: time.Now()},
 			{IP: "203.0.113.11", Reason: "test", BlockedAt: time.Now()},
@@ -49,17 +46,6 @@ func TestAutomationStatusFirewallManaged(t *testing.T) {
 	}
 }
 
-func writeAutomationFirewallState(t *testing.T, stateRoot string, state firewall.FirewallState) {
-	t.Helper()
-	data, err := json.MarshalIndent(state, "", "  ")
-	if err != nil {
-		t.Fatalf("MarshalIndent: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(stateRoot, "firewall", "state.json"), data, 0600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-}
-
 // An engine with configured but unapplied locks must report no protection.
 func TestAutomationStatusLocalPortLocks(t *testing.T) {
 	cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true, LocalPortLocks: []string{"8080:www-data,stalwart"}}}
@@ -67,7 +53,7 @@ func TestAutomationStatusLocalPortLocks(t *testing.T) {
 	config.SetActive(cfg)
 	t.Cleanup(func() { config.SetActive(prev) })
 
-	eng, err := firewall.NewEngine(cfg.Firewall, t.TempDir())
+	eng, err := engineOnDisk(t, cfg.Firewall, t.TempDir())
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
@@ -86,7 +72,7 @@ func TestAutomationStatusSMTPBlockUnapplied(t *testing.T) {
 	config.SetActive(cfg)
 	t.Cleanup(func() { config.SetActive(prev) })
 
-	eng, err := firewall.NewEngine(cfg.Firewall, t.TempDir())
+	eng, err := engineOnDisk(t, cfg.Firewall, t.TempDir())
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}

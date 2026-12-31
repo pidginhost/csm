@@ -579,8 +579,8 @@ func TestJournalRestoreDoesNotMoveState(t *testing.T) {
 	for _, j := range []Journal{f.j, nil} {
 		f.e.AttachJournal(j)
 		err, _ := f.e.RestoreRuleset("", func() error { return cause })
-		if !errors.Is(err, cause) || f.e.StateSetAside() != "" || !errors.Is(f.e.JournalError(), ErrJournalUnavailable) {
-			t.Fatalf("restore error %v, state moved to %q, journal %v", err, f.e.StateSetAside(), f.e.JournalError())
+		if !errors.Is(err, cause) || !errors.Is(f.e.JournalError(), ErrJournalUnavailable) {
+			t.Fatalf("restore error %v, journal %v", err, f.e.JournalError())
 		}
 		if data, err := os.ReadFile(f.j.path); err != nil || string(data) != "{" {
 			t.Fatalf("restore changed state.json: %q, %v", data, err)

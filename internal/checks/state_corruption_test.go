@@ -121,3 +121,26 @@ func TestStateLoadersDoNotWarnOnMissingFiles(t *testing.T) {
 		t.Fatalf("missing state files should be a clean no-op; stderr = %q", out)
 	}
 }
+
+func TestUnreadableRowsDoNotSuppressReputation(t *testing.T) {
+	old := osFS
+	osFS = realOS{}
+	t.Cleanup(func() { osFS = old })
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "firewall"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{
+		"firewall/state.json": "{",
+		"blocked_ips.json":    `{"ips":[{"ip":"192.0.2.62","expires_at":"2099-01-01T00:00:00Z"}]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var blocked map[string]bool
+	warning := captureStderr(t, func() { blocked = loadAllBlockedIPs(dir) })
+	if len(blocked) != 0 || !strings.Contains(warning, "unavailable") {
+		t.Fatalf("suppressed %v with warning %q", blocked, warning)
+	}
+}

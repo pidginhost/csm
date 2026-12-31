@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/pidginhost/csm/internal/actionlog"
@@ -63,8 +62,13 @@ type journalAction struct {
 }
 
 // beginActionLocked saves the intent of a change from prior to next, before
-// either state.json or the kernel sees it. The caller holds e.mu.
+// either the store or the kernel sees it. The caller holds e.mu.
 func (e *Engine) beginActionLocked(req ActionRequest, evicted string, prior, next FirewallState) (*journalAction, error) {
+	if !rulesetAction(req.Operation) {
+		if err := e.snapshotFaultLocked(next); err != nil {
+			return nil, err
+		}
+	}
 	switch req.Operation {
 	case "temp_allow_expired", "temp_subnet_expired":
 		return nil, nil // the end time is part of the original action
@@ -91,11 +95,11 @@ func (e *Engine) beginActionLocked(req ActionRequest, evicted string, prior, nex
 	if op != nil && op.undo != nil {
 		// A replacement during the set dumps invalidates the plan,
 		// including the unrelated rows the undo would write back.
-		saved, digest, err := readClockResetState(e.statePath, "state.json")
+		saved, revision, err := e.savedRowsLocked()
 		if err != nil {
 			return nil, err
 		}
-		if digest != op.undo.digest {
+		if revision != op.undo.revision {
 			return nil, ErrActionStale
 		}
 		prior = saved
@@ -126,15 +130,13 @@ func (e *Engine) beginActionLocked(req ActionRequest, evicted string, prior, nex
 
 // Recovery reads the saved rows. The cache uses the same address spelling
 // as journalRows, but it can drop expired or duplicate rows and overlay
-// pending ledger marks. Only those cases need a second parse of a current file.
+// pending ledger marks. Only those cases need a second read of current rows.
 func (e *Engine) savedJournalStateLocked() (FirewallState, error) {
 	if e.stateCache != nil && e.stateCache.rowCount() == e.stateCacheKey.savedRows &&
-		len(e.unverifiedBlockActions) == 0 && len(e.failedBlockActions) == 0 {
-		if info, err := os.Stat(filepath.Join(e.statePath, "state.json")); err == nil && e.stateCacheKey.matches(info) {
-			return *e.stateCache, nil
-		}
+		len(e.unverifiedBlockActions) == 0 && len(e.failedBlockActions) == 0 && e.cacheCurrentLocked() {
+		return *e.stateCache, nil
 	}
-	state, _, err := readClockResetState(e.statePath, "state.json")
+	state, _, err := e.savedRowsLocked()
 	return state, err
 }
 
@@ -243,7 +245,7 @@ func (a *journalAction) finish(err error) error {
 }
 
 // rejected reports a failed change proven to have left nothing behind:
-// state.json holds the earlier rows and the kernel refused, or was never
+// the store holds the earlier rows and the kernel refused, or was never
 // asked.
 func (a *journalAction) rejected(err error) bool {
 	if a.mayHaveChanged {
@@ -253,10 +255,12 @@ func (a *journalAction) rejected(err error) bool {
 	if errors.As(err, &uncertain) && !uncertain.restored {
 		return false
 	}
-	if rulesetAction(a.rec.Request.Operation) {
+	// A failed revision check proves this intent was never saved, even
+	// when the replacement changed the same target.
+	if errors.Is(err, ErrStateConflict) || rulesetAction(a.rec.Request.Operation) {
 		return true
 	}
-	saved, _, readErr := readClockResetState(a.e.statePath, "state.json")
+	saved, _, readErr := a.e.savedRowsLocked()
 	return readErr == nil && a.rec.unchanged(saved)
 }
 

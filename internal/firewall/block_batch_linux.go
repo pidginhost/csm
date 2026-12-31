@@ -773,7 +773,7 @@ func covers(row BlockedEntry, m BlockMember) bool { return CoversExpiry(row.Expi
 
 // CheckBlockBatch answers, before anything is reserved, which members of a
 // batch can run: each is checked on its own against one snapshot of the
-// state file and the kernel, and only the members that fail are refused.
+// saved rows and the kernel, and only the members that fail are refused.
 // An error refuses the whole call: an empty or oversized batch, a prefix
 // member with others, or no snapshot.
 func (e *Engine) CheckBlockBatch(members []BlockMember) ([]BlockRefusal, error) {
@@ -1295,7 +1295,7 @@ func checkBlockBatchShape(members []BlockMember) error {
 }
 
 // applyPrefixLocked runs a lone prefix member as ApplyBlockBatch runs an
-// address: its row, with its action ID, goes to the state file before
+// address: its row, with its action ID, goes to the database before
 // the subnet sets are rebuilt with it in one transaction, and the member
 // is applied only when reading its set back shows the whole prefix. A
 // kernel rejection fails it and restores the state; any other
@@ -1313,7 +1313,7 @@ func (e *Engine) applyPrefixLocked(m BlockMember, snap blockSnapshot) ([]BlockRe
 	// These writes change subnet ownership only. Keep the raw address rows
 	// intact, including distinct actions at the same address.
 	write := func(state *FirewallState) error { return e.writeStateLocked(*state) }
-	if err := persistStateIntent(&snap.prior, &next, write); err != nil {
+	if err := e.persistStateIntent(&snap.prior, &next, write); err != nil {
 		e.suppressFailedBlockActionsLocked([]string{m.Action})
 		e.blockBatchStateErr = errors.Join(ErrBlockBatchState, err)
 		return []BlockResult{{Effect: BlockFailed, Err: e.blockBatchStateErr}}, nil
@@ -1359,7 +1359,7 @@ func (e *Engine) applyPrefixLocked(m BlockMember, snap blockSnapshot) ([]BlockRe
 		elements, err = e.readbackLocked(conn, e.subnetSetFor(m.Net))
 	}
 	if err == nil && rangesCover(intervalRanges(elements), m.Net) {
-		if err = persistStateIntent(&intent, &next, write); err != nil {
+		if err = e.persistStateIntent(&intent, &next, write); err != nil {
 			e.rememberUnverifiedBlockActionsLocked(intent)
 			e.blockBatchStateErr = errors.Join(ErrBlockBatchState, err)
 			return []BlockResult{{Effect: BlockUnknown, Err: e.blockBatchStateErr}}, nil

@@ -165,7 +165,7 @@ func TestLeaseCheckpointRecordsTheLeaseClock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got leaseCheckpoint
+	var got LeaseCheckpoint
 	if err := json.Unmarshal(data, &got); err != nil || !got.Lease.Equal(at.Add(time.Minute)) || got.BootID != leaseBootA || got.SinceBoot != time.Hour {
 		t.Fatalf("checkpoint %s, %v", data, err)
 	}
@@ -317,7 +317,7 @@ func TestLeaseCheckpointIOFailuresKeepTheFloorAndReport(t *testing.T) {
 				t.Fatalf("repaired checkpoint still warns: %s", out)
 			}
 			data, err := os.ReadFile(path)
-			var ck leaseCheckpoint
+			var ck LeaseCheckpoint
 			if err != nil || json.Unmarshal(data, &ck) != nil || !ck.Lease.Equal(at.Add(20*time.Minute)) || ck.BootID != leaseBootA {
 				t.Fatalf("save did not recover: %s, %v", data, err)
 			}

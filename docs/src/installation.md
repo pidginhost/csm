@@ -347,17 +347,39 @@ If any field shows `none` or `unknown` when you expect something, the auto-detec
 
 ## Rollback to an older version
 
-Both the APT and DNF repositories retain the last 5 tagged releases at any time. To downgrade:
+The APT and DNF repositories keep the last five releases. Check that the version you want is available before stopping CSM.
 
 ```bash
 # Debian/Ubuntu
 sudo apt-cache policy csm              # Show available versions
-sudo apt install csm=<version>
 
 # RHEL family
 sudo dnf --showduplicates list csm     # Show available versions
+```
+
+Stop CSM. Before replacing a version that uses the firewall database, run the check with the **installed** binary. Versions through 4.26.0 use the older files directly and have no `prepare-downgrade` command.
+
+```bash
+sudo systemctl stop csm
+sudo csm store prepare-downgrade
+```
+
+- On exit 0, read the message. CSM reports that the copy is current, that there is no database or saved state, or that it must use a copy because the database is damaged or missing. In the last case, check the reported time. Later changes may be missing.
+- On exit 1, keep the installed version. Correct the reported problem and repeat the check. If it asks you to start CSM for recovery, review the [firewall alert](firewall.md#the-saved-lists-cannot-be-read) and stop CSM again before retrying.
+
+After a successful check, install the older package and start CSM. For example, use the commands for your distribution.
+
+```bash
+# Debian/Ubuntu, replacing <version> with the selected package version
+sudo apt install 'csm=<version>'
+
+# RHEL family, for the preceding package
 sudo dnf downgrade csm
 ```
+
+Run `sudo systemctl start csm` and check `sudo csm doctor`. A later upgrade picks up the changes the older version saved. After a power loss, skipping the check can lose the latest changes.
+
+The deploy scripts compare the firewall database formats before a downgrade or automatic rollback. Matching formats need no copy check. If the check fails during a requested downgrade, the script keeps the installed version and tries to restart it. During an automatic rollback, a failed check leaves CSM stopped with the kernel rules in place. Follow the recovery command it prints before installing the previous version.
 
 ## Optional system dependencies
 

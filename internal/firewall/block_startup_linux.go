@@ -3,10 +3,6 @@
 package firewall
 
 import (
-	"encoding/json"
-	"errors"
-	"os"
-	"path/filepath"
 	"time"
 )
 
@@ -20,16 +16,8 @@ func (e *Engine) BlockActionIDsForStartup() ([]string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	// #nosec G304 -- filepath.Join under operator-configured statePath.
-	data, err := os.ReadFile(filepath.Join(e.statePath, "state.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
+	state, _, err := e.savedRowsLocked()
 	if err != nil {
-		return nil, err
-	}
-	var state FirewallState
-	if err = json.Unmarshal(data, &state); err != nil {
 		return nil, err
 	}
 	var ids []string

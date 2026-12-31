@@ -95,6 +95,7 @@ func main() {
 	// Operator commands change host state too, so they record to the same
 	// stream. The daemon installs its own sink with the daemon actor.
 	if cmd != "daemon" {
+		firewall.SetStateSource(readFirewallRows)
 		installCLIActionLog()
 	}
 
@@ -270,6 +271,7 @@ Commands:
   store export <path>   Back up bbolt + state + signatures to a tar+zstd archive
   store import <path>   Restore from a backup archive (daemon must be stopped)
   store reset-bot-verify  Drop cached bot PTR verification results (daemon must be stopped)
+  store prepare-downgrade Check the firewall rows an older version will read (daemon must be stopped)
   store reset-clock     Set a saved clock that ran ahead back to the system time (daemon must be stopped)
   export --since <when> Dump audit-log events for SIEM backfill (RFC 3339 ts or duration)
   scan <user>   Scan a single account (add --alert to send alerts)
@@ -314,9 +316,11 @@ func ensureGlobalStore(cfg *config.Config) error {
 
 	// Only the mark before the first tick distinguishes a committed reset
 	// from an interrupted preparation, even with the firewall disabled.
-	clock, clockErr := store.ReadAdmissionClock(store.Global())
-	if err := firewall.FinishClockReset(cfg.StatePath, clock.Now()); err != nil {
-		return fmt.Errorf("finishing the pending clock reset: %w", errors.Join(err, clockErr))
+	if err := store.FinishFirewallClockReset(cfg.StatePath, func() (time.Time, error) {
+		clock, err := store.ReadAdmissionClock(store.Global())
+		return clock.Now(), err
+	}); err != nil {
+		return fmt.Errorf("finishing the pending clock reset: %w", err)
 	}
 
 	// Wire alert filter to read blocked IPs from the authoritative firewall
@@ -508,11 +512,13 @@ func runDaemon() {
 	// Reclaim bbolt slack before opening the db for the daemon. The daemon
 	// process lock is already held, but no daemon bbolt handle is open yet.
 	// Non-fatal: on any error the daemon continues with the un-compacted db.
-	if res, cerr := maybeCompactStateAtStartup(cfg); cerr != nil {
+	compacted, cerr := maybeCompactStateAtStartup(cfg)
+	if cerr != nil {
 		fmt.Fprintf(os.Stderr, "state: startup compaction skipped: %v\n", cerr)
-	} else if res != nil && res.Replaced {
-		fmt.Fprintf(os.Stderr, "state: compacted bbolt db %d -> %d bytes (%d reclaimed)\n",
-			res.SrcSize, res.DstSize, res.Reclaim)
+	}
+	for _, res := range compacted {
+		fmt.Fprintf(os.Stderr, "state: compacted %s %d -> %d bytes (%d reclaimed)\n",
+			filepath.Base(res.DstPath), res.SrcSize, res.DstSize, res.Reclaim)
 	}
 
 	if storeErr := ensureGlobalStore(cfg); storeErr != nil {
@@ -828,6 +834,7 @@ func runTierViaSocket(tier string) {
 		fmt.Fprintf(os.Stderr, "csm: decoding result: %v\n", err)
 		os.Exit(1)
 	}
+	warnBlockListUnavailable(r)
 	fmt.Printf("tier=%s findings=%d new=%d elapsed_ms=%d\n",
 		tier, r.Findings, r.NewFindings, r.ElapsedMs)
 }
@@ -930,6 +937,9 @@ func printAutomationStatusHuman(a health.AutomationStatus) {
 	}
 	if a.FirewallJournalError != "" {
 		fmt.Printf("firewall journal: %s\n", a.FirewallJournalError)
+	}
+	if a.FirewallCopyError != "" {
+		fmt.Printf("firewall copy:    behind for older versions: %s\n", a.FirewallCopyError)
 	}
 	if a.FirewallJournalSetAside != "" {
 		fmt.Printf("firewall journal: damaged file kept at %s\n", a.FirewallJournalSetAside)
@@ -1086,6 +1096,7 @@ func runTieredChecks(tier checks.Tier, sendAlerts bool) {
 		fmt.Fprintf(os.Stderr, "csm: decoding result: %v\n", err)
 		os.Exit(1)
 	}
+	warnBlockListUnavailable(r)
 	if !sendAlerts {
 		for _, f := range r.FindingList {
 			fmt.Println(terminalFinding(f))

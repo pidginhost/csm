@@ -1,12 +1,13 @@
 package firewall
 
 import (
-	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/pidginhost/csm/internal/netutil"
@@ -89,26 +90,52 @@ func (s *FirewallState) AllowsUnchanged(ip string, expected []AllowedEntry, now 
 	return true
 }
 
-// LoadState reads the authoritative firewall state file directly without requiring
-// a running engine. A missing state file is a valid fresh-host state and returns
-// an empty FirewallState. Only enforced blocks are returned: an unverified row is
-// held for recovery and never restored to the kernel.
-func LoadState(statePath string) (*FirewallState, error) {
-	stateFile := filepath.Join(statePath, "firewall", "state.json")
-	// #nosec G304 -- filepath.Join under operator-configured statePath.
-	data, err := os.ReadFile(stateFile)
+// stateSource reads the saved rows for every reader but the engine. The store
+// package sets it: only it can read the database.
+var stateSource atomic.Pointer[func(statePath string) (FirewallState, error)]
+
+// SetStateSource replaces how LoadRows and LoadState find the saved rows.
+func SetStateSource(read func(statePath string) (FirewallState, error)) { stateSource.Store(&read) }
+
+// LoadRows returns every saved row, enforced or not. ErrStateUninitialized
+// means this host never saved any. Any other error means the rows are
+// unknown: they must not be taken for an empty list.
+func LoadRows(statePath string) (FirewallState, error) {
+	if read := stateSource.Load(); read != nil {
+		return (*read)(statePath)
+	}
+	path := filepath.Join(statePath, "firewall", "state.json")
+	data, err := os.ReadFile(path) // #nosec G304 -- filepath.Join under operator-configured statePath.
+	if errors.Is(err, os.ErrNotExist) {
+		return FirewallState{}, ErrStateUninitialized
+	}
 	if err != nil {
-		if os.IsNotExist(err) {
-			return &FirewallState{}, nil
-		}
+		return FirewallState{}, err
+	}
+	state, ours, err := DecodeStateFile(data)
+	if err == nil && ours != nil {
+		err = errors.New("it is only a copy of the firewall database, which this program cannot read")
+	}
+	if err != nil {
+		return FirewallState{}, fmt.Errorf("reading %s: %w", path, err)
+	}
+	return state, nil
+}
+
+// LoadState returns the saved rows without requiring a running engine. A host
+// that never saved any has an empty state. Only enforced blocks are returned:
+// an unverified row is held for recovery and never restored to the kernel.
+func LoadState(statePath string) (*FirewallState, error) {
+	state, err := LoadRows(statePath)
+	if err != nil && !errors.Is(err, ErrStateUninitialized) {
 		return nil, err
 	}
+	return state.Enforced(), nil
+}
 
-	var state FirewallState
-	if err := json.Unmarshal(data, &state); err != nil {
-		return nil, err
-	}
-
+// Enforced is what LoadState returns of these rows.
+func (s FirewallState) Enforced() *FirewallState {
+	state := s
 	// The engine keeps an unverified row over its address aliases, even
 	// after expiry. Filtering it alone would expose a duplicate it never seeds.
 	held := make(map[string]bool)
@@ -153,7 +180,7 @@ func LoadState(statePath string) (*FirewallState, error) {
 	}
 	state.Allowed = activeAllowed
 
-	return &state, nil
+	return &state
 }
 
 // ConfirmedAutomatic reports whether the legacy automatic writer or a

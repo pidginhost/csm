@@ -235,12 +235,10 @@ func (d *Daemon) reportProtection(r reporting.Report) (protected, known bool) {
 	if local, readable := netutil.IsHostLocal(addr); local || !readable {
 		return local, readable
 	}
-	// A startup retry may have a fresh engine after the previous attempt
-	// kept an unreadable list aside. Missing state is only normal otherwise.
+	// Allows can be missing until an operator has looked at the kept file. A
+	// saved change is no sign of that: automatic blocks save the rows too.
 	if d.firewallStateSetAside() != "" {
-		if _, err := os.Stat(filepath.Join(d.cfg.StatePath, "firewall", "state.json")); err != nil {
-			return false, false
-		}
+		return false, false
 	}
 	engine := d.blockEngine.Load()
 	if engine != nil {

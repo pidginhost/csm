@@ -17,7 +17,7 @@ func TestKernelTablePresentUntilRemoved(t *testing.T) {
 		}
 	}
 	present(false)
-	e, err := NewEngine(DefaultConfig(), t.TempDir())
+	e, err := newFileStoreEngine(DefaultConfig(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

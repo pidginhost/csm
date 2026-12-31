@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -61,6 +62,17 @@ func (d *Daemon) firewallRulesLeft(enabled bool) (left bool, unknown string) {
 		return false, err.Error()
 	}
 	return left, ""
+}
+
+// Ask the journal directly. In a command, LoadRows calls this handler.
+func (c *ControlListener) handleFirewallState(_ json.RawMessage) (any, error) {
+	statePath := c.d.currentCfg().StatePath
+	state, err := c.d.fwJournal.readRows(statePath)
+	fresh := errors.Is(err, firewall.ErrStateUninitialized)
+	if err != nil && !fresh {
+		return nil, fmt.Errorf("loading firewall state: %w", err)
+	}
+	return control.FirewallStateResult{StatePath: statePath, Fresh: fresh, State: state}, nil
 }
 
 func (c *ControlListener) handleFirewallStatus(_ json.RawMessage) (any, error) {

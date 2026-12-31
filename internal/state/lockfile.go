@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/pidginhost/csm/internal/store"
 )
 
 const lockFileName = "csm.lock"
@@ -15,7 +17,8 @@ type LockFile struct {
 	file *os.File
 }
 
-// AcquireLock creates an exclusive lock. Returns error if already locked.
+// AcquireLock creates an exclusive lock. Returns error if already locked. It
+// also finishes a restore that was interrupted, before the caller reads a file.
 func AcquireLock(stateDir string) (*LockFile, error) {
 	lockPath := filepath.Join(stateDir, lockFileName)
 	for {
@@ -49,9 +52,20 @@ func AcquireLock(stateDir string) (*LockFile, error) {
 		// Write PID for debugging
 		_ = f.Truncate(0)
 		fmt.Fprintf(f, "%d\n", os.Getpid())
+		if err = store.FinishReplaceList(stateDir); err != nil {
+			lock.Release()
+			return nil, &UnfinishedRestoreError{err}
+		}
 		return lock, nil
 	}
 }
+
+// UnfinishedRestoreError means nobody holds the lock, but the files under it
+// are part old and part restored.
+type UnfinishedRestoreError struct{ err error }
+
+func (e *UnfinishedRestoreError) Error() string { return e.err.Error() }
+func (e *UnfinishedRestoreError) Unwrap() error { return e.err }
 
 // isCurrent reports whether the open file is still the one at the lock path.
 func (l *LockFile) isCurrent() (bool, error) {

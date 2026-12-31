@@ -257,7 +257,7 @@ func TestSettleKeepsCrashRowsOnJournalFault(t *testing.T) {
 			case "comparing":
 				f.e.AttachJournal(unavailable)
 			}
-			s, err := f.e.CompareOpenActions()
+			s, err := f.e.CompareOpenActions(false)
 			if errors.Is(err, unavailable.fault) != (fault == "comparing") {
 				t.Fatalf("comparing: %v", err)
 			}
@@ -346,7 +346,7 @@ func TestSettleDelayedListExcludesNewAction(t *testing.T) {
 	id := openAction(t, f, journalCases[0])
 	fault := errors.New("list failed")
 	f.e.AttachJournal(unreadableActions{f.j, fault})
-	s, err := f.e.CompareOpenActions()
+	s, err := f.e.CompareOpenActions(false)
 	if !errors.Is(err, fault) || !errors.Is(f.e.FinishOpenActions(s), fault) {
 		t.Fatal("expected journal read failures")
 	}
@@ -376,7 +376,7 @@ func TestSettleDelayedListAcrossReapply(t *testing.T) {
 	block := openAction(t, f, journalCases[0])
 	j := &unreadableActions{f.j, errors.New("list failed")}
 	f.e.AttachJournal(j)
-	s, err := f.e.CompareOpenActions()
+	s, err := f.e.CompareOpenActions(false)
 	if !errors.Is(err, j.fault) || !errors.Is(f.e.FinishOpenActions(s), j.fault) {
 		t.Fatal("expected journal read failures")
 	}
@@ -386,7 +386,7 @@ func TestSettleDelayedListAcrossReapply(t *testing.T) {
 	}
 	unblock := f.j.last(t).Request.ID
 	f.j.finishErr = nil
-	engine, _ := stateAsideEngine(t, f.e.statePath)
+	engine, _ := runningTableEngine(t, f.e.statePath)
 	f.e.conn, f.e.listTables, f.e.readRuleset = engine.conn, engine.listTables, engine.readRuleset
 	if err := f.e.Apply(); err != nil || !f.j.records[block].Open() || !f.j.records[unblock].Open() {
 		t.Fatalf("reapply: %v, block %s, unblock %s", err, f.j.records[block].Phase, f.j.records[unblock].Phase)
@@ -405,7 +405,7 @@ func TestSettleDelayedListAcrossReapply(t *testing.T) {
 func TestSettleUnrelatedTargetDoesNotRetryAudits(t *testing.T) {
 	f := newJournalFixture(t)
 	id := openAction(t, f, journalCases[0])
-	s, err := f.e.CompareOpenActions()
+	s, err := f.e.CompareOpenActions(false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -457,7 +457,7 @@ func TestJournalReapplySettlesInterruptedChange(t *testing.T) {
 	if err := f.e.Apply(); err == nil || !f.j.records[id].Open() {
 		t.Fatalf("failed restart: %v, phase %s", err, f.j.records[id].Phase)
 	}
-	engine, _ := stateAsideEngine(t, f.e.statePath)
+	engine, _ := runningTableEngine(t, f.e.statePath)
 	f.e.conn, f.e.listTables, f.e.readRuleset = engine.conn, engine.listTables, engine.readRuleset
 	if err := f.e.Apply(); err != nil || f.j.records[id].Phase != JournalApplied || f.j.records[id].AuditPending {
 		t.Fatalf("successful restart: %v, phase %s, pending %t", err, f.j.records[id].Phase, f.j.records[id].AuditPending)
@@ -466,9 +466,9 @@ func TestJournalReapplySettlesInterruptedChange(t *testing.T) {
 
 func TestJournalSuccessfulApplyWithLostOutcome(t *testing.T) {
 	f := newJournalFixture(t)
-	engine, _ := stateAsideEngine(t, f.e.statePath)
+	engine, _ := runningTableEngine(t, f.e.statePath)
 	engine.AttachJournal(f.j)
-	s, err := engine.CompareOpenActions()
+	s, err := engine.CompareOpenActions(false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,7 +491,7 @@ func TestJournalSuccessfulApplyWithLostOutcome(t *testing.T) {
 // comparison. Only rulesets that predate the successful retry are replaced.
 func TestSettleDelayedListAfterStartupRetry(t *testing.T) {
 	f := newJournalFixture(t)
-	s, err := f.e.CompareOpenActions()
+	s, err := f.e.CompareOpenActions(false)
 	if err != nil {
 		t.Fatal(err)
 	}

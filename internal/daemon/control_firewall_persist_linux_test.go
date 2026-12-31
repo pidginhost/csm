@@ -4,8 +4,6 @@ package daemon
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -17,7 +15,7 @@ func TestFirewallPortHandlersReportPersistenceFailure(t *testing.T) {
 	for _, remove := range []bool{false, true} {
 		t.Run(map[bool]string{false: "add", true: "remove"}[remove], func(t *testing.T) {
 			dir := t.TempDir()
-			e, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true}, dir)
+			e, err := engineOnDisk(t, &firewall.FirewallConfig{Enabled: true}, dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -26,15 +24,7 @@ func TestFirewallPortHandlersReportPersistenceFailure(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// A nonempty legacy staging directory forces the writer to fail while
-			// leaving the prior state readable, including for the removal handler.
-			blocker := filepath.Join(dir, "firewall", "state.json.tmp")
-			if err = os.Mkdir(blocker, 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err = os.WriteFile(filepath.Join(blocker, "held"), nil, 0600); err != nil {
-				t.Fatal(err)
-			}
+			rowsOnDisk(t, dir).noWrites.Store(true)
 			c := &ControlListener{d: &Daemon{fwEngine: e}}
 			args := json.RawMessage(`{"ip":"192.0.2.10","port":443,"proto":"tcp"}`)
 			handler := c.handleFirewallAllowPort
@@ -50,7 +40,7 @@ func TestFirewallPortHandlersReportPersistenceFailure(t *testing.T) {
 }
 
 func TestFirewallPortHandlerDescribesDeferredApply(t *testing.T) {
-	e, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true}, t.TempDir())
+	e, err := engineOnDisk(t, &firewall.FirewallConfig{Enabled: true}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +61,7 @@ func TestFirewallPortHandlerDescribesDeferredApply(t *testing.T) {
 // A free-text reason replaces the CLI's default text, never its source.
 func TestFirewallPortHandlerNamesTheCLI(t *testing.T) {
 	dir := t.TempDir()
-	e, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true}, dir)
+	e, err := engineOnDisk(t, &firewall.FirewallConfig{Enabled: true}, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

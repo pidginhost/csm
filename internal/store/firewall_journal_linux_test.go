@@ -15,11 +15,45 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// A failed first write must not leave a truncated journal that turns the
+// next start on a fresh host into a false report of lost blocks.
+func TestFirstFirewallDatabaseWriteError(t *testing.T) {
+	inChild(t, t.Name(), func() {
+		h := newSettleHost(t, "absent")
+		signal.Ignore(unix.SIGXFSZ)
+		var limit unix.Rlimit
+		if err := unix.Getrlimit(unix.RLIMIT_FSIZE, &limit); err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Max: limit.Max}); err != nil {
+			t.Fatal(err)
+		}
+		d, _, err := OpenFirewall(h.path, noMark)
+		if restoreErr := unix.Setrlimit(unix.RLIMIT_FSIZE, &limit); restoreErr != nil {
+			t.Fatal(restoreErr)
+		}
+		if d != nil || !errors.Is(err, unix.EFBIG) {
+			t.Fatalf("first open = %v, %v", d, err)
+		}
+		if names := dirNames(t, h.dir); len(names) != 0 {
+			t.Errorf("failed first open left %v", names)
+		}
+		d, result, err := OpenFirewall(h.path, noMark)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = d.Close() }()
+		if result.StartedEmpty || len(result.SetAside) != 0 {
+			t.Fatalf("fresh host reported damage: %+v", result)
+		}
+	})
+}
+
 // Simulate running out of space while writing the replacement. The limit
 // applies to every file written by the process, so confine it to a child.
 func TestFirewallJournalReplacementWriteError(t *testing.T) {
 	inChild(t, "TestFirewallJournalReplacementWriteError", func() {
-		dir := t.TempDir()
+		dir := firewallTestDir(t)
 		path := filepath.Join(dir, FirewallJournalName)
 		if err := os.WriteFile(path, []byte("damaged"), 0o600); err != nil {
 			t.Fatal(err)
@@ -32,12 +66,12 @@ func TestFirewallJournalReplacementWriteError(t *testing.T) {
 		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Max: limit.Max}); err != nil {
 			t.Fatal(err)
 		}
-		j, aside, err := OpenFirewallJournal(dir)
+		j, _, err := OpenFirewall(filepath.Dir(dir), nil)
 		if restoreErr := unix.Setrlimit(unix.RLIMIT_FSIZE, &limit); restoreErr != nil {
 			t.Fatal(restoreErr)
 		}
-		if !errors.Is(err, unix.EFBIG) || j != nil || aside != "" {
-			t.Fatalf("failed replacement: %v, %q, %v", j, aside, err)
+		if !errors.Is(err, unix.EFBIG) || j != nil {
+			t.Fatalf("failed replacement: %v, %v", j, err)
 		}
 		if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
 			t.Fatalf("failed replacement left files: %v, %v", files, err)
@@ -65,8 +99,7 @@ func TestFirewallJournalSnapshotPublication(t *testing.T) {
 	if _, err = unix.InotifyAddWatch(fd, dir, unix.IN_MOVED_FROM|unix.IN_MOVED_TO); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, FirewallJournalName)
-	if err = j.SnapshotTo(path); err != nil {
+	if err = j.SnapshotArchive(dir); err != nil {
 		t.Fatal(err)
 	}
 	buf := make([]byte, 4096)
@@ -95,12 +128,12 @@ func TestCopyFirewallJournalWriteFailure(t *testing.T) {
 		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Cur: uint64(2 * os.Getpagesize()), Max: limit.Max}); err != nil {
 			t.Fatal(err)
 		}
-		ok, err := CopyFirewallJournal(source, filepath.Join(out, FirewallJournalName))
+		err := CopyFirewallFiles(source, out)
 		if restoreErr := unix.Setrlimit(unix.RLIMIT_FSIZE, &limit); restoreErr != nil {
 			t.Fatal(restoreErr)
 		}
-		if ok || !errors.Is(err, unix.EFBIG) {
-			t.Fatalf("short write: %t, %v", ok, err)
+		if !errors.Is(err, unix.EFBIG) {
+			t.Fatalf("short write: %v", err)
 		}
 		if entries, err := os.ReadDir(out); err != nil || len(entries) != 0 {
 			t.Fatalf("failed write left %v, %v", entries, err)

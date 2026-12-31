@@ -2,7 +2,10 @@
 
 package firewall
 
-import "errors"
+import (
+	"errors"
+	"maps"
+)
 
 // BlockedEntries returns active, proven rows from the engine's state owner.
 // Consumers of block provenance must not infer it from kernel membership or
@@ -11,8 +14,8 @@ func (e *Engine) BlockedEntries() ([]BlockedEntry, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	state := e.loadStateFile()
-	if e.stateAsideErr != nil {
-		return nil, e.stateAsideErr
+	if e.stateReadErr != nil {
+		return nil, e.stateReadErr
 	}
 	rows := state.Blocked[:0]
 	for _, row := range state.Blocked {
@@ -54,7 +57,12 @@ func (e *Engine) MarkBlockActionsUnverified(actions []string) (int, error) {
 	}
 	state, ok := e.loadStateFileRawLocked()
 	if !ok {
-		e.blockBatchStateErr = errors.Join(ErrBlockBatchState, errors.New("firewall state unavailable"))
+		// The ledger already named these actions. A later successful
+		// read by Apply must still hold them back.
+		maps.Copy(named, e.unverifiedBlockActions)
+		e.unverifiedBlockActions = named
+		e.refreshCachedBlockMarksLocked()
+		e.blockBatchStateErr = errors.Join(ErrBlockBatchState, e.stateFaultLocked())
 		return 0, e.blockBatchStateErr
 	}
 	marked := 0
@@ -182,10 +190,7 @@ func (e *Engine) rememberUnverifiedBlockActionsLocked(state FirewallState) {
 			e.unverifiedBlockActions[row.ActionID] = true
 		}
 	}
-	if e.stateCache != nil {
-		e.overlayUnverifiedBlockActionsLocked(e.stateCache)
-		e.rebuildIndexLocked()
-	}
+	e.refreshCachedBlockMarksLocked()
 }
 
 func (e *Engine) suppressFailedBlockActionsLocked(actions []string) {
@@ -197,6 +202,10 @@ func (e *Engine) suppressFailedBlockActionsLocked(actions []string) {
 			e.failedBlockActions[id] = true
 		}
 	}
+	e.refreshCachedBlockMarksLocked()
+}
+
+func (e *Engine) refreshCachedBlockMarksLocked() {
 	if e.stateCache != nil {
 		e.overlayUnverifiedBlockActionsLocked(e.stateCache)
 		e.rebuildIndexLocked()

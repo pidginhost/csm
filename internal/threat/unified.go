@@ -2,6 +2,7 @@ package threat
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -36,7 +37,9 @@ type IPIntelligence struct {
 	AbuseScore    int    `json:"abuse_score"`
 	AbuseCategory string `json:"abuse_category,omitempty"`
 
-	// Firewall state
+	// A failed read leaves the verdict unknown. Never report a clean IP
+	// or fall back to a tracker that cannot prove enforcement.
+	BlockStateError  error      `json:"-"`
 	CurrentlyBlocked bool       `json:"currently_blocked"`
 	BlockReason      string     `json:"block_reason,omitempty"`
 	BlockedAt        *time.Time `json:"blocked_at,omitempty"`
@@ -53,7 +56,7 @@ type IPIntelligence struct {
 
 	// Composite
 	UnifiedScore int    `json:"unified_score"`
-	Verdict      string `json:"verdict"` // "clean", "suspicious", "malicious", "blocked"
+	Verdict      string `json:"verdict"` // "clean", "suspicious", "malicious", "blocked", "unknown"
 }
 
 // Lookup returns the full intelligence picture for an IP.
@@ -61,11 +64,12 @@ type IPIntelligence struct {
 // once (same as LookupBatch) to avoid re-reading per field.
 func Lookup(ip, statePath string) *IPIntelligence {
 	abuseCache := loadFullAbuseCache(statePath)
-	blockMap := loadFullBlockState(statePath)
+	blockMap, blockErr := loadFullBlockState(statePath)
 
 	intel := &IPIntelligence{
-		IP:         ip,
-		AbuseScore: -1, // not cached
+		BlockStateError: blockErr,
+		IP:              ip,
+		AbuseScore:      -1, // not cached
 	}
 
 	// 1. Attack DB
@@ -100,12 +104,13 @@ func Lookup(ip, statePath string) *IPIntelligence {
 func LookupBatch(ips []string, statePath string) []*IPIntelligence {
 	results := make([]*IPIntelligence, len(ips))
 	abuseCache := loadFullAbuseCache(statePath)
-	blockMap := loadFullBlockState(statePath)
+	blockMap, blockErr := loadFullBlockState(statePath)
 
 	for i, ip := range ips {
 		intel := &IPIntelligence{
-			IP:         ip,
-			AbuseScore: -1,
+			BlockStateError: blockErr,
+			IP:              ip,
+			AbuseScore:      -1,
 		}
 
 		// Attack DB
@@ -162,6 +167,8 @@ func computeVerdict(intel *IPIntelligence) {
 	}
 
 	switch {
+	case intel.BlockStateError != nil:
+		intel.Verdict = "unknown"
 	case intel.CurrentlyBlocked:
 		intel.Verdict = "blocked"
 	case intel.UnifiedScore >= 80:
@@ -250,28 +257,26 @@ type blockEntry struct {
 	permanent bool
 }
 
-func loadFullBlockState(statePath string) map[string]*blockEntry {
+func loadFullBlockState(statePath string) (map[string]*blockEntry, error) {
 	result := make(map[string]*blockEntry)
 	now := time.Now()
 
-	// Read the authoritative firewall engine state (flat-file state.json).
-	// The bbolt fw:blocked bucket is written only at migration, so it would
-	// return a stale snapshot rather than the live block set.
-	if fwState, err := firewall.LoadState(statePath); err == nil && fwState != nil {
-		for _, entry := range fwState.Blocked {
-			perm := entry.ExpiresAt.IsZero() || entry.ExpiresAt.Year() <= 1
+	// Saved rows win even when none is enforced, or none can be read. Legacy
+	// bookkeeping cannot prove that a held-back or removed block is enforced.
+	rows, err := firewall.LoadRows(statePath)
+	if err != nil && !errors.Is(err, firewall.ErrStateUninitialized) {
+		return nil, err
+	}
+	if err == nil {
+		for _, entry := range rows.Enforced().Blocked {
 			result[entry.IP] = &blockEntry{
 				reason:    entry.Reason,
 				blockedAt: entry.BlockedAt,
 				expiresAt: entry.ExpiresAt,
-				permanent: perm,
+				permanent: entry.ExpiresAt.IsZero() || entry.ExpiresAt.Year() <= 1,
 			}
 		}
-	}
-	// A present engine state wins even when its display is empty. Legacy
-	// bookkeeping cannot prove that a held-back or removed block is enforced.
-	if _, err := os.Stat(filepath.Join(statePath, "firewall", "state.json")); !os.IsNotExist(err) {
-		return result
+		return result, nil
 	}
 
 	// CSM blocked_ips.json (legacy fallback when engine state is absent)
@@ -304,5 +309,5 @@ func loadFullBlockState(statePath string) map[string]*blockEntry {
 		}
 	}
 
-	return result
+	return result, nil
 }

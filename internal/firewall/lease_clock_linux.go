@@ -135,11 +135,13 @@ func (e *Engine) SettleHeldRows() error {
 	if !e.held.now.IsZero() {
 		return nil
 	}
-	// Apply is what keeps an unreadable file aside and reports it.
-	state, _, err := readClockResetState(e.statePath, "state.json")
-	if err != nil || !slices.ContainsFunc(state.Blocked, func(row BlockedEntry) bool { return !row.Held.At.IsZero() }) &&
+	state, _, err := e.savedRowsLocked()
+	if err != nil {
+		return err // retry before Apply can expire an unmoved block
+	}
+	if !slices.ContainsFunc(state.Blocked, func(row BlockedEntry) bool { return !row.Held.At.IsZero() }) &&
 		!slices.ContainsFunc(state.BlockedNet, func(row SubnetEntry) bool { return !row.Held.At.IsZero() }) {
-		return nil //nolint:nilerr // an unreadable file has nothing to move
+		return nil
 	}
 	if err := e.resumeLeaseLocked(); err != nil {
 		// A later write must not replace a floor we could not read.
@@ -157,7 +159,7 @@ func (e *Engine) SettleHeldRows() error {
 func (e *Engine) settleHeldRowsLocked(rangeJump, addressJump func(at time.Time) time.Duration) error {
 	prior, ok := e.loadStateFileRawLocked()
 	if !ok {
-		return errors.Join(errors.New("firewall state unreadable"), e.stateAsideErr)
+		return errors.Join(errors.New("firewall state unreadable"), e.stateReadErr)
 	}
 	e.overlayUnverifiedBlockActionsLocked(&prior)
 	next := copyFirewallState(prior)
@@ -178,7 +180,10 @@ func (e *Engine) settleHeldRowsLocked(rangeJump, addressJump func(at time.Time) 
 	if err := e.saveLeaseLocked(); err != nil {
 		return fmt.Errorf("saving released block lease: %w", err)
 	}
-	if err := e.persistFirewallIntent(prior, next); err != nil {
+	// Startup still has to check every action with the ledger. Saving
+	// the normalized view could merge two actions at the same address.
+	write := func(state *FirewallState) error { return e.writeStateLocked(*state) }
+	if err := e.persistStateIntent(&prior, &next, write); err != nil {
 		return fmt.Errorf("moving blocks placed on the held clock: %w", err)
 	}
 	return nil

@@ -3,15 +3,8 @@
 package firewall
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"time"
-
-	"github.com/pidginhost/csm/internal/atomicio"
 )
 
 // SetBootClock gives the engine the boot identity and the time since boot,
@@ -31,16 +24,15 @@ func (e *Engine) resumeLeaseLocked() error {
 		return nil
 	}
 	e.leaseResumed = true
-	data, err := os.ReadFile(filepath.Join(e.statePath, leaseCheckpointFile))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
+	ck, err := e.stateStore().ReadLeaseCheckpoint()
 	if err != nil {
 		return err
 	}
-	var ck leaseCheckpoint
-	if err = json.Unmarshal(data, &ck); err != nil || ck.Lease.IsZero() || ck.BootID == "" || ck.SinceBoot < 0 {
-		return fmt.Errorf("lease checkpoint is damaged: %w", errors.Join(err, errors.New("invalid checkpoint")))
+	if ck == nil {
+		return nil
+	}
+	if !ck.Valid() {
+		return errors.New("lease checkpoint is damaged: invalid checkpoint")
 	}
 	// Anchor before the boot read: its latency must not be given back
 	// when the resumed floor is later advanced by elapsed time.
@@ -73,5 +65,5 @@ func (e *Engine) saveLeaseLocked() error {
 		return err
 	}
 	lease := e.leaseNowLocked()
-	return atomicio.AtomicWriteJSON(filepath.Join(e.statePath, leaseCheckpointFile), 0o600, leaseCheckpoint{Lease: lease.UTC(), BootID: boot, SinceBoot: since})
+	return e.stateStore().SaveLeaseCheckpoint(LeaseCheckpoint{Lease: lease.UTC(), BootID: boot, SinceBoot: since})
 }

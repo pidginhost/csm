@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/state"
 	csmstore "github.com/pidginhost/csm/internal/store"
 )
@@ -18,8 +19,8 @@ import (
 var restoreLedgerT0 = time.Date(2024, 1, 2, 12, 0, 0, 0, time.UTC)
 
 // writeRestoreLedger leaves a closed ledger in stateDir whose clock reads
-// wall, started live when live is set, beside a firewall state file
-// holding fw.
+// wall, started live when live is set, beside a firewall state file with one
+// block whose reason is fw.
 func writeRestoreLedger(t *testing.T, stateDir string, wall time.Time, live bool, fw string) {
 	t.Helper()
 	reg, err := admission.NewRegistry(func(string) (string, admission.Policy, bool) { return "", admission.Policy{}, false })
@@ -57,7 +58,8 @@ func writeRestoreFirewallState(t *testing.T, stateDir, fw string) {
 	if err := os.MkdirAll(filepath.Join(stateDir, "firewall"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(stateDir, "firewall", "state.json"), []byte(fw), 0o600); err != nil {
+	rows := `{"blocked":[{"ip":"192.0.2.60","reason":"` + fw + `","blocked_at":"2024-01-02T12:00:00Z","expires_at":"0001-01-01T00:00:00Z"}]}`
+	if err := os.WriteFile(filepath.Join(stateDir, "firewall", "state.json"), []byte(rows), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -71,7 +73,11 @@ func readRestoreState(t *testing.T, stateDir string) (db, fw []byte) {
 	if fw, err = os.ReadFile(filepath.Join(stateDir, "firewall", "state.json")); err != nil {
 		t.Fatal(err)
 	}
-	return db, fw
+	rows, _, err := firewall.DecodeStateFile(fw)
+	if err != nil || len(rows.Blocked) != 1 {
+		t.Fatalf("state.json = %q, %v", fw, err)
+	}
+	return db, []byte(rows.Blocked[0].Reason)
 }
 
 // A restore that would put an older ledger, and the firewall state saved

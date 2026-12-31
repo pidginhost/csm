@@ -32,7 +32,7 @@ func TestKernelProtocolAllowBlockedPeerTraffic(t *testing.T) {
 	cfg := &FirewallConfig{Enabled: true, IPv6: true, TCPIn: []int{443}, UDPIn: []int{53}, TCPOut: []int{443},
 		ProtocolAllow: vrrpPeers("192.0.2.11", "2001:db8::11")}
 	stateDir := t.TempDir()
-	e, err := NewEngine(cfg, stateDir)
+	e, err := newFileStoreEngine(cfg, stateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestKernelProtocolAllowBlockedPeerTraffic(t *testing.T) {
 			if err = e.conn.Flush(); err != nil {
 				t.Fatal(err)
 			}
-			e, err = NewEngine(cfg, stateDir)
+			e, err = newFileStoreEngine(cfg, stateDir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -269,7 +269,7 @@ func sendProtocolPacket(t *testing.T, source net.IP, proto byte) {
 func TestKernelProtocolAllowAppliesAndReloads(t *testing.T) {
 	isolatedFirewallNamespace(t)
 	without := &FirewallConfig{Enabled: true, IPv6: true, TCPOut: []int{443}}
-	e, err := NewEngine(without, t.TempDir())
+	e, err := newFileStoreEngine(without, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

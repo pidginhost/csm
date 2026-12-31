@@ -49,7 +49,7 @@ func TestKernelLargeCountryListsLoad(t *testing.T) {
 	isolatedFirewallNamespace(t)
 	dir := t.TempDir()
 	writeCountryRanges(t, dir, "AA", ranges)
-	e, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: true, CountryDBPath: dir, CountryBlock: []string{"AA"}}, t.TempDir())
+	e, err := newFileStoreEngine(&FirewallConfig{Enabled: true, IPv6: true, CountryDBPath: dir, CountryBlock: []string{"AA"}}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestKernelLargeCountryListsLoad(t *testing.T) {
 func TestKernelRefreshCountrySets(t *testing.T) {
 	isolatedFirewallNamespace(t)
 	dir := t.TempDir()
-	e, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: true, CountryDBPath: dir, CountryBlock: []string{"AA"}}, t.TempDir())
+	e, err := newFileStoreEngine(&FirewallConfig{Enabled: true, IPv6: true, CountryDBPath: dir, CountryBlock: []string{"AA"}}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func kernelCountryEngine(t *testing.T, ranges int) (*Engine, string) {
 	isolatedFirewallNamespace(t)
 	dir := t.TempDir()
 	writeCountryRanges(t, dir, "AA", ranges)
-	e, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: true, CountryDBPath: dir, CountryBlock: []string{"AA"}}, t.TempDir())
+	e, err := newFileStoreEngine(&FirewallConfig{Enabled: true, IPv6: true, CountryDBPath: dir, CountryBlock: []string{"AA"}}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

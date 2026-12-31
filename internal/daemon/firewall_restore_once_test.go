@@ -51,9 +51,7 @@ func TestRecoveredWindowRestoresOnce(t *testing.T) {
 
 	d.recoverFirewallApplyConfirmed()
 	requirePathExists(t, seenFile)
-	if got, err := os.ReadFile(stateFile); err != nil || string(got) != before {
-		t.Fatalf("first recovery state = %q, %v; want the window's start", got, err)
-	}
+	requireSavedRows(t, stateFile, before)
 	requirePathExists(t, confirmFile)
 	if !held {
 		t.Fatal("an unreadable configuration released admission")

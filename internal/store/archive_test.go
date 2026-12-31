@@ -469,7 +469,7 @@ func TestArchiveImportRejectsTamperedBboltSnapshot(t *testing.T) {
 	tampered := filepath.Join(t.TempDir(), "tampered.csmbak")
 	rewriteArchiveFlippingBbolt(t, archivePath, tampered)
 
-	for _, only := range []string{"all", "firewall"} {
+	for _, only := range []string{"all"} {
 		t.Run(only, func(t *testing.T) {
 			_, err := Import(ImportOptions{
 				SrcPath:         tampered,
@@ -624,7 +624,7 @@ func TestArchiveImportFullRestoreRequiresBboltSnapshot(t *testing.T) {
 	missingBbolt := filepath.Join(t.TempDir(), "missing-bbolt.csmbak")
 	rewriteArchiveDroppingBbolt(t, archivePath, missingBbolt)
 
-	for _, only := range []string{"all", "firewall"} {
+	for _, only := range []string{"all"} {
 		t.Run(only, func(t *testing.T) {
 			targetState := t.TempDir()
 			targetRules := t.TempDir()
@@ -801,78 +801,17 @@ func TestArchiveImportOnlyBaselineSkipsBboltAndRules(t *testing.T) {
 	}
 }
 
-func TestArchiveImportOnlyFirewallRestoresOnlyFirewallBuckets(t *testing.T) {
-	statePath, rulesPath, archivePath, db, _, _, _ := mustExportSetup(t)
-	if _, err := db.Export(ExportOptions{
-		StatePath: statePath,
-		RulesPath: rulesPath,
-		DstPath:   archivePath,
-		Manifest:  defaultManifest(),
-	}); err != nil {
-		t.Fatalf("Export: %v", err)
+// The rows belong to the admission ledger of the same archive.
+func TestArchiveImportOnlyFirewallIsRefused(t *testing.T) {
+	archive := exportLedger(t, restoreLedger(t, ledgerT0, false, "archive"))
+	target := closeLedger(t, restoreLedger(t, ledgerT0, false, "target"))
+	before := treeOf(t, target)
+	err := importHost(archive, target, "firewall")
+	if err == nil || !strings.Contains(err.Error(), "full import") {
+		t.Fatalf("import = %v", err)
 	}
-	_ = db.Close()
-
-	// Fresh target with its own pre-existing data; firewall import should
-	// add fw:* but leave history etc. alone.
-	targetState := t.TempDir()
-	targetRules := t.TempDir()
-	d2, err := Open(targetState)
-	if err != nil {
-		t.Fatalf("open target: %v", err)
-	}
-	if upErr := d2.bolt.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket([]byte("history")).Put([]byte("untouched-key"), []byte("untouched-value"))
-	}); upErr != nil {
-		t.Fatalf("seed target history: %v", upErr)
-	}
-	if saveErr := d2.SaveFirewallRollback(FirewallRollback{PrevYAML: []byte("local pending"), ExpiresAt: time.Now().Add(time.Hour)}); saveErr != nil {
-		t.Fatalf("seed target rollback: %v", saveErr)
-	}
-	_ = d2.Close()
-
-	imp, err := Import(ImportOptions{
-		SrcPath:         archivePath,
-		StatePath:       targetState,
-		RulesPath:       targetRules,
-		Only:            "firewall",
-		CurrentPlatform: defaultPlatform(),
-	})
-	if err != nil {
-		t.Fatalf("Import: %v", err)
-	}
-	if len(imp.BucketsRestored) == 0 {
-		t.Fatal("expected buckets restored, got none")
-	}
-	// All restored buckets must be firewall-prefixed.
-	for _, bucket := range imp.BucketsRestored {
-		if !isFirewallBucket(bucket) {
-			t.Errorf("bucket %q restored under --only=firewall, want only fw:*", bucket)
-		}
-	}
-
-	d3, err := Open(targetState)
-	if err != nil {
-		t.Fatalf("re-open target: %v", err)
-	}
-	defer func() { _ = d3.Close() }()
-	// fw:blocked should now have the imported entries.
-	if err := d3.bolt.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket([]byte("fw:blocked"))
-		if got := b.Get([]byte("1.1.1.1")); !bytes.Equal(got, []byte("blob1")) {
-			t.Errorf("fw:blocked 1.1.1.1 = %q, want blob1", got)
-		}
-		// history should still have its pre-existing key.
-		h := tx.Bucket([]byte("history"))
-		if got := h.Get([]byte("untouched-key")); !bytes.Equal(got, []byte("untouched-value")) {
-			t.Errorf("history untouched-key = %q, want untouched-value", got)
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("verify: %v", err)
-	}
-	if _, ok := d3.GetFirewallRollback(); ok {
-		t.Fatal("firewall-only import retained a local pending config rollback")
+	if !sameTree(before, treeOf(t, target)) {
+		t.Fatal("a refused import changed the target")
 	}
 }
 
@@ -1131,7 +1070,7 @@ func TestArchiveExportSkipsPendingFirewallRollback(t *testing.T) {
 	if err := db.SaveFirewallRollback(FirewallRollback{PrevYAML: []byte("old"), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	for _, rel := range transientStatePaths {
+	for _, rel := range TransientStatePaths {
 		path := filepath.Join(statePath, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
@@ -1145,7 +1084,7 @@ func TestArchiveExportSkipsPendingFirewallRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := archiveEntryNames(t, archivePath)
-	for _, rel := range transientStatePaths {
+	for _, rel := range TransientStatePaths {
 		if names[stateEntryPrefix+rel] {
 			t.Fatalf("archive included transient rollback state %q", rel)
 		}

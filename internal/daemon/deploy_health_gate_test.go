@@ -176,7 +176,7 @@ func TestUpgradeHealthGateRollsBackRunningDaemon(t *testing.T) {
 				binary := filepath.Join(installDir, "csm")
 				packageBinary := filepath.Join(dir, "new")
 				for path, version := range map[string]string{binary: "1.0.0", packageBinary: "2.0.0"} {
-					writeDeployTestFile(t, path, "#!/bin/bash\ncase \"$1\" in\nversion) echo 'csm "+version+"';;\nrehash) echo 'rehash "+version+"' >> \"$TEST_EVENTS\";;\ndoctor) [ \"$TEST_FAILURE\" != doctor ];;\ninstall) echo shield >> \"$TEST_EVENTS\"; exit 1;;\nesac\n")
+					writeDeployTestFile(t, path, "#!/bin/bash\ncase \"$1\" in\ncapabilities) echo status.json.v1;;\nversion) echo 'csm "+version+"';;\nrehash) echo 'rehash "+version+"' >> \"$TEST_EVENTS\";;\ndoctor) [ \"$TEST_FAILURE\" != doctor ];;\ninstall) echo shield >> \"$TEST_EVENTS\"; exit 1;;\nesac\n")
 					if err := os.Chmod(path, 0o700); err != nil {
 						t.Fatal(err)
 					}
@@ -213,7 +213,7 @@ func TestUpgradeHealthGateRollsBackRunningDaemon(t *testing.T) {
 					"systemctl() { [ \"$TEST_FAILURE\" != settle ]; }",
 					"sleep() { :; }", "lsattr() { :; }", "chattr() { :; }",
 				}
-				for _, fn := range []string{"activate_assets", "rollback_assets", "rollback_upgrade", "cleanup_upgrade_backup", "version_key", "refuse_downgrade", "verify_upgrade_health", "do_upgrade"} {
+				for _, fn := range []string{"activate_assets", "rollback_assets", "rollback_upgrade", "prepare_older_version", "cleanup_upgrade_backup", "version_key", "refuse_downgrade", "verify_upgrade_health", "do_upgrade"} {
 					body = append(body, extractShellFunction(t, script, fn))
 				}
 				body = append(body, "do_upgrade")

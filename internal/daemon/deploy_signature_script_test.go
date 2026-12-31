@@ -903,7 +903,7 @@ func TestUpgradeHandlesBinaryPlacementFailures(t *testing.T) {
 				binary := filepath.Join(installDir, "csm")
 				packageBinary := filepath.Join(t.TempDir(), "csm-new")
 				for path, version := range map[string]string{binary: "1.0.0", packageBinary: "2.0.0"} {
-					body := "#!/bin/bash\ncase \"${1:-}\" in\nversion) printf 'csm " + version + "\\n' ;;\nrehash) exit 0 ;;\nesac\n"
+					body := "#!/bin/bash\ncase \"${1:-}\" in\ncapabilities) echo status.json.v1 ;;\nversion) printf 'csm " + version + "\\n' ;;\nrehash) exit 0 ;;\nesac\n"
 					writeDeployTestFile(t, path, body)
 					if err := os.Chmod(path, 0o700); err != nil {
 						t.Fatal(err)
@@ -947,6 +947,8 @@ func TestUpgradeHandlesBinaryPlacementFailures(t *testing.T) {
 					"chattr() { :; }",
 					"cleanup_upgrade_backup() { rm -rf \"$1\"; }",
 					extractShellFunction(t, script, "rollback_upgrade"),
+					extractShellFunction(t, script, "prepare_older_version"),
+					"ARTIFACT_NAME=csm-linux-amd64",
 					extractShellFunction(t, script, "version_key"),
 					extractShellFunction(t, script, "refuse_downgrade"),
 					extractShellFunction(t, script, "do_upgrade"),
@@ -1402,6 +1404,7 @@ func TestRollbackUpgradeRestoresImmutableState(t *testing.T) {
 				if err := os.WriteFile(binary, []byte(fakeBinary), 0o700); err != nil {
 					t.Fatal(err)
 				}
+				deployVersion(t, filepath.Join(tmpdir, "csm-linux-amd64"), "1.1.0", "", "1")
 				wrapper := filepath.Join(dir, "rollback-upgrade.sh")
 				body := strings.Join([]string{
 					"#!/bin/bash",
@@ -1414,6 +1417,8 @@ func TestRollbackUpgradeRestoresImmutableState(t *testing.T) {
 					"start_services() { :; }",
 					"rollback_assets() { :; }",
 					extractShellFunction(t, script, "rollback_upgrade"),
+					extractShellFunction(t, script, "prepare_older_version"),
+					"ARTIFACT_NAME=csm-linux-amd64",
 					"BINARY_PATH=\"$TEST_BINARY\"",
 					"binary_backup=\"$TEST_BINARY\"",
 					"assets_stage=/tmp",
@@ -1471,6 +1476,7 @@ func TestRollbackUpgradeDisarmsCleanupBeforeRecovery(t *testing.T) {
 			}
 
 			script := filepath.Join(root, rel)
+			deployVersion(t, filepath.Join(tmpdir, "csm-linux-amd64"), "1.1.0", "", "1")
 			wrapper := filepath.Join(t.TempDir(), "rollback-upgrade-interrupted.sh")
 			body := strings.Join([]string{
 				"#!/bin/bash",
@@ -1482,6 +1488,8 @@ func TestRollbackUpgradeDisarmsCleanupBeforeRecovery(t *testing.T) {
 				"start_services() { :; }",
 				"rollback_assets() { :; }",
 				extractShellFunction(t, script, "rollback_upgrade"),
+				extractShellFunction(t, script, "prepare_older_version"),
+				"ARTIFACT_NAME=csm-linux-amd64",
 				"BINARY_PATH=/bin/true",
 				"binary_backup=/missing",
 				"assets_stage=/tmp",
@@ -1514,6 +1522,8 @@ func TestRollbackUpgradeReportsIncompleteRecovery(t *testing.T) {
 	for _, rel := range deployScriptPaths {
 		t.Run(rel, func(t *testing.T) {
 			script := filepath.Join(root, rel)
+			tmpdir := t.TempDir()
+			deployVersion(t, filepath.Join(tmpdir, "csm-linux-amd64"), "1.1.0", "", "1")
 			wrapper := filepath.Join(t.TempDir(), "rollback-upgrade-incomplete.sh")
 			body := strings.Join([]string{
 				"#!/bin/bash",
@@ -1525,11 +1535,13 @@ func TestRollbackUpgradeReportsIncompleteRecovery(t *testing.T) {
 				"start_services() { :; }",
 				"rollback_assets() { :; }",
 				extractShellFunction(t, script, "rollback_upgrade"),
+				extractShellFunction(t, script, "prepare_older_version"),
+				"ARTIFACT_NAME=csm-linux-amd64",
 				"BINARY_PATH=/bin/true",
 				"binary_backup=/missing",
 				"assets_stage=/tmp",
 				"asset_backup=/tmp",
-				"tmpdir=/tmp",
+				"tmpdir=" + tmpdir,
 				"binary_was_immutable=0",
 				"rollback_upgrade 'Test failure'",
 				"",

@@ -81,6 +81,10 @@ func (s *Server) apiThreatTopAttackers(w http.ResponseWriter, r *http.Request) {
 
 	results := make([]enriched, len(recs))
 	for i, rec := range recs {
+		if intels[i].BlockStateError != nil {
+			writeJSONError(w, "Firewall state unavailable", http.StatusInternalServerError)
+			return
+		}
 		results[i] = enriched{
 			IPRecord:     rec,
 			UnifiedScore: intels[i].UnifiedScore,
@@ -115,6 +119,10 @@ func (s *Server) apiThreatIP(w http.ResponseWriter, r *http.Request) {
 	ip := parsed.String()
 
 	intel := threat.Lookup(ip, s.cfg.StatePath)
+	if intel.BlockStateError != nil {
+		writeJSONError(w, "Firewall state unavailable", http.StatusInternalServerError)
+		return
+	}
 
 	// Enrich with GeoIP data if available
 	if gdb := s.geoIPDB.Load(); gdb != nil {

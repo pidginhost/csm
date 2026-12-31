@@ -186,6 +186,11 @@ func TestWritableSourceSurvivesRestart(t *testing.T) {
 // writeFirewallState saves rows the way the engine keeps them on disk.
 func writeFirewallState(t *testing.T, d *Daemon, state firewall.FirewallState) {
 	t.Helper()
+	if rows := rowsOpenAt(d.cfg.StatePath); rows != nil {
+		rows.noReads.Store(false)
+		saveRows(t, rows, state)
+		return
+	}
 	data, err := json.Marshal(state)
 	if err != nil {
 		t.Fatal(err)
@@ -206,7 +211,7 @@ func writeFirewallStateBytes(t *testing.T, d *Daemon, data []byte) {
 
 func useFirewallEngine(t *testing.T, d *Daemon, cfg firewall.FirewallConfig) *firewall.Engine {
 	t.Helper()
-	engine, err := firewall.NewEngine(&cfg, d.cfg.StatePath)
+	engine, err := engineOnDisk(t, &cfg, d.cfg.StatePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +426,11 @@ func TestAbuseReportAllowRanges(t *testing.T) {
 					t.Errorf("%s excluded unrelated address", tc.name)
 				}
 			}
-			writeFirewallStateBytes(t, d, []byte("{"))
+			if running {
+				rowsOpenAt(cfg.StatePath).noReads.Store(true)
+			} else {
+				writeFirewallStateBytes(t, d, []byte("{"))
+			}
 			if !d.neverReported(control) {
 				t.Error("allowed report with unreadable state after a good read")
 			}
@@ -438,7 +447,7 @@ func TestAbuseReportColdFirewallState(t *testing.T) {
 	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
 	d := New(cfg, nil, nil, "")
 	useFirewallEngine(t, d, firewall.FirewallConfig{Enabled: true})
-	writeFirewallStateBytes(t, d, []byte("{"))
+	rowsOpenAt(cfg.StatePath).noReads.Store(true)
 	if !d.neverReported(reporting.Report{IP: gateIP}) {
 		t.Error("reported with unreadable firewall state")
 	}
@@ -454,7 +463,7 @@ func TestAbuseReportReloadDuringLookup(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			got := reportedBy(t, func(d *Daemon) {
 				e := useFirewallEngine(t, d, firewall.FirewallConfig{Enabled: true})
-				replacement, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true, InfraIPs: []string{gateIP}}, d.cfg.StatePath)
+				replacement, err := engineOnDisk(t, &firewall.FirewallConfig{Enabled: true, InfraIPs: []string{gateIP}}, d.cfg.StatePath)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -564,5 +573,37 @@ func TestAbuseReportCustomerDuringFirewallLookup(t *testing.T) {
 		gateFinding("pam_bruteforce", checkpolicy.ProducerPAMSocket, gateIP))
 	if len(got) != 1 || got[0].IP != gateIP || got[0].Class != reporting.ClassBruteforce {
 		t.Fatalf("queued %+v during shutdown, want only the customer's brute force", got)
+	}
+}
+
+// The start that lost the allow list writes a fresh empty one at once. An
+// address the operator had allowed is not reported on the strength of that.
+func TestAbuseReportsWaitAfterTheAllowListIsLost(t *testing.T) {
+	cfg := &config.Config{StatePath: t.TempDir()}
+	prev := config.Active()
+	config.SetActive(cfg)
+	t.Cleanup(func() { config.SetActive(prev) })
+	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
+	d := New(cfg, nil, nil, "")
+	t.Cleanup(d.fwJournal.close)
+	t.Cleanup(func() { setFirewallMetricsEngine(nil) })
+	writeFirewallStateBytes(t, d, []byte("{"))
+	engine, err := d.prepareFirewall(&firewall.FirewallConfig{Enabled: true}, firewallStartupOps{
+		newEngine: firewall.NewEngine, apply: func(*firewall.Engine) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.setFirewallEngine(engine)
+	if !d.neverReported(reporting.Report{IP: gateControl}) {
+		t.Fatal("reported right after the allow list was lost")
+	}
+	// An automatic block saves the rows too, but restores no allow.
+	saveRows(t, d.fwJournal.db, firewall.FirewallState{Blocked: []firewall.BlockedEntry{{IP: "192.0.2.77"}}})
+	if !d.neverReported(reporting.Report{IP: gateControl}) {
+		t.Fatal("a saved block ended the pause")
+	}
+	if found := d.fwSettledFinding; found == nil || !strings.Contains(found.Details, "Abuse reports stay paused until CSM restarts") {
+		t.Fatalf("the operator is not told about the pause: %+v", found)
 	}
 }

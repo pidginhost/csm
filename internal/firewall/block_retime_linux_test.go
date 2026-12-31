@@ -191,8 +191,7 @@ func TestRetimeBlocksRefusesWithoutSendingOnUnreadableRows(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(e.statePath, "state.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	e.renameStateAside = func(string, string) error { return errors.New("fixture rename failure") }
-	if err := e.RetimeBlocks(); !errors.Is(err, ErrStateNotKeptAside) {
+	if err := e.RetimeBlocks(); !errors.Is(err, ErrStateCorrupt) {
 		t.Errorf("unreadable rows: error %v, want the state fault", err)
 	}
 	if got := setChanges(t, *captured, "blocked_ips"); len(got) != 0 {
@@ -215,7 +214,7 @@ func TestRetimeBlocksRefusesWithoutSendingOnUnreadableRows(t *testing.T) {
 
 // Retiming must not turn a read failure into an empty or stale policy.
 func TestRetimeBlocksRejectsEveryUnreadableImage(t *testing.T) {
-	for _, mode := range []string{"kept aside", "cached", "already kept aside", "read error"} {
+	for _, mode := range []string{"first read", "cached", "second read", "read error"} {
 		t.Run(mode, func(t *testing.T) {
 			conn, captured := nftConnCapturingRules(t)
 			e := retimeEngine(t, conn)
@@ -228,12 +227,12 @@ func TestRetimeBlocksRejectsEveryUnreadableImage(t *testing.T) {
 			if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if mode == "already kept aside" {
+			if mode == "second read" {
 				e.mu.Lock()
 				e.loadStateFile()
 				e.mu.Unlock()
-				if e.stateSetAside == "" {
-					t.Fatal("fixture did not preserve the corrupt state")
+				if e.stateReadErr == nil {
+					t.Fatal("the first read accepted the corrupt state")
 				}
 			}
 			if mode == "read error" {

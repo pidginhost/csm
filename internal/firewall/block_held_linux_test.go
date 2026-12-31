@@ -144,8 +144,8 @@ func TestHeldBlockActionsLeavesUnreadableStateUntouched(t *testing.T) {
 	if err != nil || len(entries) != 1 || entries[0].Name() != "state.json" {
 		t.Fatalf("held check changed the state directory: %v, %v", entries, err)
 	}
-	if *writes != 0 || f.sends != 0 || f.e.stateCache != nil || f.e.StateSetAside() != "" {
-		t.Fatalf("held check entered state recovery: writes %d, sends %d, cache %+v, aside %q", *writes, f.sends, f.e.stateCache, f.e.StateSetAside())
+	if *writes != 0 || f.sends != 0 || f.e.stateCache != nil {
+		t.Fatalf("held check entered state recovery: writes %d, sends %d, cache %+v", *writes, f.sends, f.e.stateCache)
 	}
 }
 

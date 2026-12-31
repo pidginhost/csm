@@ -16,6 +16,7 @@ import (
 	"github.com/pidginhost/csm/internal/control"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/state"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 func TestFirewallStartupStateAlertBypassesFullFindingQueue(t *testing.T) {
@@ -38,13 +39,16 @@ func TestFirewallStartupStateAlertBypassesFullFindingQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := New(cfg, st, nil, "")
+	t.Cleanup(d.fwJournal.close)
 	d.alertCh = make(chan alert.Finding, 1)
 	d.alertCh <- alert.Finding{Check: "fixture_backlog"}
 	d.startFirewallUsing(firewallStartupOps{
-		newEngine: func(*firewall.FirewallConfig, string) (*firewall.Engine, error) { return new(firewall.Engine), nil },
-		apply:     func(*firewall.Engine) error { return errors.New("fixture netlink failure") },
-		setAside:  func(*firewall.Engine) string { return kept },
-		delays:    []time.Duration{0, 0},
+		newEngine: func(*firewall.FirewallConfig, string, firewall.StateStore) (*firewall.Engine, error) {
+			return new(firewall.Engine), nil
+		},
+		apply:  func(*firewall.Engine) error { return errors.New("fixture netlink failure") },
+		open:   openedAfterKeeping(kept),
+		delays: []time.Duration{0, 0},
 	})
 	if calls := delivered.Load(); calls != 1 {
 		t.Fatalf("startup health alert reached the webhook %d times, want once despite the full queue", calls)
@@ -80,9 +84,13 @@ func TestFirewallStateAsideStatusDuringStartup(t *testing.T) {
 	<-start
 	for i := 0; i < 1000; i++ {
 		_, err := d.prepareFirewall(cfg.Firewall, firewallStartupOps{
-			newEngine: func(*firewall.FirewallConfig, string) (*firewall.Engine, error) { return new(firewall.Engine), nil },
-			apply:     func(*firewall.Engine) error { return errors.New("fixture netlink failure") },
-			setAside:  func(*firewall.Engine) string { return kept },
+			newEngine: func(*firewall.FirewallConfig, string, firewall.StateStore) (*firewall.Engine, error) {
+				return new(firewall.Engine), nil
+			},
+			apply: func(*firewall.Engine) error { return errors.New("fixture netlink failure") },
+			open: func(string) (*store.FirewallDB, store.FirewallSettled, error) {
+				return nil, store.FirewallSettled{SetAside: []string{kept}, StartedEmpty: true}, errors.New("fixture sync failure")
+			},
 		})
 		if err == nil {
 			t.Fatal("fixture startup failure was lost")
@@ -94,16 +102,49 @@ func TestFirewallStateAsideStatusDuringStartup(t *testing.T) {
 	}
 }
 
+func TestFirewallStartupReportsUnfinishedRecovery(t *testing.T) {
+	const kept = "firewall.db.unreadable-20260102T030405Z.pending"
+	for _, pending := range []store.FirewallSettled{
+		{Recovered: &firewall.CopyStamp{Revision: 7}, RecoveredAt: time.Unix(42, 0).UTC()},
+		{Imported: true, SetAside: []string{kept}},
+		{SetAside: []string{kept}, StartedEmpty: true},
+	} {
+		cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: t.TempDir()}
+		d := New(cfg, nil, nil, "")
+		t.Cleanup(d.fwJournal.close)
+		fault := errors.New("failed database write")
+		_, err := d.prepareFirewall(cfg.Firewall, firewallStartupOps{
+			open: func(string) (*store.FirewallDB, store.FirewallSettled, error) {
+				return nil, pending, fault
+			},
+			newEngine: func(*firewall.FirewallConfig, string, firewall.StateStore) (*firewall.Engine, error) {
+				return nil, fault
+			},
+		})
+		found := d.fwSettledFinding
+		if !errors.Is(err, fault) || found == nil || found.Severity != alert.Critical ||
+			!strings.Contains(found.Message, "recovery did not finish") || strings.Contains(found.Message, "restored") {
+			t.Errorf("unfinished recovery reported as %+v, %v", found, err)
+			continue
+		}
+		if pending.Recovered != nil && !strings.Contains(found.Details, "revision 7") ||
+			len(pending.SetAside) != 0 && !strings.Contains(found.Details, kept) {
+			t.Errorf("missing recovery evidence: %+v", found)
+		}
+	}
+}
+
 func TestFirewallStartupRetriesAndRetainsFailure(t *testing.T) {
 	for _, failAt := range []string{"constructor", "apply"} {
 		t.Run(failAt, func(t *testing.T) {
 			cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: t.TempDir()}
 			d := New(cfg, nil, nil, "")
+			t.Cleanup(d.fwJournal.close)
 			attempts, applies := 0, 0
 			var events []string
 			failure := errors.New("fixture nftables failure")
 			d.startFirewallUsing(firewallStartupOps{
-				newEngine: func(*firewall.FirewallConfig, string) (*firewall.Engine, error) {
+				newEngine: func(*firewall.FirewallConfig, string, firewall.StateStore) (*firewall.Engine, error) {
 					attempts++
 					events = append(events, "new")
 					if failAt == "constructor" {
@@ -141,6 +182,7 @@ func TestFirewallStartupReportsStateSetAside(t *testing.T) {
 	const kept = "/var/lib/csm/firewall/state.json.unreadable-20260301T120000Z"
 	cfg := &config.Config{Firewall: &firewall.FirewallConfig{Enabled: true}, StatePath: t.TempDir()}
 	d := New(cfg, nil, nil, "")
+	t.Cleanup(d.fwJournal.close)
 	var found []alert.Finding
 	previousHook := alert.CentralHook
 	alert.SetCentralHook(func(f alert.Finding) {
@@ -149,23 +191,14 @@ func TestFirewallStartupReportsStateSetAside(t *testing.T) {
 		}
 	})
 	t.Cleanup(func() { alert.SetCentralHook(previousHook) })
-	first := new(firewall.Engine)
 	attempts := 0
 	d.startFirewallUsing(firewallStartupOps{
-		newEngine: func(*firewall.FirewallConfig, string) (*firewall.Engine, error) {
+		newEngine: func(*firewall.FirewallConfig, string, firewall.StateStore) (*firewall.Engine, error) {
 			attempts++
-			if attempts == 1 {
-				return first, nil
-			}
 			return new(firewall.Engine), nil
 		},
-		apply: func(*firewall.Engine) error { return errors.New("fixture netlink failure") },
-		setAside: func(e *firewall.Engine) string {
-			if e == first {
-				return kept
-			}
-			return ""
-		},
+		apply:  func(*firewall.Engine) error { return errors.New("fixture netlink failure") },
+		open:   openedAfterKeeping(kept),
 		delays: []time.Duration{0, 0},
 	})
 	if attempts != 3 || d.fwStateAside != kept {
@@ -227,7 +260,7 @@ func TestFirewallStartupRetryStopsDuringBackoff(t *testing.T) {
 
 func TestFirewallStartupDisabledDoesNotAttempt(t *testing.T) {
 	d := New(&config.Config{}, nil, nil, "")
-	d.startFirewallUsing(firewallStartupOps{newEngine: func(*firewall.FirewallConfig, string) (*firewall.Engine, error) {
+	d.startFirewallUsing(firewallStartupOps{newEngine: func(*firewall.FirewallConfig, string, firewall.StateStore) (*firewall.Engine, error) {
 		t.Fatal("disabled firewall initialized")
 		return nil, nil
 	}})
@@ -251,5 +284,37 @@ func TestControlStatusRetainsFirewallStartupError(t *testing.T) {
 	automation := status.Snapshot.Automation
 	if !automation.FirewallEnabled || automation.FirewallManaged || automation.FirewallStartupError != listener.d.fwStartupError {
 		t.Fatalf("control status lost startup failure: %+v", automation)
+	}
+}
+
+// openedAfterKeeping opens the database as if its rows had been unreadable
+// and kept at the given place. Later attempts of one start reuse it.
+func openedAfterKeeping(kept string) firewallOpen {
+	return func(statePath string) (*store.FirewallDB, store.FirewallSettled, error) {
+		db, settled, err := store.OpenFirewall(statePath, nil)
+		settled.SetAside, settled.StartedEmpty = []string{kept}, true
+		return db, settled, err
+	}
+}
+
+func TestFirewallOffRetryDoesNotRepeatOldFailure(t *testing.T) {
+	cfg := &config.Config{Firewall: &firewall.FirewallConfig{}, StatePath: t.TempDir()}
+	openStoreForTest(t)
+	st, err := state.Open(cfg.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	d := New(cfg, st, nil, "")
+	t.Cleanup(d.fwJournal.close)
+	d.startFirewallUsing(firewallStartupOps{open: func(string) (*store.FirewallDB, store.FirewallSettled, error) {
+		return nil, store.FirewallSettled{Recovered: &firewall.CopyStamp{Revision: 7}}, errors.New("failed recovery")
+	}})
+	if _, n := st.ReadHistory(10, 0); n != 1 {
+		t.Fatalf("first attempt recorded %d findings", n)
+	}
+	d.maintainFirewallJournal()
+	if _, n := st.ReadHistory(10, 0); n != 1 || !d.fwJournal.isOpen() {
+		t.Fatalf("history after clean retry: %d findings, open %t", n, d.fwJournal.isOpen())
 	}
 }

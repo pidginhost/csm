@@ -56,7 +56,7 @@ func TestKernelKilledBatchLeavesNothingAfterRestart(t *testing.T) {
 				t.Fatalf("the killed batch left rows %+v", rows)
 			}
 
-			restarted, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: true}, filepath.Dir(e.statePath))
+			restarted, err := newFileStoreEngine(&FirewallConfig{Enabled: true, IPv6: true}, filepath.Dir(e.statePath))
 			if err != nil {
 				t.Fatal(err)
 			}

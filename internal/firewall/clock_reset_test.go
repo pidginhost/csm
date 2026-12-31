@@ -40,7 +40,7 @@ func clockResetDir(t *testing.T, at time.Time, back time.Duration) (string, Fire
 		t.Fatal(err)
 	}
 	writeClockResetFile(t, dir, "state.json", before)
-	writeClockResetFile(t, dir, leaseCheckpointFile, leaseCheckpoint{Lease: wrong, BootID: "boot", SinceBoot: time.Minute})
+	writeClockResetFile(t, dir, leaseCheckpointFile, LeaseCheckpoint{Lease: wrong, BootID: "boot", SinceBoot: time.Minute})
 	return dir, before, after
 }
 
@@ -58,7 +58,7 @@ func writeClockResetFile(t *testing.T, dir, name string, v any) {
 func wantClockReset(t *testing.T, what, dir string, state FirewallState, lease time.Time) {
 	t.Helper()
 	var got FirewallState
-	var ck leaseCheckpoint
+	var ck LeaseCheckpoint
 	for name, v := range map[string]any{"state.json": &got, leaseCheckpointFile: &ck} {
 		data, err := os.ReadFile(filepath.Join(dir, "firewall", name))
 		if err != nil {
@@ -71,7 +71,7 @@ func wantClockReset(t *testing.T, what, dir string, state FirewallState, lease t
 	if !reflect.DeepEqual(got, state) {
 		t.Errorf("%s: state = %+v\nwant %+v", what, got, state)
 	}
-	if want := (leaseCheckpoint{Lease: lease, BootID: "boot", SinceBoot: time.Minute}); ck != want {
+	if want := (LeaseCheckpoint{Lease: lease, BootID: "boot", SinceBoot: time.Minute}); ck != want {
 		t.Errorf("%s: lease = %+v, want %+v", what, ck, want)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "firewall", clockResetFile)); !os.IsNotExist(err) {
@@ -87,7 +87,7 @@ func TestClockResetSurvivesACrashAtEachStep(t *testing.T) {
 	mark := at.Add(back)
 	for _, step := range []string{"none", "after the ledger", "after the state", "after the lease"} {
 		dir, _, after := clockResetDir(t, at, back)
-		if err := PrepareClockReset(dir, back, mark); err != nil {
+		if err := PrepareClockReset(dir, nil, back, mark); err != nil {
 			t.Fatal(err)
 		}
 		switch step {
@@ -95,10 +95,10 @@ func TestClockResetSurvivesACrashAtEachStep(t *testing.T) {
 			writeClockResetFile(t, dir, "state.json", after)
 		case "after the lease":
 			writeClockResetFile(t, dir, "state.json", after)
-			writeClockResetFile(t, dir, leaseCheckpointFile, leaseCheckpoint{Lease: at, BootID: "boot", SinceBoot: time.Minute})
+			writeClockResetFile(t, dir, leaseCheckpointFile, LeaseCheckpoint{Lease: at, BootID: "boot", SinceBoot: time.Minute})
 		}
 		for range 2 {
-			if err := FinishClockReset(dir, at); err != nil {
+			if err := FinishClockReset(dir, nil, at); err != nil {
 				t.Fatalf("%s: %v", step, err)
 			}
 		}
@@ -106,10 +106,10 @@ func TestClockResetSurvivesACrashAtEachStep(t *testing.T) {
 	}
 	// The ledger never moved: neither do the rows.
 	dir, before, _ := clockResetDir(t, at, back)
-	if err := PrepareClockReset(dir, back, mark); err != nil {
+	if err := PrepareClockReset(dir, nil, back, mark); err != nil {
 		t.Fatal(err)
 	}
-	if err := FinishClockReset(dir, mark); err != nil {
+	if err := FinishClockReset(dir, nil, mark); err != nil {
 		t.Fatal(err)
 	}
 	wantClockReset(t, "ledger not moved", dir, before, mark)
@@ -120,10 +120,10 @@ func TestClockResetSurvivesACrashAtEachStep(t *testing.T) {
 func TestClockResetRefusesUnreadableRows(t *testing.T) {
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	empty := t.TempDir()
-	if err := PrepareClockReset(empty, time.Hour, at); err != nil {
+	if err := PrepareClockReset(empty, nil, time.Hour, at); err != nil {
 		t.Fatal(err)
 	}
-	if err := FinishClockReset(empty, at.Add(-time.Hour)); err != nil {
+	if err := FinishClockReset(empty, nil, at.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if entries, err := os.ReadDir(empty); err != nil || len(entries) != 0 {
@@ -133,7 +133,7 @@ func TestClockResetRefusesUnreadableRows(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "firewall", "state.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := PrepareClockReset(dir, time.Hour, at); err == nil {
+	if err := PrepareClockReset(dir, nil, time.Hour, at); err == nil {
 		t.Fatal("damaged rows were accepted")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "firewall", clockResetFile)); !os.IsNotExist(err) {
@@ -144,10 +144,10 @@ func TestClockResetRefusesUnreadableRows(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "firewall", leaseCheckpointFile)); err != nil {
 		t.Fatal(err)
 	}
-	if err := PrepareClockReset(dir, 2*time.Hour, at.Add(2*time.Hour)); err != nil {
+	if err := PrepareClockReset(dir, nil, 2*time.Hour, at.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := FinishClockReset(dir, at); err != nil {
+	if err := FinishClockReset(dir, nil, at); err != nil {
 		t.Fatal(err)
 	}
 	var got FirewallState
@@ -170,10 +170,10 @@ func TestClockResetMovesTheHeldMark(t *testing.T) {
 	before.BlockedNet[2].Held, after.BlockedNet[2].Held = stamp(at.Add(back)), stamp(at)
 	before.Blocked[1].Held, after.Blocked[1].Held = stamp(at.Add(back)), stamp(at)
 	writeClockResetFile(t, dir, "state.json", before)
-	if err := PrepareClockReset(dir, back, at.Add(back)); err != nil {
+	if err := PrepareClockReset(dir, nil, back, at.Add(back)); err != nil {
 		t.Fatal(err)
 	}
-	if err := FinishClockReset(dir, at); err != nil {
+	if err := FinishClockReset(dir, nil, at); err != nil {
 		t.Fatal(err)
 	}
 	wantClockReset(t, "marked rows", dir, after, at)
@@ -187,7 +187,7 @@ func TestClockResetMovesPendingRollbackOnce(t *testing.T) {
 	before.Blocked[0].Reason = "prior block"
 	after.Blocked[0].Reason = "prior block"
 	writeClockResetFile(t, dir, snapshot, before)
-	if err := PrepareClockReset(dir, back, at.Add(back)); err != nil {
+	if err := PrepareClockReset(dir, nil, back, at.Add(back)); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "firewall", clockResetFile)
@@ -199,7 +199,7 @@ func TestClockResetMovesPendingRollbackOnce(t *testing.T) {
 		if err = os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err = FinishClockReset(dir, at); err != nil {
+		if err = FinishClockReset(dir, nil, at); err != nil {
 			t.Fatal(err)
 		}
 		got, err := os.ReadFile(filepath.Join(dir, "firewall", snapshot))
@@ -210,5 +210,15 @@ func TestClockResetMovesPendingRollbackOnce(t *testing.T) {
 		if err = json.Unmarshal(got, &state); err != nil || !reflect.DeepEqual(state, after) {
 			t.Fatalf("rollback rows after reset = %+v, %v, want %+v", state, err, after)
 		}
+	}
+}
+
+func TestPrepareClockResetRefusesDanglingLink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink(filepath.Join(dir, "absent"), filepath.Join(dir, "firewall")); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareClockReset(dir, nil, time.Hour, time.Now()); err == nil {
+		t.Fatal("treated an unavailable firewall as missing")
 	}
 }

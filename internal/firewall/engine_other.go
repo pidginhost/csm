@@ -68,7 +68,7 @@ func TablePresent() (bool, error) { return false, nil }
 
 func TablesPossible() (bool, error) { return false, nil }
 
-func NewEngine(_ *FirewallConfig, _ string) (*Engine, error) {
+func NewEngine(_ *FirewallConfig, _ string, _ StateStore) (*Engine, error) {
 	return nil, ErrUnsupportedPlatform
 }
 
@@ -126,17 +126,16 @@ func (e *Engine) SetDryRunRecorder(_ func(string, string, time.Duration)) {}
 func (e *Engine) SetDryRunEnabledFunc(_ func() bool)                      {}
 func (e *Engine) SetVerdictAsker(_ func(context.Context, string, string) (string, string, string, error)) {
 }
-func (e *Engine) SetShutdownContext(_ context.Context)               {}
-func (e *Engine) SetSoftAllowChecker(_ func(string) bool)            {}
-func (e *Engine) SetOperatorReleaseHook(_ func(string, ReleaseKind)) {}
-func (e *Engine) UnblockIP(_ string) error                           { return ErrUnsupportedPlatform }
-func (e *Engine) UnbanIP(_ string) error                             { return ErrUnsupportedPlatform }
-func (e *Engine) IsBlocked(_ string) bool                            { return false }
-func (e *Engine) StateSetAside() string                              { return "" }
-func (e *Engine) AttachJournal(_ Journal)                            {}
-func (e *Engine) JournalError() error                                { return nil }
-func (e *Engine) CompareOpenActions() (*JournalSettlement, error)    { return nil, nil }
-func (e *Engine) FinishOpenActions(_ *JournalSettlement) error       { return nil }
+func (e *Engine) SetShutdownContext(_ context.Context)                {}
+func (e *Engine) SetSoftAllowChecker(_ func(string) bool)             {}
+func (e *Engine) SetOperatorReleaseHook(_ func(string, ReleaseKind))  {}
+func (e *Engine) UnblockIP(_ string) error                            { return ErrUnsupportedPlatform }
+func (e *Engine) UnbanIP(_ string) error                              { return ErrUnsupportedPlatform }
+func (e *Engine) IsBlocked(_ string) bool                             { return false }
+func (e *Engine) AttachJournal(_ Journal)                             {}
+func (e *Engine) JournalError() error                                 { return nil }
+func (e *Engine) CompareOpenActions(bool) (*JournalSettlement, error) { return nil, nil }
+func (e *Engine) FinishOpenActions(_ *JournalSettlement) error        { return nil }
 func (e *Engine) UndoJournaled(string) (JournalRecord, error) {
 	return JournalRecord{}, ErrUnsupportedPlatform
 }
@@ -229,8 +228,9 @@ func (e *Engine) RefreshChangedCountrySets() error { return ErrUnsupportedPlatfo
 
 func (e *Engine) ProbeBlockState() error { return ErrUnsupportedPlatform }
 
-func (e *Engine) ResyncBlockGate() error { return nil }
-func (e *Engine) AppliedRuleset() string { return "" }
+func (e *Engine) ResyncBlockGate() error            { return nil }
+func (e *Engine) AppliedRuleset() string            { return "" }
+func (e *Engine) CaptureRuleset(func() error) error { return ErrUnsupportedPlatform }
 func (e *Engine) RestoreRuleset(_ string, _ func() error) (error, error) {
 	return ErrUnsupportedPlatform, nil
 }

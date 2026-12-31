@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // isolatedNetns moves the test's locked OS thread into a fresh network
@@ -46,7 +47,7 @@ func isolatedNetns(t *testing.T) {
 func TestUnbanKeepsOperatorBlockOverAutomaticRange(t *testing.T) {
 	isolatedNetns(t)
 	const cidr = "198.51.100.0/24"
-	e, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true}, t.TempDir())
+	e, err := firewallEngine(t, &firewall.FirewallConfig{Enabled: true}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,4 +75,15 @@ func TestUnbanKeepsOperatorBlockOverAutomaticRange(t *testing.T) {
 	if !e.IsSubnetBlocked(cidr) {
 		t.Fatal("the unban removed the operator's subnet block")
 	}
+}
+
+// firewallEngine builds an engine on a database of its own below statePath.
+func firewallEngine(t *testing.T, cfg *firewall.FirewallConfig, statePath string) (*firewall.Engine, error) {
+	t.Helper()
+	db, _, err := store.OpenFirewall(statePath, nil)
+	if err != nil {
+		return nil, err
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return firewall.NewEngine(cfg, statePath, db)
 }

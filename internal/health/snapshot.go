@@ -143,7 +143,9 @@ type AutomationStatus struct {
 	// FirewallLedgerError says why startup could not read the ledger: rows
 	// its attempts wrote were restored without proof of their outcome.
 	// FirewallJournalError says why firewall changes are not being recorded;
-	// FirewallJournalSetAside names where a damaged journal was kept.
+	// FirewallJournalSetAside names where a damaged firewall database was kept.
+	// FirewallCopyError says why the files older versions read lack the latest
+	// saved changes.
 	// FirewallRulesLeft means the firewall is off but rules an earlier run
 	// installed are still in the kernel and enforcing. FirewallRulesLeftError
 	// says why CSM could not tell.
@@ -156,6 +158,7 @@ type AutomationStatus struct {
 	FirewallLedgerError     string `json:"firewall_ledger_error,omitempty"`
 	FirewallJournalError    string `json:"firewall_journal_error,omitempty"`
 	FirewallJournalSetAside string `json:"firewall_journal_set_aside,omitempty"`
+	FirewallCopyError       string `json:"firewall_copy_error,omitempty"`
 	FirewallBlockedIPs      int    `json:"firewall_blocked_ips"`
 	FirewallBlockedSubnets  int    `json:"firewall_blocked_subnets"`
 	// FirewallLocalPortLocks are the ports the live engine lets only listed

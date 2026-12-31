@@ -21,7 +21,7 @@ func TestJournalRestartWarnsAfterInstallingRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := openAction(t, f, journalCases[0])
-	engine, sent := stateAsideEngine(t, f.e.statePath)
+	engine, sent := runningTableEngine(t, f.e.statePath)
 	f.e.conn, f.e.listTables, f.e.readRuleset = engine.conn, engine.listTables, engine.readRuleset
 	f.j.ackErr = syscall.ENOSPC
 	err := f.e.Apply()
@@ -151,7 +151,7 @@ func TestJournalRangeUndoPreservesLiveCoverage(t *testing.T) {
 			}
 			f.sends = 0
 			_, err := f.e.UndoJournaled(id)
-			if !errors.Is(err, want) || len(f.j.order) != 1 || f.sends != 0 || !JournalRows(before).same(JournalRows(f.j.saved())) {
+			if !errors.Is(err, want) || len(f.j.order) != 1 || f.sends != 0 || !rowsIn(before).same(rowsIn(f.j.saved())) {
 				t.Fatalf("undo: %v, %d intents, %d sends, rows %+v", err, len(f.j.order), f.sends, f.j.saved())
 			}
 		})
@@ -250,7 +250,7 @@ func TestJournalUndoPreservesNewLiveDecision(t *testing.T) {
 			f.kernelHolds(live)
 			f.sends = 0
 			_, err = f.e.UndoJournaled(rec.Request.ID)
-			if !errors.Is(err, ErrActionStale) || len(f.j.order) != 1 || f.sends != 0 || !JournalRows(before).same(JournalRows(f.j.saved())) {
+			if !errors.Is(err, ErrActionStale) || len(f.j.order) != 1 || f.sends != 0 || !rowsIn(before).same(rowsIn(f.j.saved())) {
 				t.Fatalf("undo: %v, %d intents, %d sends, rows %+v", err, len(f.j.order), f.sends, f.j.saved())
 			}
 		})
@@ -290,7 +290,7 @@ func TestJournalSettlementAcrossClockRelease(t *testing.T) {
 				}
 			}
 			id := f.j.last(t).Request.ID
-			s, err := f.e.CompareOpenActions()
+			s, err := f.e.CompareOpenActions(false)
 			if err != nil || s.verdicts[id].phase != want {
 				t.Errorf("restart: %v, got %+v, want %s", err, s.verdicts[id], want)
 			}

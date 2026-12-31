@@ -26,13 +26,17 @@ func journaledListener(t *testing.T) (*ControlListener, *journalSink) {
 	sink := useJournalSink(t)
 	cfg := &config.Config{StatePath: t.TempDir()}
 	c := &ControlListener{d: New(cfg, nil, nil, "")}
-	engine, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true}, cfg.StatePath)
+	t.Cleanup(c.d.fwJournal.close)
+	db, _, err := c.d.fwJournal.start(cfg.StatePath, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	engine, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true}, cfg.StatePath, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.AttachJournal(db)
 	c.d.fwEngine, c.d.operatorFW = engine, engine
-	c.d.fwJournal.attach(engine, cfg.StatePath)
-	t.Cleanup(c.d.fwJournal.close)
 	return c, sink
 }
 
@@ -244,9 +248,9 @@ func TestStoreExportCopiesTheOpenJournal(t *testing.T) {
 	if _, importErr := store.Import(store.ImportOptions{SrcPath: archive, StatePath: target}); importErr != nil {
 		t.Fatal(importErr)
 	}
-	j, aside, err := store.OpenFirewallJournal(filepath.Join(target, "firewall"))
-	if err != nil || aside != "" {
-		t.Fatalf("aside %q, %v", aside, err)
+	j, settled, err := store.OpenFirewall(target, nil)
+	if err != nil || len(settled.SetAside) != 0 {
+		t.Fatalf("settled %+v, %v", settled, err)
 	}
 	defer func() { _ = j.Close() }()
 	if rec, err := j.FirewallActionRecord(sink.records[0].ActionID); err != nil || rec.Request.Reason != "office" {

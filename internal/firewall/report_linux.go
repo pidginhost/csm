@@ -4,8 +4,6 @@ package firewall
 
 import (
 	"net"
-	"os"
-	"path/filepath"
 )
 
 // ReportProtection applies the block protections without letting a lookup
@@ -23,15 +21,9 @@ func (e *Engine) ReportProtection(addr net.IP) (protected, known bool) {
 	if e.blockProtectionLocked(addr, ip) != nil {
 		return true, true
 	}
-	if e.stateAsideErr != nil {
-		return false, false
-	}
 	now := e.expiryNow()
-	if e.stateCache != nil {
-		info, err := os.Stat(filepath.Join(e.statePath, "state.json"))
-		if err == nil && e.stateCacheKey.matches(info) {
-			return e.stateCache.AllowsAddress(addr, now), true
-		}
+	if e.cacheCurrentLocked() {
+		return e.stateCache.AllowsAddress(addr, now), true
 	}
 	state, ok := e.readBlockOwnershipLocked()
 	return ok && state.AllowsAddress(addr, now), ok

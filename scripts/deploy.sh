@@ -421,6 +421,97 @@ cleanup_upgrade_backup() {
     rm -rf "$1"
 }
 
+# Only successful capability probes can prove the versions use the same
+# format. This function runs in a conditional, where errexit is disabled.
+prepare_older_version() {
+    local target="$1" checker="$2" caps token current="" binary
+    for binary in "$checker" "$target"; do
+        if ! caps=$("$binary" capabilities 2>/dev/null); then
+            # A target that cannot list capabilities needs verified copies.
+            if [[ -n "$current" ]]; then
+                "$checker" store prepare-downgrade || return 1
+                return 0
+            fi
+            # A failed probe that started to print capabilities is not
+            # evidence that this binary cannot run.
+            if [[ -n "$caps" ]]; then return 1; fi
+            break
+        fi
+        token=$(awk '
+            /^status\.json\.v1$/ { known=1 }
+            /^firewall\.db\./ {
+                if (format || $0 !~ /^firewall\.db\.v[1-9][0-9]*$/) exit 1
+                format=$0
+            }
+            END { if (!known && !format) exit 1; print format }
+        ' <<< "$caps") || return 1
+        if [[ -z "$current" ]]; then
+            # The checking version predates the database.
+            if [[ -z "$token" ]]; then return 0; fi
+            current="$token"
+        else
+            if [[ "$current" = "$token" ]]; then return 0; fi
+            "$checker" store prepare-downgrade || return 1
+            return 0
+        fi
+    done
+
+    # Without a running checker only complete, unstamped files left by
+    # an older release are usable. Ask the target for its effective path
+    # including config fragments. A missing file proves nothing.
+    if "$target" config show --json 2>/dev/null | python3 -I -c '
+import datetime, json, os, re, stat, sys
+
+def present(path):
+    try:
+        os.lstat(path)
+        return True
+    except FileNotFoundError:
+        return False
+
+def original(path):
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        sys.exit(1)
+    with open(path, "rb") as f:
+        obj = json.load(f)
+    if not isinstance(obj, dict) or any(k.lower() == "copy" for k in obj):
+        sys.exit(1)
+    return obj
+
+root = json.load(sys.stdin)["state_path"]
+if not os.path.isabs(root) or present(os.path.join(root, "replace_list.json")):
+    sys.exit(1)
+directory = os.path.join(root, "firewall")
+if not stat.S_ISDIR(os.lstat(directory).st_mode) or present(os.path.join(directory, "clock_reset.json")):
+    sys.exit(1)
+rows = original(os.path.join(directory, "state.json"))
+for name, entries in rows.items():
+    if name not in ("blocked", "blocked_nets", "allowed", "port_allowed"):
+        sys.exit(1)
+    if entries is not None and (not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries)):
+        sys.exit(1)
+lease = os.path.join(directory, "lease.json")
+if present(lease):
+    clock = original(lease)
+    if not isinstance(clock["boot_id"], str) or not clock["boot_id"]:
+        sys.exit(1)
+    if type(clock["since_boot"]) is not int or not 0 <= clock["since_boot"] < 2**63:
+        sys.exit(1)
+    stamp = clock["lease"]
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])", stamp):
+        sys.exit(1)
+    if datetime.datetime.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S") == datetime.datetime.min:
+        sys.exit(1)
+' 2>/dev/null; then
+        # The target can check the row types and dates with its own
+        # offline reader. The address and the lookup result do not matter.
+        "$target" firewall lookup 192.0.2.1 >/dev/null 2>&1 || return 1
+        return 0
+    fi
+    echo "WARNING: ${checker} cannot run, so the saved firewall rows cannot be checked" >&2
+    return 1
+}
+
 # Runs in do_upgrade scope: binary_backup, assets_stage, asset_backup,
 # binary_was_immutable and tmpdir are the caller's locals.
 rollback_upgrade() {
@@ -432,8 +523,17 @@ rollback_upgrade() {
     # A failed health check can leave the new daemon running. Stop it before
     # overwriting its executable or assets, and cancel systemd restart jobs.
     if ! stop_services; then
-        echo "WARNING: could not stop the unhealthy daemon during rollback" >&2
-        rollback_status=1
+        die "${reason} - could not stop the unhealthy daemon. Rollback material kept at ${tmpdir}"
+    fi
+    # The download is intact even if installing it failed.
+    local newer="${tmpdir}/${ARTIFACT_NAME}"
+    if ! prepare_older_version "$binary_backup" "$newer"; then
+        echo "The previous version was NOT started: it could lose saved blocks and allows." >&2
+        echo "CSM is stopped. The firewall rules in the kernel stay in place." >&2
+        echo "Correct the error above, then run:" >&2
+        echo "  ${newer} store prepare-downgrade" >&2
+        echo "Once it succeeds, install the previous release. Its binary is ${binary_backup}." >&2
+        die "${reason} - rollback stopped before the previous version"
     fi
     chattr -i "$BINARY_PATH" 2>/dev/null || true
     if ! cp -p "$binary_backup" "$BINARY_PATH" 2>/dev/null; then
@@ -466,20 +566,70 @@ rollback_upgrade() {
     die "${reason} - rolled back to previous version"
 }
 
-# Stop daemon, wait for clean shutdown
+# Match the real user, including for setuid programs. A PID from pgrep can be
+# recycled, so make every check through one /proc descriptor and signal right
+# after them. pidfd_send_signal would close the last gap, but RHEL 8 lacks it.
+daemon_pids() {
+    local pids pid status=0 proc=/proc/self/fd/3 ids binary cmd exe
+    pids=$(pgrep -U 0 -f "^${BINARY_PATH} daemon( |$)" 2>/dev/null) || status=$?
+    if [[ "$status" = 1 ]]; then return 0; fi
+    if [[ "$status" != 0 || -z "$pids" ]]; then return 1; fi
+    for pid in $pids; do
+        [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+        [[ -d "/proc/$pid" ]] || continue
+        if ! (
+            ids=$(awk '/^Uid:/ {print $2, $3}' "$proc/status") || exit 1
+            [[ -n "$ids" ]] || exit 1
+            [[ "$ids" = "$EUID $EUID" ]] || exit 0
+            {
+                IFS= read -r -d '' binary || exit 1
+                [[ "$binary" = "$BINARY_PATH" ]] || exit 0
+                IFS= read -r -d '' cmd || exit 1
+            } < "$proc/cmdline" || exit 1
+            [[ "$cmd" = daemon ]] || exit 0
+            if [[ ! "$proc/exe" -ef "$BINARY_PATH" ]]; then
+                exe=$(readlink "$proc/exe") || exit 1
+                # A live executable can have the literal procfs suffix.
+                [[ "$exe" = *" (deleted)" && ! "$proc/exe" -ef "$exe" ]] || exit 0
+                # procfs resolves directory links in the installed path.
+                if [[ "$exe" != "$BINARY_PATH (deleted)" ]]; then
+                    binary=$(readlink -f "$BINARY_PATH") || exit 1
+                    [[ "$exe" = "$binary (deleted)" ]] || exit 0
+                fi
+            fi
+            if [[ "${1:-}" = kill ]]; then
+                kill -9 "$pid" 2>/dev/null || true
+            fi
+            echo "$pid"
+        ) 3<"/proc/$pid"; then
+            # A process can exit during any of the checks. An unreadable
+            # live process is not proof that the daemon stopped.
+            if [[ -d "/proc/$pid" ]] && ! grep -Eq '^State:[[:space:]]+[ZXx]' "/proc/$pid/status"; then
+                return 1
+            fi
+        fi
+    done
+}
+
 stop_services() {
     echo "Stopping ${SERVICE_NAME}..."
-    systemctl stop "${SERVICE_NAME}" 2>/dev/null || true
-    local i=0
-    while pgrep -f "${BINARY_PATH} daemon" > /dev/null 2>&1 && [[ $i -lt 10 ]]; do
-        sleep 1
+    systemctl stop "${SERVICE_NAME}" || return 1
+    if declare -F remove_legacy_timers >/dev/null; then
+        remove_legacy_timers || return 1
+    fi
+    local i=0 pids
+    while true; do
+        pids=$(daemon_pids) || return 1
+        if [[ -z "$pids" ]]; then break; fi
+        if [[ $i = 10 ]]; then
+            echo "WARNING: daemon still running after 10s, sending SIGKILL"
+            daemon_pids kill >/dev/null || return 1
+        elif [[ $i -gt 10 ]]; then
+            return 1
+        fi
+        sleep 1 || return 1
         i=$((i + 1))
     done
-    if pgrep -f "${BINARY_PATH} daemon" > /dev/null 2>&1; then
-        echo "WARNING: daemon still running after 10s, sending SIGKILL"
-        pkill -9 -f "${BINARY_PATH} daemon" 2>/dev/null || true
-        sleep 1
-    fi
     systemctl reset-failed "${SERVICE_NAME}" 2>/dev/null || true
 }
 
@@ -587,8 +737,8 @@ do_install() {
 # Extract the numeric version triple from a tag or the binary's version output.
 version_key() {
     local text="$1"
-    if [[ "$text" =~ ([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
-        printf '%s\n' "${BASH_REMATCH[0]}"
+    if [[ "$text" != *$'\n'* && "$text" =~ ^(csm[[:blank:]]+)?v?([0-9]+\.[0-9]+\.[0-9]+)($|[[:blank:]+-]) ]]; then
+        printf '%s\n' "${BASH_REMATCH[2]}"
     fi
 }
 
@@ -600,7 +750,8 @@ refuse_downgrade() {
     local current_key target_key
     current_key=$(version_key "$1")
     target_key=$(version_key "$2")
-    if [[ -z "$current_key" ]] || [[ -z "$target_key" ]]; then
+    if [[ -z "$current_key" || -z "$target_key" || "$current_key" = "$target_key" ]]; then
+        target_is_older=1 # not known, so the caller checks
         return 0
     fi
     # Stable version sort compares digit runs without rounding or fixed-width padding.
@@ -611,6 +762,7 @@ refuse_downgrade() {
     fi
     if [[ "${CSM_ALLOW_DOWNGRADE:-0}" = "1" ]]; then
         echo "WARNING: downgrade from ${1} to ${2} allowed by CSM_ALLOW_DOWNGRADE=1" >&2
+        target_is_older=1
         return 0
     fi
     die "refusing downgrade from ${1} to ${2}; set CSM_ALLOW_DOWNGRADE=1 to install an older release"
@@ -624,7 +776,7 @@ do_upgrade() {
     echo ""
 
     local old_version
-    old_version=$("$BINARY_PATH" version 2>/dev/null || echo "unknown")
+    old_version=$("$BINARY_PATH" version 2>/dev/null) || old_version=unknown
     echo "Current: ${old_version}"
 
     local release_tag
@@ -637,7 +789,7 @@ do_upgrade() {
     download_package "$release_tag" "$tmpdir"
 
     local new_version
-    new_version=$("${tmpdir}/${ARTIFACT_NAME}" version)
+    new_version=$("${tmpdir}/${ARTIFACT_NAME}" version) || die "could not read the downloaded version"
 
     if [[ "$old_version" = "$new_version" ]]; then
         rm -rf "$tmpdir"
@@ -645,6 +797,7 @@ do_upgrade() {
         start_services
         return
     fi
+    local target_is_older=0
     refuse_downgrade "$old_version" "$new_version"
 
     local assets_stage asset_backup binary_backup
@@ -655,7 +808,14 @@ do_upgrade() {
     if ! cp -p "$BINARY_PATH" "$binary_backup"; then
         die "Could not back up current binary"
     fi
-    stop_services
+    if ! stop_services; then
+        start_services || true
+        die "could not stop ${SERVICE_NAME}. Nothing was replaced"
+    fi
+    if [[ "$target_is_older" = "1" ]] && ! prepare_older_version "${tmpdir}/${ARTIFACT_NAME}" "$BINARY_PATH"; then
+        start_services || true
+        die "${new_version} could lose saved firewall blocks and allows; nothing was changed"
+    fi
 
     local binary_was_immutable=0
     case "$(lsattr "$BINARY_PATH" 2>/dev/null | awk '{print $1}')" in

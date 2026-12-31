@@ -483,10 +483,10 @@ func setFirewallDeadmanOnRollback(fn func()) {
 var firewallBatchHold func(bool)
 
 // firewallRowGate gates the engine's saved rows on the ledger again. A
-// rollback restores state.json as it was when its window opened, without
+// rollback restores the rows as they were when its window opened, without
 // the marks and removals the ledger asked for since, so each restore runs
 // it before admission is released. Guarded by firewallDeadmanMu.
-var firewallRowGate func()
+var firewallRowGate func() error
 
 // firewallRetime retimes the engine's blocked sets from its saved rows. A
 // rollback restores the kernel ruleset from a dump, which gives each timed
@@ -501,7 +501,7 @@ var (
 
 // setFirewallRestoreHooks installs what follows a rollback's restore: gate
 // for the saved rows and retime for the blocked sets.
-func setFirewallRestoreHooks(gate, retime func()) {
+func setFirewallRestoreHooks(gate func() error, retime func()) {
 	firewallDeadmanMu.Lock()
 	defer firewallDeadmanMu.Unlock()
 	firewallRowGate, firewallRetime = gate, retime
@@ -512,6 +512,7 @@ func setFirewallRestoreHooks(gate, retime func()) {
 // kernel dump when startup failed and there is no engine.
 type rollbackMonitor interface {
 	AppliedRuleset() string
+	CaptureRuleset(func() error) error
 	RestoreRuleset(string, func() error) (restoreErr, monitorErr error)
 }
 
@@ -822,6 +823,13 @@ func checkFirewallTable(dump []byte) error {
 }
 
 func writeFirewallRollbackFile(rollbackFile string) error {
+	if firewallRollbackMonitor != nil {
+		return firewallRollbackMonitor.CaptureRuleset(func() error { return saveFirewallRollback(rollbackFile) })
+	}
+	return saveFirewallRollback(rollbackFile)
+}
+
+func saveFirewallRollback(rollbackFile string) error {
 	payload, err := captureFirewallTable()
 	if err != nil {
 		return fmt.Errorf("capturing rollback ruleset: %w", err)
@@ -897,21 +905,24 @@ func applyFirewallRollbackFile(rollbackFile string) (resultErr error) {
 	}
 
 	rec.Command = cmd.Args
-	if err = restoreFirewallKernel(rollbackFile, cmd); err != nil {
+	// Keep the engine locked across both replacements. A row failure
+	// leaves the window pending, but the kernel still needs its proofs
+	// refreshed and the journal must record that the dump was installed.
+	var restored bool
+	var stateErr error
+	if err = restoreFirewallKernel(rollbackFile, cmd, func() {
+		restored, stateErr = restoreFirewallStateSnapshot(rollbackFile)
+	}); err != nil {
 		return err
 	}
 	rec.Result = actionlog.Applied
-	// Kernel is back on the snapshot; state.json must follow, or the UI
-	// keeps describing the window's mutations as live.
-	restored, err := restoreFirewallStateSnapshot(rollbackFile)
-	if err != nil {
-		return err
-	}
 	if !restored {
-		return nil
+		return stateErr
 	}
 	if firewallRowGate != nil {
-		firewallRowGate()
+		if err = firewallRowGate(); err != nil {
+			return err
+		}
 	}
 	firewallRetimeDue = true
 	return nil
@@ -995,7 +1006,7 @@ func rollbackTable(dump []byte) ([]byte, error) {
 	return own, nil
 }
 
-func restoreFirewallKernel(rollbackFile string, cmd *exec.Cmd) error {
+func restoreFirewallKernel(rollbackFile string, cmd *exec.Cmd, restoreRows func()) error {
 	restore := func() error {
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -1004,6 +1015,7 @@ func restoreFirewallKernel(rollbackFile string, cmd *exec.Cmd) error {
 			}
 			return fmt.Errorf("restoring rollback ruleset: %w", err)
 		}
+		restoreRows()
 		return nil
 	}
 	if firewallRollbackMonitor == nil {

@@ -490,6 +490,7 @@ func TestDispatchUnknownPhase2Commands(t *testing.T) {
 	cmds := []string{
 		control.CmdBaseline,
 		control.CmdFirewallStatus,
+		control.CmdFirewallState,
 		control.CmdFirewallBlock,
 		control.CmdFirewallUnblock,
 		control.CmdFirewallAllow,

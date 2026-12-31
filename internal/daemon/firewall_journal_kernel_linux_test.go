@@ -28,7 +28,7 @@ func TestKernelRestartSettlesOpenActions(t *testing.T) {
 	if err := d.fwJournal.db.BeginFirewallAction(rec); err != nil {
 		t.Fatal(err)
 	}
-	writeStartupRows(t, state, []firewall.BlockedEntry{row})
+	saveRows(t, d.fwJournal.db, firewall.FirewallState{Blocked: []firewall.BlockedEntry{row}})
 	d.maintainFirewallJournal()
 	if got := journaled(t, d, "unanswered"); !got.Open() {
 		t.Fatalf("settled against the kernel: %+v", got)
@@ -49,12 +49,12 @@ func TestKernelRestartSettlesOpenActions(t *testing.T) {
 	if err := d.fwJournal.db.BeginFirewallAction(rec); err != nil {
 		t.Fatal(err)
 	}
-	writeStartupRows(t, state, []firewall.BlockedEntry{permanent})
+	saveRows(t, d.fwJournal.db, firewall.FirewallState{Blocked: []firewall.BlockedEntry{permanent}})
 	d.maintainFirewallJournal()
 	if got := journaled(t, d, "promote"); !got.Open() {
 		t.Fatalf("permanent block settled against a timer: %+v", got)
 	}
-	writeStartupRows(t, state, []firewall.BlockedEntry{row})
+	saveRows(t, d.fwJournal.db, firewall.FirewallState{Blocked: []firewall.BlockedEntry{row}})
 	d.maintainFirewallJournal()
 	if got := journaled(t, d, "promote"); got.Phase != firewall.JournalFailed || got.AuditPending {
 		t.Fatalf("saved and live timers agree: %+v", got)

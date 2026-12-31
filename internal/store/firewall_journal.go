@@ -7,12 +7,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
 
+	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/safepath"
 	bolt "go.etcd.io/bbolt"
@@ -20,6 +24,8 @@ import (
 
 // FirewallJournalName is the firewall database, beside state.json.
 const FirewallJournalName = "firewall.db"
+
+const firewallJournalTemp = ".csm-journal-"
 
 // FirewallJournalPath is its place below the state directory.
 const FirewallJournalPath = "firewall/" + FirewallJournalName
@@ -36,13 +42,47 @@ var (
 	journalBuckets     = [][]byte{journalActions, journalOrder, journalOpen, journalUndelivered, journalUndoing}
 )
 
-// FirewallJournal implements firewall.Journal in its own root-only file, so
-// a fault in it cannot reach csm.db or the saved firewall state.
-type FirewallJournal struct{ db *bolt.DB }
+// FirewallDB holds the action journal, the saved rows and the firewall clock
+// in one root-only file, so a fault in it cannot reach csm.db.
+type FirewallDB struct {
+	db      *bolt.DB
+	dir     *safepath.Dir // pinned with the database, nil for an archive
+	openAs  string        // its key in openFirewalls
+	rowsMu  sync.Mutex    // one change of the rows or the copies at a time
+	rows    atomic.Pointer[firewallRows]
+	rowsErr error // a revision lookup must not advertise known corrupt rows
+	copies  firewallCopies
+}
 
-var _ firewall.Journal = (*FirewallJournal)(nil)
+var _ firewall.Journal = (*FirewallDB)(nil)
 
-func (j *FirewallJournal) Close() error { return j.db.Close() }
+func (j *FirewallDB) Close() error {
+	j.rowsMu.Lock()
+	defer j.rowsMu.Unlock()
+	// A package downgrade can follow a clean stop immediately. Publish
+	// the last row rename durably while we still hold the database lock.
+	if j.dir != nil {
+		j.copies.syncErr = syncCopyDirectory(j.dir)
+	}
+	openFirewalls.CompareAndDelete(j.openAs, j)
+	j.rows.Store(nil)
+	j.rowsErr = nil
+	err := j.db.Close()
+	if j.dir != nil {
+		err = errors.Join(j.copies.syncErr, err, j.dir.Close())
+		j.dir = nil
+	}
+	return err
+}
+
+func (j *FirewallDB) updateJournal(fn func(*bolt.Tx) error) error {
+	return j.db.Update(func(tx *bolt.Tx) error {
+		if err := checkFirewallFormat(tx); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
+}
 
 // A missing index entry can hide work from recovery or let a sweep drop it.
 // Check both membership and counts so extra keys cannot reach the cursors.
@@ -159,11 +199,11 @@ func journalOrderID(key []byte) ([]byte, error) {
 
 // BeginFirewallAction commits an intent. An undo also claims its original,
 // so two requests cannot both undo one action.
-func (j *FirewallJournal) BeginFirewallAction(rec firewall.JournalRecord) error {
+func (j *FirewallDB) BeginFirewallAction(rec firewall.JournalRecord) error {
 	if rec.Phase != firewall.JournalPlanned || !validJournalRecord(rec) {
 		return errors.New("invalid initial firewall action")
 	}
-	return j.db.Update(func(tx *bolt.Tx) error {
+	return j.updateJournal(func(tx *bolt.Tx) error {
 		if tx.Bucket(journalActions).Get([]byte(rec.Request.ID)) != nil {
 			return fmt.Errorf("firewall action %s already exists", rec.Request.ID)
 		}
@@ -202,13 +242,13 @@ func (j *FirewallJournal) BeginFirewallAction(rec firewall.JournalRecord) error 
 
 // FinishFirewallAction records the outcome of an open action and makes its
 // audit due. A settled outcome never changes.
-func (j *FirewallJournal) FinishFirewallAction(id, phase, detail string, at time.Time, appliedTTL *time.Duration) (rec firewall.JournalRecord, err error) {
+func (j *FirewallDB) FinishFirewallAction(id, phase, detail string, at time.Time, appliedTTL *time.Duration) (rec firewall.JournalRecord, err error) {
 	switch phase {
 	case firewall.JournalApplied, firewall.JournalFailed, firewall.JournalUnknown, firewall.JournalSuperseded:
 	default:
 		return rec, fmt.Errorf("%q is not a firewall action outcome", phase)
 	}
-	err = j.db.Update(func(tx *bolt.Tx) error {
+	err = j.updateJournal(func(tx *bolt.Tx) error {
 		if rec, err = readJournalRecord(tx, id); err != nil {
 			return err
 		}
@@ -252,8 +292,8 @@ func finishJournalRecord(tx *bolt.Tx, rec *firewall.JournalRecord, phase, detail
 	return putJournalRecord(tx, *rec)
 }
 
-func (j *FirewallJournal) AckFirewallAudit(id string, version uint64) error {
-	return j.db.Update(func(tx *bolt.Tx) error {
+func (j *FirewallDB) AckFirewallAudit(id string, version uint64) error {
+	return j.updateJournal(func(tx *bolt.Tx) error {
 		rec, err := readJournalRecord(tx, id)
 		if err != nil || rec.Version != version || !rec.AuditPending {
 			return err
@@ -263,7 +303,7 @@ func (j *FirewallJournal) AckFirewallAudit(id string, version uint64) error {
 	})
 }
 
-func (j *FirewallJournal) FirewallActionRecord(id string) (rec firewall.JournalRecord, err error) {
+func (j *FirewallDB) FirewallActionRecord(id string) (rec firewall.JournalRecord, err error) {
 	err = j.db.View(func(tx *bolt.Tx) error {
 		rec, err = readJournalRecord(tx, id)
 		return err
@@ -271,16 +311,16 @@ func (j *FirewallJournal) FirewallActionRecord(id string) (rec firewall.JournalR
 	return rec, err
 }
 
-func (j *FirewallJournal) OpenFirewallActions() ([]firewall.JournalRecord, error) {
+func (j *FirewallDB) OpenFirewallActions() ([]firewall.JournalRecord, error) {
 	return j.listed(journalOpen)
 }
 
-func (j *FirewallJournal) UndeliveredFirewallActions() ([]firewall.JournalRecord, error) {
+func (j *FirewallDB) UndeliveredFirewallActions() ([]firewall.JournalRecord, error) {
 	return j.listed(journalUndelivered)
 }
 
 // LaterFirewallActions reads what was recorded after action id.
-func (j *FirewallJournal) LaterFirewallActions(id string) ([]firewall.JournalRecord, error) {
+func (j *FirewallDB) LaterFirewallActions(id string) ([]firewall.JournalRecord, error) {
 	var out []firewall.JournalRecord
 	err := j.db.View(func(tx *bolt.Tx) error {
 		first, readErr := readJournalRecord(tx, id)
@@ -353,7 +393,7 @@ func journalSequence(value []byte) (uint64, error) {
 }
 
 // listed returns the records of one work list, oldest first.
-func (j *FirewallJournal) listed(list []byte) (out []firewall.JournalRecord, err error) {
+func (j *FirewallDB) listed(list []byte) (out []firewall.JournalRecord, err error) {
 	err = j.db.View(func(tx *bolt.Tx) error {
 		out, err = listedJournalRecords(tx, list)
 		return err
@@ -389,8 +429,8 @@ func listedJournalRecords(tx *bolt.Tx, list []byte) ([]firewall.JournalRecord, e
 
 // Sweep keeps the newest maxClosedFirewallActions settled, delivered actions.
 // A nonzero cutoff also drops older actions. Open undos pin their originals.
-func (j *FirewallJournal) Sweep(before time.Time) (removed int, err error) {
-	err = j.db.Update(func(tx *bolt.Tx) error {
+func (j *FirewallDB) Sweep(before time.Time) (removed int, err error) {
+	err = j.updateJournal(func(tx *bolt.Tx) error {
 		var drop [][]byte
 		kept := 0
 		c := tx.Bucket(journalOrder).Cursor()
@@ -437,8 +477,28 @@ func openFirewallDir(statePath string) (*safepath.Dir, error) {
 }
 
 // ArchiveJournalSource identifies the live file to exclude from every input
-// tree. Protect both names even before the first action creates either file.
+// tree. Protect the state files even before the first write creates them.
 func ArchiveJournalSource(statePath, output string) (os.FileInfo, error) {
+	parent, name := filepath.Split(output)
+	if parent == "" {
+		parent = "."
+	}
+	if protectedStateName(name) {
+		src, err := os.Stat(statePath)
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		dst, err := os.Stat(parent)
+		if err != nil {
+			return nil, err
+		}
+		if os.SameFile(src, dst) {
+			return nil, fmt.Errorf("archive output must not overwrite %s", name)
+		}
+	}
 	dir, err := openFirewallDir(statePath)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -447,13 +507,10 @@ func ArchiveJournalSource(statePath, output string) (os.FileInfo, error) {
 		return nil, err
 	}
 	defer func() { _ = dir.Close() }()
-	if parent, name := filepath.Split(output); name == FirewallJournalName || name == "state.json" {
+	if name == "state.json" || protectedFirewallName(name) {
 		src, statErr := dir.Info()
 		if statErr != nil {
 			return nil, statErr
-		}
-		if parent == "" {
-			parent = "."
 		}
 		dst, statErr := os.Stat(parent)
 		if statErr != nil {
@@ -470,11 +527,11 @@ func ArchiveJournalSource(statePath, output string) (os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	return info, checkJournalOwner(info)
+	return info, checkDatabaseOwner(info)
 }
 
 func warnDamagedJournal(err error) bool {
-	if !damagedJournal(err) {
+	if !damagedJournal(err) || errors.Is(err, firewall.ErrStateCorrupt) {
 		return false
 	}
 	// A failed cleanup can accompany the structural error. Never turn
@@ -486,94 +543,154 @@ func warnDamagedJournal(err error) bool {
 	return true
 }
 
-// CopyFirewallJournal writes a backup copy of the journal below statePath
-// to path when no daemon holds it open. It reports false without a journal.
-// Run size checks only on a verified journal, before creating any output.
-func CopyFirewallJournal(statePath, path string, checks ...func(int64) error) (bool, error) {
+// CopyFirewallFiles writes what a backup keeps of the firewall below statePath
+// to the directory out, when no daemon has the database open. A file the host
+// lacks is not in out. Size checks run on a verified database, before any
+// output.
+func CopyFirewallFiles(statePath, out string, checks ...func(int64) error) error {
 	dir, err := openFirewallDir(statePath)
 	if os.IsNotExist(err) {
-		return false, nil
+		return nil
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer func() { _ = dir.Close() }()
 	f, err := dir.OpenFile(FirewallJournalName, os.O_RDONLY, 0)
-	if os.IsNotExist(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	j, _, err := openFirewallJournal(dir, f, journalReadOnly)
-	if warnDamagedJournal(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if len(checks) != 0 {
-		err = j.db.View(func(tx *bolt.Tx) error {
-			for _, check := range checks {
-				if checkErr := check(tx.Size()); checkErr != nil {
-					return checkErr
-				}
-			}
-			return nil
-		})
-	}
 	if err == nil {
-		err = j.SnapshotTo(path)
+		if err = copyClosedFirewall(dir, f, out, checks); warnDamagedJournal(err) {
+			err = nil
+		}
+	} else if os.IsNotExist(err) {
+		err = nil
 	}
-	err = errors.Join(err, j.Close())
-	return err == nil, err
+	if err != nil {
+		return err
+	}
+	return copyFirewallCopies(dir, out, true)
 }
 
-// SnapshotTo writes a consistent copy to path for a backup. Its open
-// actions are closed and its audits settled: a restore must neither resume
-// work nor report old changes again.
-func (j *FirewallJournal) SnapshotTo(path string) error {
-	return j.SnapshotWithState(path, nil)
+func copyClosedFirewall(dir *safepath.Dir, f *os.File, out string, checks []func(int64) error) error {
+	j, err := openFirewallDB(dir, f, journalReadOnly)
+	if err != nil {
+		if j != nil {
+			err = errors.Join(err, j.Close())
+		}
+		return err
+	}
+	err = j.db.View(func(tx *bolt.Tx) error {
+		for _, check := range checks {
+			if checkErr := check(tx.Size()); checkErr != nil {
+				return checkErr
+			}
+		}
+		return nil
+	})
+	if err == nil {
+		err = j.SnapshotArchive(out)
+	}
+	return errors.Join(err, j.Close())
 }
 
-// SnapshotWithState pins the live state file at the same journal version
-// the export copies. The engine can keep replacing state.json during I/O.
-func (j *FirewallJournal) SnapshotWithState(path string, pin func() error) error {
-	dir, err := safepath.OpenDir(filepath.Dir(path))
+// copyFirewallCopies adds state.json and lease.json as they are where the
+// database gave none. With newer it also takes those an older version wrote,
+// which a daemon would import at its next start.
+func copyFirewallCopies(dir *safepath.Dir, out string, newer bool) error {
+	// A snapshot with rows also tells us if there was no clock. Never
+	// fill that absence from a later commit or from a stale stamped file.
+	_, statErr := os.Stat(filepath.Join(out, firewallStateCopy))
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return statErr
+	}
+	haveRows := statErr == nil
+	if haveRows && !newer {
+		return nil
+	}
+	for _, name := range []string{firewallStateCopy, firewallLeaseCopy, filepath.Base(clockResetPath)} {
+		if !newer && name == filepath.Base(clockResetPath) {
+			continue
+		}
+		f, err := dir.OpenFile(name, os.O_RDONLY, 0)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		data, err := io.ReadAll(f)
+		if err = errors.Join(err, f.Close()); err != nil {
+			return fmt.Errorf("reading %s: %w", name, err)
+		}
+		path := filepath.Join(out, name)
+		if haveRows && name != filepath.Base(clockResetPath) {
+			changed, decodeErr := unstampedCopy(name, data)
+			if decodeErr != nil {
+				return fmt.Errorf("reading %s: %w", name, decodeErr)
+			}
+			if !changed {
+				continue
+			}
+		}
+		if err = atomicio.AtomicWrite(path, 0o600, data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func unstampedCopy(name string, data []byte) (bool, error) {
+	var stamp *firewall.CopyStamp
+	var err error
+	if name == firewallLeaseCopy {
+		_, stamp, err = firewall.DecodeLeaseFile(data)
+	} else {
+		_, stamp, err = firewall.DecodeStateFile(data)
+	}
+	return stamp == nil, err
+}
+
+// SnapshotArchive writes a consistent copy of the database to the directory
+// out, and the state.json and lease.json that belong to it. Its open actions
+// are closed and its audits settled: a restore must neither resume work nor
+// report old changes again.
+func (j *FirewallDB) SnapshotArchive(out string) error {
+	return j.SnapshotWithLedger(out, nil)
+}
+
+// SnapshotWithLedger pins a read of csm.db between two reads of the
+// firewall commit number. Retry the pin if a change landed in between.
+// No firewall transaction calls back into the ledger or waits for a writer.
+func (j *FirewallDB) SnapshotWithLedger(out string, pin func() error) error {
+	dir, err := safepath.OpenDir(out)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
 	// Until disarmed, the copy needs a name that backup walkers skip
 	// and scheduled export recovery can distinguish from unrelated files.
-	out, err := dir.OpenFile(".csm-journal-"+rand.Text(), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := dir.OpenFile(firewallJournalTemp+rand.Text(), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	if err = j.writeSnapshot(dir, out, pin); err == nil {
-		err = dir.RenameTo(out.Name(), dir, filepath.Base(path))
-	}
-	if err != nil {
-		return errors.Join(err, dir.Remove(out.Name()))
-	}
-	return dir.Sync()
-}
-
-// writeSnapshot closes out even if the source cannot be read.
-func (j *FirewallJournal) writeSnapshot(dir *safepath.Dir, out *os.File, pin func() error) error {
-	// Bracket the open with two short reads of the commit number. If
-	// a writer got there first, pin again before copying any pages.
-	// No file lookup or nested transaction holds the journal read lock.
-	version := -1
-	var err error
-	for {
+	for version := -1; ; {
 		var changed bool
 		err = j.db.View(func(tx *bolt.Tx) error {
-			if pin != nil && version != tx.ID() {
+			if pin != nil && tx.ID() != version {
 				version, changed = tx.ID(), true
 				return nil
 			}
-			_, copyErr := tx.WriteTo(out)
+			// A live journal from before the first saved rows still
+			// needs the files an older version wrote. Read them before
+			// releasing the transaction and the caller's copy lock.
+			if pin != nil && j.openAs == "" && j.dir != nil {
+				meta := tx.Bucket(firewallMetaBucket)
+				if meta == nil || meta.Get(firewallMetaKey) == nil {
+					if copyErr := copyFirewallCopies(j.dir, out, false); copyErr != nil {
+						return copyErr
+					}
+				}
+			}
+			_, copyErr := tx.WriteTo(f)
 			return copyErr
 		})
 		if err != nil || !changed {
@@ -584,12 +701,26 @@ func (j *FirewallJournal) writeSnapshot(dir *safepath.Dir, out *os.File, pin fun
 		}
 	}
 	if err == nil {
-		err = out.Sync()
+		err = f.Sync()
 	}
 	if err != nil {
-		return errors.Join(err, out.Close())
+		err = errors.Join(err, f.Close())
+	} else {
+		err = disarmJournalFile(dir, f, dir)
+		// A failed page check can stop before the snapshot even reveals
+		// its row buckets. A settled database always has rows, including
+		// while a writer has invalidated the cache.
+		if damagedJournal(err) && (j.openAs != "" || j.rows.Load() != nil) && !errors.Is(err, firewall.ErrStateCorrupt) {
+			err = fmt.Errorf("%w: cannot omit saved firewall state: %w", firewall.ErrStateCorrupt, err)
+		}
 	}
-	return disarmJournalFile(dir, out)
+	if err == nil {
+		err = dir.RenameTo(f.Name(), dir, FirewallJournalName)
+	}
+	if err != nil {
+		return errors.Join(err, dir.Remove(f.Name()))
+	}
+	return dir.Sync()
 }
 
 // DisarmFirewallJournalSnapshot checks a private, staged journal. Older
@@ -604,16 +735,26 @@ func DisarmFirewallJournalSnapshot(path string) error {
 	if err != nil {
 		return err
 	}
-	if err = disarmJournalFile(dir, f); damagedJournal(err) {
+	if err = disarmJournalFile(dir, f, nil); damagedJournal(err) || errors.Is(err, firewall.ErrStateCorrupt) {
 		return fmt.Errorf("%w: %w", ErrCorruptArchive, err)
 	}
 	return err
 }
 
-func disarmJournalFile(dir *safepath.Dir, f *os.File) error {
-	copied, _, err := openFirewallJournal(dir, f, journalSnapshot)
+// disarmJournalFile takes ownership of f. The copies of its rows go to copies,
+// if given.
+func disarmJournalFile(dir *safepath.Dir, f *os.File, copies *safepath.Dir) error {
+	copied, err := openFirewallDB(dir, f, journalSnapshot)
 	if err != nil {
 		return err
+	}
+	// Validate the actual snapshot, including a clock saved before the
+	// first rows. Older journal-only databases have neither.
+	if _, err = loadFirewallRows(copied.db); err == nil || errors.Is(err, firewall.ErrStateUninitialized) {
+		_, err = copied.ReadLeaseCheckpoint()
+	}
+	if err != nil {
+		return errors.Join(err, copied.Close())
 	}
 	// A write transaction rewrites the metadata even if it changes no rows.
 	var pending bool
@@ -626,11 +767,16 @@ func disarmJournalFile(dir *safepath.Dir, f *os.File) error {
 	if err == nil && pending {
 		err = copied.disarm(time.Now())
 	}
+	if err == nil && copies != nil {
+		copied.dir = copies
+		err = copied.RefreshCopy()
+		copied.dir = nil // the caller closes it
+	}
 	return errors.Join(err, copied.Close())
 }
 
-func (j *FirewallJournal) disarm(at time.Time) error {
-	return j.db.Update(func(tx *bolt.Tx) error {
+func (j *FirewallDB) disarm(at time.Time) error {
+	return j.updateJournal(func(tx *bolt.Tx) error {
 		open, err := listedJournalRecords(tx, journalOpen)
 		if err != nil {
 			return err

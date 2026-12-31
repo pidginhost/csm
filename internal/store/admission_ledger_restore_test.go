@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/firewall"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -38,7 +38,7 @@ func restoreLedger(t *testing.T, wall time.Time, live bool, fwState string) *led
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(fwState), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "state.json"), savedRowsNamed(fwState), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -67,6 +67,12 @@ func closeLedger(t *testing.T, f *ledgerFixture) string {
 	return filepath.Dir(f.db.Path())
 }
 
+// savedRowsNamed is a state.json with one block, as an older version wrote it.
+func savedRowsNamed(name string) []byte {
+	return []byte(`{"blocked":[{"ip":"192.0.2.60","reason":"` + name + `","blocked_at":"2024-01-02T12:00:00Z","expires_at":"0001-01-01T00:00:00Z"}]}`)
+}
+
+// readStateFiles returns the ledger database and the name of the saved rows.
 func readStateFiles(t *testing.T, dir string) (db, fw []byte) {
 	t.Helper()
 	db, err := os.ReadFile(filepath.Join(dir, "csm.db"))
@@ -74,16 +80,22 @@ func readStateFiles(t *testing.T, dir string) (db, fw []byte) {
 		t.Fatal(err)
 	}
 	fw, err = os.ReadFile(filepath.Join(dir, "firewall", "state.json"))
-	if err != nil && !os.IsNotExist(err) {
+	if os.IsNotExist(err) {
+		return db, nil
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
-	return db, fw
+	rows, _, err := firewall.DecodeStateFile(fw)
+	if err != nil || len(rows.Blocked) != 1 {
+		t.Fatalf("state.json = %q, %v", fw, err)
+	}
+	return db, []byte(rows.Blocked[0].Reason)
 }
 
-// An import that would put an older ledger, or firewall state saved beside
-// one, over a ledger that started live is refused unless forced, and the
-// refusal leaves the target as it was. The firewall-only part touches
-// neither and is not refused.
+// An import that would put an older ledger over one that started live is
+// refused unless forced, and the refusal leaves the target as it was. The
+// baseline part touches neither the ledger nor the rows that belong to it.
 func TestImportRefusesALedgerBehindALiveTarget(t *testing.T) {
 	later := ledgerT0.Add(time.Hour)
 	for _, tc := range []struct {
@@ -101,9 +113,8 @@ func TestImportRefusesALedgerBehindALiveTarget(t *testing.T) {
 		{"archive from a wrong clock", time.Now().Add(24 * time.Hour), later, true, true, "all", false, "which is still to come"},
 		{"target not live", ledgerT0, later, false, false, "all", false, ""},
 		{"forced", ledgerT0, later, false, true, "all", true, ""},
-		{"baseline behind", ledgerT0, later, true, true, "baseline", false, "clock reads"},
+		{"baseline behind", ledgerT0, later, true, true, "baseline", false, ""},
 		{"baseline forced", ledgerT0, ledgerT0, false, true, "baseline", true, ""},
-		{"firewall buckets only", ledgerT0, later, false, true, "firewall", false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			archive := exportLedger(t, restoreLedger(t, tc.archiveAt, tc.archiveLive, "archive"))
@@ -115,7 +126,11 @@ func TestImportRefusesALedgerBehindALiveTarget(t *testing.T) {
 				if err != nil {
 					t.Fatalf("import refused: %v", err)
 				}
-				if tc.only != "firewall" && string(afterFW) != "archive" {
+				if tc.only == "baseline" {
+					if !bytes.Equal(beforeDB, afterDB) || string(afterFW) != "target" {
+						t.Fatalf("a baseline import changed the ledger or the rows (%q)", afterFW)
+					}
+				} else if string(afterFW) != "archive" {
 					t.Fatalf("firewall state after import = %q, want the archive's", afterFW)
 				}
 				return
@@ -231,7 +246,6 @@ func TestLedgerRestoreGuardLeavesTargetsUntouched(t *testing.T) {
 		features []byte
 	}{
 		{"all", "all", nil},
-		{"baseline", "baseline", nil},
 		{"archive features malformed", "all", malformed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -284,8 +298,8 @@ func ledgerPositionOf(t *testing.T, dir string) (bool, time.Time) {
 }
 
 // A forced import really replaces what it says: the database and its
-// clock for the whole archive, the firewall state file for the baseline
-// part, which leaves the database alone.
+// clock for the whole archive, neither the database nor the firewall state for
+// the baseline part.
 func TestImportForcedRestoresTheArchive(t *testing.T) {
 	for _, only := range []string{"all", "baseline"} {
 		t.Run(only, func(t *testing.T) {
@@ -296,8 +310,8 @@ func TestImportForcedRestoresTheArchive(t *testing.T) {
 				t.Fatal(err)
 			}
 			afterDB, fw := readStateFiles(t, target)
-			if string(fw) != "archive" {
-				t.Fatalf("firewall state = %q, want the archive's", fw)
+			if want := map[string]string{"all": "archive", "baseline": "target"}[only]; string(fw) != want {
+				t.Fatalf("firewall state = %q, want %q", fw, want)
 			}
 			live, clock := ledgerPositionOf(t, target)
 			if only == "baseline" {
@@ -310,49 +324,6 @@ func TestImportForcedRestoresTheArchive(t *testing.T) {
 				t.Fatalf("ledger after a forced import: live %t, clock %v; want the archive's", live, clock)
 			}
 		})
-	}
-}
-
-// The firewall part merges firewall buckets beside a live ledger without
-// touching an admission record or the firewall state file, however old
-// the archive is.
-func TestImportFirewallOnlyBesideALiveLedger(t *testing.T) {
-	src := restoreLedger(t, ledgerT0, false, "archive")
-	if err := src.db.bolt.Update(func(tx *bolt.Tx) error {
-		b, err := tx.CreateBucketIfNotExists([]byte("fw:blocked"))
-		if err != nil {
-			return err
-		}
-		return b.Put([]byte("203.0.113.9"), []byte("merged"))
-	}); err != nil {
-		t.Fatal(err)
-	}
-	archive := exportLedger(t, src)
-	f := restoreLedger(t, ledgerT0.Add(time.Hour), true, "target")
-	admissionRows := f.snapshot()
-	target := closeLedger(t, f)
-	if _, err := Import(ImportOptions{SrcPath: archive, StatePath: target, Only: "firewall", CurrentPlatform: defaultPlatform()}); err != nil {
-		t.Fatal(err)
-	}
-	if _, fw := readStateFiles(t, target); string(fw) != "target" {
-		t.Fatalf("firewall state file = %q, want the target's", fw)
-	}
-	var err error
-	if f.db, err = Open(target); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.db.Close() }()
-	if !reflect.DeepEqual(admissionRows, f.snapshot()) {
-		t.Fatal("a firewall-only import changed admission records")
-	}
-	var merged []byte
-	if err = f.db.bolt.View(func(tx *bolt.Tx) error {
-		if b := tx.Bucket([]byte("fw:blocked")); b != nil {
-			merged = append([]byte(nil), b.Get([]byte("203.0.113.9"))...)
-		}
-		return nil
-	}); err != nil || string(merged) != "merged" {
-		t.Fatalf("firewall bucket after the import = %q (%v), want the archive's entry", merged, err)
 	}
 }
 
@@ -405,22 +376,19 @@ func TestImportOverADamagedLiveLedger(t *testing.T) {
 	}
 }
 
-// Baseline imports use the snapshot to authorize firewall state, so a
-// mismatched snapshot must not authorize a replacement, even with --force.
-func TestImportBaselineChecksLedgerSnapshotHash(t *testing.T) {
+// A baseline import needs nothing from the snapshot, so a damaged one neither
+// stops it nor reaches the databases or the saved rows.
+func TestImportBaselineIgnoresLedgerSnapshot(t *testing.T) {
 	archive := exportLedger(t, restoreLedger(t, ledgerT0, true, "archive"))
 	tampered := filepath.Join(t.TempDir(), "tampered.csmbak")
 	rewriteArchiveFlippingBbolt(t, archive, tampered)
-	for _, force := range []bool{false, true} {
-		target := closeLedger(t, restoreLedger(t, ledgerT0, true, "target"))
-		before := treeOf(t, target)
-		_, err := Import(ImportOptions{SrcPath: tampered, StatePath: target, Only: "baseline", Force: force})
-		if !errors.Is(err, ErrCorruptArchive) || !strings.Contains(err.Error(), "hash mismatch") {
-			t.Errorf("force %t: import = %v, want snapshot hash mismatch", force, err)
-		}
-		if !sameTree(before, treeOf(t, target)) {
-			t.Fatalf("force %t: a corrupt baseline archive changed the target", force)
-		}
+	target := closeLedger(t, restoreLedger(t, ledgerT0, true, "target"))
+	before := treeOf(t, target)
+	if _, err := Import(ImportOptions{SrcPath: tampered, StatePath: target, Only: "baseline", CurrentPlatform: defaultPlatform()}); err != nil {
+		t.Fatal(err)
+	}
+	if !sameTree(before, treeOf(t, target)) {
+		t.Fatal("a baseline import changed the databases or the saved rows")
 	}
 }
 
@@ -607,17 +575,13 @@ func leakFreePages(t *testing.T, path string) {
 	}
 }
 
-// Leaked pages waste space, but bbolt reads and writes around them. A live
-// database with them still takes a firewall import, and the ledger guard
-// still reads its ledger instead of treating it as unreadable.
+// Leaked pages waste space, but bbolt reads and writes around them. The ledger
+// guard still reads such a live database instead of treating it as unreadable.
 func TestImportOverLeakedTargetPages(t *testing.T) {
 	archive := exportLedger(t, restoreLedger(t, ledgerT0, false, "archive"))
 	target := closeLedger(t, restoreLedger(t, ledgerT0.Add(time.Hour), true, "target"))
 	leakFreePages(t, filepath.Join(target, "csm.db"))
 	if _, err := Import(ImportOptions{SrcPath: archive, StatePath: target, Only: "all", CurrentPlatform: defaultPlatform()}); !errors.Is(err, ErrLedgerBehind) {
 		t.Fatalf("import of an older ledger over leaked pages = %v, want a behind refusal", err)
-	}
-	if _, err := Import(ImportOptions{SrcPath: archive, StatePath: target, Only: "firewall", CurrentPlatform: defaultPlatform()}); err != nil {
-		t.Fatalf("firewall import over leaked pages: %v", err)
 	}
 }

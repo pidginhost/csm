@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/pidginhost/csm/internal/firewall"
 )
 
 const noticeBase = "hostname: host.example\ninfra_ips: [192.0.2.0/24]\n"
@@ -35,7 +33,7 @@ func noticeDaemon(t *testing.T) (d *Daemon, write func(firewallYAML string)) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.fwEngine, err = firewall.NewEngine(running, d.cfg.StatePath)
+	d.fwEngine, err = engineOnDisk(t, running, d.cfg.StatePath)
 	if err != nil {
 		t.Fatal(err)
 	}

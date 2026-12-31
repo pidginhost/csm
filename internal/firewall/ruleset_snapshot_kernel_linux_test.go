@@ -12,7 +12,7 @@ import (
 
 func TestKernelRulesetSnapshotTracksApplyAndDetectsTamper(t *testing.T) {
 	isolatedFirewallNamespace(t)
-	e, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: true}, t.TempDir())
+	e, err := newFileStoreEngine(&FirewallConfig{Enabled: true, IPv6: true}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,14 +54,14 @@ func TestKernelRollbackFollowsRestoredIPv6Sets(t *testing.T) {
 	for _, restoredIPv6 := range []bool{false, true} {
 		t.Run(map[bool]string{false: "restored IPv6 off", true: "restored IPv6 on"}[restoredIPv6], func(t *testing.T) {
 			isolatedFirewallNamespace(t)
-			e, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: !restoredIPv6}, t.TempDir())
+			e, err := newFileStoreEngine(&FirewallConfig{Enabled: true, IPv6: !restoredIPv6}, t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err = e.Apply(); err != nil {
 				t.Fatal(err)
 			}
-			snapshot, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: restoredIPv6}, t.TempDir())
+			snapshot, err := newFileStoreEngine(&FirewallConfig{Enabled: true, IPv6: restoredIPv6}, t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}

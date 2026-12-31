@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -38,10 +39,7 @@ func TestFirewallRollbackSnapshotCarriesStateJSON(t *testing.T) {
 	if restored, err := restoreFirewallStateSnapshot(rollbackFile); err != nil || !restored {
 		t.Fatalf("state restore = %v, %v; want restored", restored, err)
 	}
-	got, err := os.ReadFile(stateFile)
-	if err != nil || string(got) != before {
-		t.Fatalf("state.json after rollback = %q, %v; want the pre-window content", got, err)
-	}
+	requireSavedRows(t, stateFile, before)
 	requirePathExists(t, firewallStateSnapshotPath(rollbackFile))
 	// Only the window owner can discard recovery evidence after disarming it.
 	if err := removeFirewallRollbackFiles(rollbackFile); err != nil {
@@ -69,20 +67,32 @@ func TestFirewallRollbackKeepsStateWithEmptySnapshot(t *testing.T) {
 	requirePathMissing(t, confirmFile)
 }
 
-// A host without saved state gets that back, not an empty snapshot.
+// A host without saved state gets empty rows back, not an empty snapshot.
+// The rows are written in full: a missing state.json would not tell an
+// earlier database that they are gone.
 func TestFirewallRollbackRecordsMissingState(t *testing.T) {
 	_, _, rollbackFile, _, _ := setupFirewallDeadmanState(t)
 	if err := snapshotFirewallState(rollbackFile); err != nil {
 		t.Fatal(err)
 	}
-	if raw, err := os.ReadFile(firewallStateSnapshotPath(rollbackFile)); err != nil || len(raw) == 0 {
-		t.Fatalf("snapshot of a missing state = %q, %v; want an explicit record", raw, err)
+	raw, err := os.ReadFile(firewallStateSnapshotPath(rollbackFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || len(fields) != 4 {
+		t.Fatalf("snapshot of a missing state = %q, %v; want four unstamped collections", raw, err)
+	}
+	for _, name := range []string{"blocked", "blocked_nets", "allowed", "port_allowed"} {
+		if string(fields[name]) != "null" {
+			t.Errorf("empty snapshot %s = %s, want null", name, fields[name])
+		}
 	}
 	writeTestFile(t, firewallStateFileFor(rollbackFile), `{"blocked":[{"ip":"203.0.113.9"}]}`)
 	if restored, err := restoreFirewallStateSnapshot(rollbackFile); err != nil || !restored {
 		t.Fatalf("restore = %v, %v", restored, err)
 	}
-	requirePathMissing(t, firewallStateFileFor(rollbackFile))
+	requireSavedRows(t, firewallStateFileFor(rollbackFile), `{}`)
 }
 
 // A host that boots with a dead clock battery reads a deadline far ahead. The

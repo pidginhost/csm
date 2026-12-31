@@ -33,7 +33,7 @@ If the main config is missing on upgrade and there is no regular legacy config t
 sudo /opt/csm/deploy.sh upgrade
 ```
 
-The upgrade compares the major, minor and patch numbers in order and refuses to install an older release. To roll back deliberately, run it with `CSM_ALLOW_DOWNGRADE=1`.
+The upgrade compares the major, minor and patch numbers in order and refuses to install an older release. To allow a downgrade, run it with `CSM_ALLOW_DOWNGRADE=1`. The helper checks whether the older version can read the saved firewall state before replacing the binary. If that check fails, it keeps the installed version and tries to restart it.
 
 ### What the helper does
 
@@ -42,6 +42,8 @@ The upgrade compares the major, minor and patch numbers in order and refuses to 
 3. Stops the daemon and keeps the previous binary and assets as rollback material
 4. Activates the staged release and rehashes the config once
 5. Restarts the daemon, checks sustained liveness, and runs `csm doctor`
+
+After asking systemd to stop CSM, the helper checks for a remaining daemon even if its binary has been replaced or deleted. If the daemon stays up for ten seconds, the helper kills it. If it cannot confirm the daemon has stopped, the upgrade or rollback stops before replacing the binary.
 
 ### Signature check
 
@@ -68,9 +70,12 @@ Doctor warnings do not trigger rollback. Failed checks do.
 If activation, rehash, startup, or the health gate fails, the helper does this:
 
 1. Stops the new daemon.
-2. Restores the previous binary and assets.
-3. Re-records the restored binary hash.
-4. Starts the previous version.
+2. Checks whether the previous version can read the saved firewall state. Matching database formats need no copy check.
+3. Restores the previous binary and assets.
+4. Re-records the restored binary hash.
+5. Starts the previous version.
+
+If step 2 fails, the helper leaves CSM stopped with the kernel rules in place. Correct the reported problem and run the `store prepare-downgrade` command it prints before installing the previous release.
 
 It exits nonzero and reports where it retained recovery material. If recovery itself fails, it reports an incomplete rollback that needs operator attention.
 
@@ -228,14 +233,15 @@ Keep the database and firewall state, including action identifiers and absolute 
 
 ### Rolling back to 4.14.0
 
-For a rollback:
+Check [which builds you can roll back to](#which-builds-you-can-roll-back-to) first. The firewall copy check does not check admission ledger compatibility.
 
 1. Set `auto_response.dry_run: true` in the effective configuration, reload, and confirm `csm status --json` reports `automation.auto_response_dry_run` as true. A drop-in may override the main config.
 2. Confirm admission has stopped executing (`admission.owner.executing` is false) before proceeding. A failed reload is not a successful stop.
 3. Note the installed version, the `csm doctor` result and the current timed blocks. Then stop `csm.service` and confirm it is inactive. Keep a consistent backup of the stopped database and firewall state.
-4. Install the retained 4.14.0 package with the package manager, allowing the downgrade. The standalone helper installs only the latest release: on a standalone host, put the retained 4.14.0 binary and its assets in place and run `csm rehash` before starting. Do not substitute a locally compiled binary.
-5. Start the service if the installer did not. Verify the running version, sustained service health and `csm doctor`, and compare remaining timed blocks and expiries with the saved inventory. Keep dry run enabled until these checks pass.
-6. To resume legacy automatic blocking, set `auto_response.dry_run: false`, reload and verify the effective status. Leaving it true continues to suppress automatic blocking.
+4. If the installed version uses the firewall database, run `csm store prepare-downgrade` before replacing it. Continue only on exit 0. If it reports a damaged or missing database, compare the copy time with your inventory. See [Rollback to an older version](installation.md#rollback-to-an-older-version). Versions through 4.26.0 already use the files that 4.14.0 reads and lack this command.
+5. Install the retained 4.14.0 package with the package manager, allowing the downgrade. The standalone helper installs only the latest release. On a standalone host, put the retained 4.14.0 binary and its assets in place and run `csm rehash` before starting. Do not substitute a locally compiled binary.
+6. Start the service if the installer did not. Verify the running version, sustained service health and `csm doctor`, and compare remaining timed blocks and expiries with the saved inventory. Keep dry run enabled until these checks pass.
+7. To resume legacy automatic blocking, set `auto_response.dry_run: false`, reload and verify the effective status. Leaving it true continues to suppress automatic blocking.
 
 With dry run off on 4.14.0, the legacy path applies automatic blocks. Existing blocks retain their expiry. This procedure does not flush them or promise to restore already expired blocks.
 
@@ -263,7 +269,7 @@ To compare a dry-run window again before admission blocks, keep `auto_response.d
 
 Most operator commands that need live state route through the control socket at `/var/run/csm/control.sock`. This error should only appear in two cases:
 
-- A command intentionally opens the bbolt file directly, such as `csm store compact`, `csm store import`, `csm store reset-bot-verify`, `csm store reset-clock` or `csm db-clean --drop-object`.
+- A command intentionally opens the bbolt file directly, such as `csm store compact`, `csm store import`, `csm store prepare-downgrade`, `csm store reset-bot-verify`, `csm store reset-clock` or `csm db-clean --drop-object`.
 - A second daemon starts while one daemon already owns the database.
 
 Fix: stop the daemon before direct-store maintenance commands, then retry:
@@ -281,12 +287,13 @@ CLI commands that talk to the daemon exit 2 with this message when the control s
 
 | Commands | Need the daemon |
 |----------|-----------------|
-| `csm run*`, `csm check*`, `csm baseline`, `csm status`, `csm firewall ...`, `csm store export`, `csm export --since`, `csm phprelay ...` | Yes |
+| `csm run*`, `csm check*`, `csm baseline`, `csm status`, firewall changes, `csm store export`, `csm export --since`, `csm phprelay ...` | Yes |
+| `csm firewall lookup <ip>` | No. It asks a running daemon for the saved lists. With CSM stopped it reads the saved state directly. |
 | `csm install`, `csm validate`, `csm config schema`, `csm verify`, `csm rehash` | No. These bootstrap commands run before the daemon exists. |
 
 ### Never delete `csm.db`
 
-`csm.db` contains all historical findings, firewall state, email forwarder baselines, and per-account data. If you delete it, the web UI shows empty data until the next full scan cycle, which is up to 60 minutes for deep scan findings.
+`csm.db` contains all historical findings, the record of automatic blocks, email forwarder baselines, and per-account data. If you delete it, the web UI shows empty data until the next full scan cycle, which is up to 60 minutes for deep scan findings.
 
 Restore from backup when possible. For an intentional reset, run `csm baseline --confirm` rather than removing the database by hand.
 

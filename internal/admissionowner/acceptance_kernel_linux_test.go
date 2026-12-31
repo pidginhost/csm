@@ -314,25 +314,24 @@ func sameFirewall(t *testing.T, before, after firewallView) {
 // changes nothing it enforces. Its selections cover both address
 // families, a panel allow and a failed call, real covering blocks of both
 // families, a promotion and repeats the forecast already holds. The owner
-// only reads the engine's lease clock and admission snapshot; the firewall
-// state file stays byte for byte, and the kernel keeps its rules and set
-// elements, each with its timeout and absolute expiry.
+// only reads the engine's lease clock and admission snapshot. The saved
+// rows, checkpoint and copy stay unchanged, and the kernel keeps its rules
+// and set elements, each with its timeout and absolute expiry.
 func TestKernelDryRunLeavesTheFirewallUnchanged(t *testing.T) {
 	ns := kernelNamespace(t)
 	dir := t.TempDir()
-	e, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true, IPv6: true}, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = e.Apply(); err != nil {
+	e, db := firewallEngine(t, &firewall.FirewallConfig{Enabled: true, IPv6: true}, dir)
+	boot := time.Now()
+	e.SetBootClock(func() (string, time.Duration, error) { return "boot", time.Since(boot), nil })
+	if err := e.Apply(); err != nil {
 		t.Fatal(err)
 	}
 	for ip, ttl := range map[string]time.Duration{"198.51.100.9": 0, "2001:db8::99": 48 * time.Hour, "198.51.100.11": time.Hour} {
-		if err = e.BlockIPForce(ip, "manual", "", ttl); err != nil {
+		if err := e.BlockIPForce(ip, "manual", "", ttl); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err = e.BlockSubnet("203.0.113.0/24", "manual", time.Hour); err != nil {
+	if err := e.BlockSubnet("203.0.113.0/24", "manual", time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	engine := &kernelEngine{Engine: e, calls: map[string]int{}}
@@ -356,6 +355,14 @@ func TestKernelDryRunLeavesTheFirewallUnchanged(t *testing.T) {
 	enterNamespace(t, o, ns)
 	heldMono(t, o)
 	before := readFirewall(t, dir)
+	rows, revision, err := db.ReadFirewallState()
+	if err != nil || len(rows.Blocked) != 3 || len(rows.BlockedNet) != 1 {
+		t.Fatalf("reading the seeded firewall at revision %d: %v", revision, err)
+	}
+	clock, err := db.ReadLeaseCheckpoint()
+	if err != nil || clock == nil {
+		t.Fatalf("reading the seeded lease checkpoint: %v", err)
+	}
 
 	ids := map[string]admission.CandidateID{}
 	for _, addr := range []string{"192.0.2.10", "2001:db8::10", "192.0.2.30", "192.0.2.31", "198.51.100.9", "2001:db8::99"} {
@@ -379,6 +386,12 @@ func TestKernelDryRunLeavesTheFirewallUnchanged(t *testing.T) {
 	}
 	turn(t, o)
 	after := readFirewall(t, dir)
+	if got, rev, err := db.ReadFirewallState(); err != nil || rev != revision || !reflect.DeepEqual(got, rows) {
+		t.Errorf("dry run changed the saved rows from revision %d to %d: %v", revision, rev, err)
+	}
+	if got, err := db.ReadLeaseCheckpoint(); err != nil || !reflect.DeepEqual(got, clock) {
+		t.Errorf("dry run changed the saved clock from %+v to %+v: %v", clock, got, err)
+	}
 
 	for name, id := range ids {
 		c := candidate(t, o, id)
@@ -442,11 +455,8 @@ func blockedElements(t *testing.T, dir string) int {
 func TestKernelLiveOwnerConvergesAfterAKillInsideTheEngine(t *testing.T) {
 	ns := kernelNamespace(t)
 	dir := t.TempDir()
-	e, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true, IPv6: true}, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = e.Apply(); err != nil {
+	e, _ := firewallEngine(t, &firewall.FirewallConfig{Enabled: true, IPv6: true}, dir)
+	if err := e.Apply(); err != nil {
 		t.Fatal(err)
 	}
 	engine := &kernelEngine{Engine: e, calls: map[string]int{}}
@@ -555,4 +565,19 @@ func TestKernelLiveOwnerConvergesAfterAKillInsideTheEngine(t *testing.T) {
 	if n := blockedElements(t, dir); n != 0 {
 		t.Fatalf("the kernel still holds %d blocked elements past their lifetime", n)
 	}
+}
+
+// firewallEngine builds an engine on a database of its own below statePath.
+func firewallEngine(t *testing.T, cfg *firewall.FirewallConfig, statePath string) (*firewall.Engine, *store.FirewallDB) {
+	t.Helper()
+	db, _, err := store.OpenFirewall(statePath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	e, err := firewall.NewEngine(cfg, statePath, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e, db
 }

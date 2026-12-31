@@ -247,6 +247,10 @@ Tokens for live BPF monitors appear only in the daemon's `GET /api/v1/capabiliti
 
 The sections below describe the other lines doctor prints.
 
+#### `firewall copy for older versions`
+
+Doctor warns when an older version could read outdated lists or an outdated firewall clock. This can happen even with firewall management off. Check free space and permissions in the firewall directory. See [The copy for older versions](firewall.md#the-copy-for-older-versions).
+
 #### `web server sites`
 
 On hosts without a panel, doctor reads the configuration of the running Apache and Nginx servers and says how many site directories CSM found. Directories from `account_roots` count too. A pattern that matches nothing does not.
@@ -465,7 +469,7 @@ Review logs and store data for older credentials, embedded backups, account name
 | Command | Description |
 |---------|-------------|
 | `csm backup <path>` | Bundle `csm.yaml`, `/etc/csm/conf.d/`, the state directory and the antispam learning directory into a tar.gz at `<path>`. The daemon must be stopped. |
-| `csm restore <archive> [--force]` | Validate and stage the complete archive, then atomically replace the live `csm.yaml`, `conf.d`, state directory and antispam learning directory. Stop the daemon first. |
+| `csm restore <archive> [--force]` | Validate and stage the archive, then replace the included configuration, state and antispam learning data. Stop the daemon first. |
 
 `csm store export` / `csm store import` (below) is the lower-level alternative: tar+zstd, sha256-verified, finer-grained `--only=` flags. `csm backup`/`restore` is the convenience wrapper most operators want.
 
@@ -473,7 +477,8 @@ Review logs and store data for older credentials, embedded backups, account name
 
 - It omits runtime lock files, in-progress export staging, and unconfirmed firewall rollback artifacts.
 - It omits extra copies of the state database, including renamed copies and temporary snapshots in subdirectories. A database file it cannot read cleanly is also left out, with a warning on stderr. `csm store export` and support bundles omit them too.
-- It copies the firewall journal behind `csm action show` and `undo` without changing the original. The copy marks unfinished changes as superseded and clears pending audits. A damaged journal is left out with a warning on stderr. Other copy errors fail the backup. `csm store export` does the same.
+- Backup and store export take a snapshot of the firewall database, including the saved lists, clock and action history. They mark unfinished actions as superseded and clear pending audits in the snapshot. Backup also keeps newer lists or a clock written by an older version.
+- Damaged rows, an invalid saved clock or an unsupported database format stop the backup. If the offline backup cannot read the journal structure, it can omit the database with a warning and keep just the files for older versions. Check the warning before relying on the archive. For damage, start CSM to recover the lists, review the [firewall alert](firewall.md#the-saved-lists-cannot-be-read), stop it and repeat the backup.
 - It follows a state, `conf.d` or learning directory that is itself a symlink. Inside those directories it skips symlinks with a warning on stderr. A symlink in place of the firewall directory or its journal stops the backup or export.
 - It verifies both the control socket and the state lock before reading data.
 
@@ -481,8 +486,9 @@ Review logs and store data for older credentials, embedded backups, account name
 
 - It refuses a running or starting daemon.
 - It stages all data beside its destination before replacement, so validation failures leave the live installation unchanged.
-- Restore and store import also close unfinished changes and clear pending audits in older archives. They refuse a damaged journal before replacing any files if the journal would be restored.
-- It rolls back failed replacements and removes stale state entries.
+- Restore and full store import check the archived firewall data, close unfinished actions and clear pending audits. They accept lists from an older version, including changes it saved after a downgrade.
+- If an archive has lists but no clock, CSM keeps the host's clock. An archive without saved lists leaves the host's firewall files alone if it has saved lists or a clock. Even a deliberately emptied list counts. On a host that has saved neither, restore can replace the action history alone.
+- Restore removes stale state entries and tries to undo failed replacements. After an interruption, CSM finishes pending state replacements on the next start.
 - It moves the antispam learning directory it replaces aside instead of deleting it. Restored learning state holds new reports until the daemon has run with learning disabled outside observe mode. See [Antispam](antispam.md#teaching-and-correcting-learning).
 
 Backup and restore use the state lock to exclude daemon access.
@@ -526,8 +532,7 @@ Once this host's admission ledger has started live, restore and `csm store impor
 
 | Case | Result |
 |------|--------|
-| `--only=baseline`, and the archive carries the firewall state | Refused too, because it puts that file beside the newer ledger. |
-| `--only=firewall` | Not refused. |
+| `--only=baseline` | Not refused. It leaves the ledger and the firewall state alone. |
 | The archive's clock is later than the present, because it was made while the system clock ran ahead | Refused too. |
 | The host ledger never started live, or the host has none | Not subject to this comparison. |
 | This build cannot read the host ledger, including a truncated database | Not refused, so a restore can repair it. |
@@ -536,21 +541,15 @@ Pass `--force` to either command to bypass this comparison.
 
 ### Damaged databases
 
-Backup, export, import and restore check snapshots of the main state database before using them. They refuse a damaged snapshot, including one with leaked pages. The separate firewall journal tolerates leaked pages.
+Backup, export, import and restore check snapshots of the main state database before using them. They refuse a damaged snapshot, including one with leaked pages. The firewall database tolerates leaked pages.
 
-Two operations also check the live database:
-
-- `csm store import --only=firewall` checks the live database.
-- When an archive contains antispam learning and omits state, restore checks the staged copy of the live database before replacing any files.
-
-Both refuse a damaged database or a broken database symlink, and accept leaked pages in the live database.
+When an archive contains antispam learning and omits state, restore also checks the staged copy of the live database before replacing any files. It refuses a damaged database or a broken database symlink, and accepts leaked pages in the live database.
 
 ### Store import format checks
 
 - `csm store import` rejects archives that place `csm.db` among state files. The database belongs only in `bbolt.snapshot`.
-- A baseline import carrying `firewall/state.json` also verifies the snapshot's checksum when the manifest provides one.
 - `--force` does not bypass either format or checksum validation.
-- Baseline imports without firewall state still ignore the unused snapshot.
+- Baseline imports ignore the unused snapshot.
 
 ## Hardening
 
@@ -786,13 +785,18 @@ Shields before 2.2.0 let any account switch the Shield off with a `.csm-shield-d
 
 | Command | Description |
 |---------|-------------|
-| `csm store compact` | Reclaim unused space in the bbolt state file (atomic rename over the live DB). Requires the daemon to be stopped (`systemctl stop csm`) because bbolt holds an exclusive file lock while running. |
-| `csm store compact --preview` | Snapshot into a temp file next to the live DB and print src/dst sizes without replacing anything. Use to estimate reclaim before scheduling a maintenance window. |
+| `csm store compact` | Reclaim unused space in the state and firewall databases (atomic rename over the live files). Requires the daemon to be stopped (`systemctl stop csm`) because bbolt holds an exclusive file lock while running. |
+| `csm store compact --preview` | Stop CSM first. Print the sizes before and after compaction and leave a preview file beside each database. The live files stay in place. |
 | `csm store export <path>` | Write a tar+zstd backup containing the bbolt store, the state directory, and the signature-rules cache. Daemon must be running. See [Store export](#store-export). |
 | `csm store import <path>` | Restore from a backup archive. Daemon must be stopped. Default restores everything. See [Store import flags](#store-import-flags). |
 | `csm store reset-bot-verify` | Drop cached bot PTR verification results and missing-PTR records so the next scan re-runs reverse DNS checks. Requires the daemon to be stopped because bbolt holds an exclusive file lock while running. |
 | `csm store reset-clock` | Print the saved admission clock beside the system time. Add `--confirm` to set the saved clock back, and `--force` on a host without time sync. Requires the daemon to be stopped. See [Resetting the saved clock](#resetting-the-saved-clock). |
+| `csm store prepare-downgrade` | Stop CSM first. Refresh and verify the lists and saved clock for older versions. Exit 0 can also mean there is no database or only a recovery copy is available. Read the message before proceeding. On exit 1, correct the error and retry. See [Rollback to an older version](installation.md#rollback-to-an-older-version). |
 | `csm export --since <when>` | Dump audit-log events for SIEM backfill. Daemon must be running. See [Audit export](#audit-export). |
+
+### State compaction
+
+At startup CSM uses the saved free list to decide whether to compact the state database. If the list is missing, CSM checks the database before counting unused pages. Both automatic and manual compaction check the full database before writing a replacement or preview. If CSM finds damage, it leaves both files alone.
 
 ### Resetting the saved clock
 
@@ -818,18 +822,21 @@ systemctl start csm
 
 `csm store export` omits private in-progress staging files and unconfirmed firewall rollback artifacts. A sibling `<path>.sha256` companion file holds the archive hash for verification.
 
+Choose a private destination outside the state and rules directories. CSM writes the archive and checksum to new files so anyone holding the old files open cannot read the new backup.
+
+Leave room on the state volume for temporary database copies, even when the backup goes to a network share. CSM keeps the copies together in a private directory beside the database. After an interruption, CSM removes them the next time it opens the store. It leaves loose files and directories with unrelated contents alone. CSM logs cleanup errors and still opens the store.
+
 ### Store import flags
 
 | Flag | Effect |
 |------|--------|
-| `--only=baseline` | Restores state files, including file hashes and saved firewall state. Skips the main database and signature cache. |
-| `--only=firewall` | Merges the firewall buckets into the existing bbolt in one transaction. |
+| `--only=baseline` | Restores state files such as the baseline file hashes. Leaves the databases, the saved blocks and allows, and the signature cache alone. |
 | `--force-platform-mismatch` | Allows restoring an archive captured on a different OS / panel / web server. |
 | `--force` | Allows an admission ledger behind this host's live one (see Backup & restore). |
 
-The action history in `firewall/firewall.db` moves with `firewall/state.json`. Full and baseline imports that replace the saved state also replace its history, or remove the old history if the archive has none. Without the saved state, both files stay untouched. Import skips other entries that point to either destination, including copies in the signature cache.
+A full import replaces the main database and any archived firewall lists together. An archive without saved lists leaves the host's firewall files alone. An older archive with lists but no firewall database restores those lists without action history. If the import is interrupted, the next start finishes the pending replacements. Import skips other entries that point to either database, including copies in the signature cache.
 
-`--only=firewall` leaves both files untouched. It merges the firewall buckets in the main database. A firewall state snapshot there replaces the target's as a whole. The merge refuses a snapshot it cannot read on either side.
+`--only=firewall` is refused. It would separate the blocks from the record of how they were made. Use a full import.
 
 ### Audit export
 

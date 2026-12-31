@@ -79,6 +79,7 @@ var bucketNames = []string{
 type DB struct {
 	bolt          *bolt.DB
 	path          string
+	snapshotDir   string
 	legacyGeoKeys map[string][]string // immutable after Open
 
 	modSecFlushMu    sync.Mutex // one write of the pending hits at a time; taken first
@@ -144,12 +145,26 @@ func Open(statePath string) (*DB, error) {
 		return nil, fmt.Errorf("creating state dir: %w", err)
 	}
 
-	bdb, err := bolt.Open(dbPath, 0600, &bolt.Options{Timeout: 5 * time.Second})
+	// A directory link can change while waiting for the lock or before
+	// an export. Use the same resolved parent for the lock and the copies.
+	snapshotDir, cleanupErr := firewallStateKey(filepath.Dir(dbPath))
+	lockPath := dbPath
+	if cleanupErr == nil {
+		lockPath = filepath.Join(snapshotDir, "csm.db")
+	}
+	bdb, err := bolt.Open(lockPath, 0600, &bolt.Options{Timeout: 5 * time.Second})
 	if err != nil {
 		return nil, fmt.Errorf("opening bbolt: %w", err)
 	}
+	// The lock on csm.db proves that no export is still using these.
+	if cleanupErr == nil {
+		cleanupErr = removeExportSnapshots(snapshotDir)
+	}
+	if cleanupErr != nil {
+		fmt.Fprintf(os.Stderr, "store: removing interrupted export snapshots: %v\n", cleanupErr)
+	}
 
-	db := &DB{bolt: bdb, path: dbPath}
+	db := &DB{bolt: bdb, path: dbPath, snapshotDir: snapshotDir}
 	// Create all buckets
 	err = bdb.Update(func(tx *bolt.Tx) error {
 		// No time-index buckets means this database cannot contain legacy

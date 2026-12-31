@@ -211,7 +211,7 @@ func TestStoreResetClockFailures(t *testing.T) {
 	}
 
 	// The ledger moved, the firewall did not.
-	if err = firewall.PrepareClockReset(dir, back, at.Add(back)); err != nil {
+	if err = firewall.PrepareClockReset(dir, nil, back, at.Add(back)); err != nil {
 		t.Fatal(err)
 	}
 	db, err := store.Open(dir)
@@ -311,6 +311,74 @@ func TestStoreResetClockPreviewDoesNotCreateDatabase(t *testing.T) {
 	}
 }
 
+// A host whose rows are in the database: they move there with the clock, and
+// the files older versions read follow.
+func TestStoreResetClockMovesTheDatabase(t *testing.T) {
+	recordActions(t)
+	at := time.Now().Round(0).UTC()
+	const back = 48 * time.Hour
+	dir := aheadState(t, at, back)
+	open := func() *store.FirewallDB {
+		db, _, err := store.OpenFirewall(dir, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	db := open()
+	if err := errors.Join(db.SaveLeaseCheckpoint(firewall.LeaseCheckpoint{Lease: at.Add(back), BootID: resetClockBoot, SinceBoot: time.Minute}), db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	read := func() (admission.ClockReading, error) {
+		return admission.ClockReading{Wall: at, BootID: resetClockBoot, SinceBoot: time.Hour}, nil
+	}
+	if res, err := runStoreResetClock(dir, true, false, read, clockIsSynchronized); err != nil || !res.Done {
+		t.Fatalf("reset = %+v, %v", res, err)
+	}
+	if got := blockExpiry(t, dir); !got.Equal(at.Add(time.Hour)) {
+		t.Fatalf("the copy's block ends %v", got)
+	}
+	db = open()
+	defer func() { _ = db.Close() }()
+	rows, _, err := db.ReadFirewallState()
+	if err != nil || !rows.Blocked[0].ExpiresAt.Equal(at.Add(time.Hour)) {
+		t.Fatalf("rows = %+v, %v", rows, err)
+	}
+	if ck, err := db.ReadLeaseCheckpoint(); err != nil || ck == nil || !ck.Lease.Equal(at) {
+		t.Fatalf("clock = %+v, %v", ck, err)
+	}
+}
+
+// Damage is left to the daemon, which reports it.
+func TestStoreResetClockLeavesDamageToTheDaemon(t *testing.T) {
+	recordActions(t)
+	at := time.Now().Round(0).UTC()
+	dir := aheadState(t, at, time.Hour)
+	db, _, err := store.OpenFirewall(dir, nil)
+	if err == nil {
+		err = db.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(dir, "firewall", "state.json")
+	if err = os.WriteFile(broken, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := func() (admission.ClockReading, error) {
+		return admission.ClockReading{Wall: at, BootID: resetClockBoot, SinceBoot: time.Hour}, nil
+	}
+	if _, err = runStoreResetClock(dir, true, false, read, clockIsSynchronized); err == nil || !strings.Contains(err.Error(), "start CSM once") {
+		t.Fatalf("reset over a damaged file = %v", err)
+	}
+	if data, err := os.ReadFile(broken); err != nil || string(data) != "{" {
+		t.Fatalf("the damaged file was touched: %q, %v", data, err)
+	}
+	if got := savedAdmissionClock(t, dir); !got.Equal(at.Add(time.Hour)) {
+		t.Fatalf("the refused reset moved the clock to %v", got)
+	}
+}
+
 // Run the daemon's once-only store initialisation in a separate process.
 // By its first tick the time before the reset may already have passed.
 func TestDaemonFinishesClockResetBeforeAdmission(t *testing.T) {
@@ -326,7 +394,7 @@ func TestDaemonFinishesClockResetBeforeAdmission(t *testing.T) {
 	}
 	at := time.Now().UTC().Add(-2 * time.Hour)
 	dir := aheadState(t, at, time.Hour)
-	if err := firewall.PrepareClockReset(dir, time.Hour, at.Add(time.Hour)); err != nil {
+	if err := firewall.PrepareClockReset(dir, nil, time.Hour, at.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	db, err := store.Open(dir)
@@ -380,5 +448,51 @@ func TestStoreResetClockUsesGlobalConfigPaths(t *testing.T) {
 	out, err = cmd.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "not behind") || !strings.Contains(string(out), savedAdmissionClock(t, past).Format(time.RFC3339)) || !strings.Contains(string(out), "system clock:") {
 		t.Fatalf("preview with a past clock in the drop-in: %v: %s", err, out)
+	}
+}
+
+func TestStoreResetClockKeepsMarkerUntilLedgerCanBeChecked(t *testing.T) {
+	recordActions(t)
+	at := time.Now().UTC().Round(0)
+	const back = time.Hour
+	dir := aheadState(t, at, back)
+	read := func() (admission.ClockReading, error) { return admission.ClockReading{Wall: at}, nil }
+	result, err := runStoreResetClock(dir, true, false, read, clockIsSynchronized)
+	if err == nil || result.Done {
+		t.Fatalf("malformed clock reading applied: %+v, %v", result, err)
+	}
+	if pending, err := firewall.ClockResetPending(dir); err != nil || !pending {
+		t.Fatalf("missing marker after a failed ledger write: %t, %v", pending, err)
+	}
+	if _, err := runStoreResetClock(dir, false, false, read, clockIsSynchronized); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := firewall.ClockResetPending(dir); err != nil || pending {
+		t.Fatalf("did not abandon uncommitted reset: %t, %v", pending, err)
+	}
+	if !savedAdmissionClock(t, dir).Equal(at.Add(back)) || !blockExpiry(t, dir).Equal(at.Add(back+time.Hour)) {
+		t.Fatal("failed ledger write moved the saved clock or expiry")
+	}
+}
+
+func TestStoreResetClockRefusesLinkedMissingFirewall(t *testing.T) {
+	recordActions(t)
+	at := time.Now().Round(0).UTC()
+	dir := aheadState(t, at, time.Hour)
+	fw := filepath.Join(dir, "firewall")
+	if err := os.Rename(fw, fw+".original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fw+".missing", fw); err != nil {
+		t.Fatal(err)
+	}
+	read := func() (admission.ClockReading, error) {
+		return admission.ClockReading{Wall: at, BootID: resetClockBoot, SinceBoot: time.Hour}, nil
+	}
+	if res, err := runStoreResetClock(dir, true, false, read, clockIsSynchronized); err == nil || res.Done {
+		t.Errorf("reset with unavailable firewall: %+v, %v", res, err)
+	}
+	if got := savedAdmissionClock(t, dir); !got.Equal(at.Add(time.Hour)) {
+		t.Errorf("ledger moved to %v", got)
 	}
 }

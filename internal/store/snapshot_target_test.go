@@ -22,22 +22,6 @@ func TestLedgerGuardRejectsLeakedArchivePages(t *testing.T) {
 	}
 }
 
-func TestFirewallImportRefusesDanglingTarget(t *testing.T) {
-	snapshot := filepath.Join(t.TempDir(), "snapshot.db")
-	writeSnapshot(t, snapshot, false)
-	state := t.TempDir()
-	missing := filepath.Join(t.TempDir(), "missing.db")
-	if err := os.Symlink(missing, filepath.Join(state, "csm.db")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mergeFirewallBucketsFromSnapshot(snapshot, state); err == nil {
-		t.Error("firewall import accepted a dangling database link")
-	}
-	if _, err := os.Stat(missing); !os.IsNotExist(err) {
-		t.Fatalf("stat after refusal = %v, want absent database", err)
-	}
-}
-
 // bbolt needs a full first metadata probe to discover a custom page size.
 // An initial file with tiny pages has a valid checksum but cannot be reopened.
 func TestVerifyDatabaseRequiresReadableMetadata(t *testing.T) {

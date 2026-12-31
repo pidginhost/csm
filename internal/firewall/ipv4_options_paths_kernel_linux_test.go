@@ -110,7 +110,7 @@ func optionsChainPackets(t *testing.T, conn *nftables.Conn, chain *nftables.Chai
 func TestKernelIPv4OptionsFragmentsAndAccepts(t *testing.T) {
 	isolatedFirewallNamespace(t)
 	kernelLoopbackUp(t)
-	e, err := NewEngine(&FirewallConfig{Enabled: true, DropIPv4Options: true}, t.TempDir())
+	e, err := newFileStoreEngine(&FirewallConfig{Enabled: true, DropIPv4Options: true}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

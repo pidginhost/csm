@@ -83,3 +83,23 @@ func TestUnverifiedFirewallRowsOverrideLegacyBlocks(t *testing.T) {
 		})
 	}
 }
+
+func TestUnreadableRowsDoNotMuteAlerts(t *testing.T) {
+	prev := BlockedIPsFunc
+	t.Cleanup(func() { BlockedIPsFunc = prev })
+	BlockedIPsFunc = func() map[string]bool { return map[string]bool{"192.0.2.61": true} }
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "firewall"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{
+		"firewall/state.json": "{",
+		"blocked_ips.json":    `{"ips":[{"ip":"192.0.2.62"}]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	findings := []Finding{{Check: "ip_reputation", SourceIP: "192.0.2.61", Severity: Critical}, {Check: "ip_reputation", SourceIP: "192.0.2.62", Severity: Critical}}
+	assertSplit(t, &config.Config{StatePath: dir}, findings, findings, nil)
+}

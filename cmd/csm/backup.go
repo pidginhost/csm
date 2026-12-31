@@ -12,21 +12,16 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/antispam"
+	"github.com/pidginhost/csm/internal/safepath"
 	csmstore "github.com/pidginhost/csm/internal/store"
+	"golang.org/x/sys/unix"
 )
 
 const daemonStateLockFileName = "csm.lock"
 
-var daemonStateTransientPaths = []string{
-	"firewall/confirm_pending",
-	"firewall/rollback.nft",
-	"firewall/rollback.nft.state.json",
-	"firewall/rollback.nft.config.json",
-	"firewall/rollback.sh",
-	// Where this host's logs were read to: nothing on another host, and old
-	// lines again after a later restore on this one.
-	"log-positions",
-}
+// Where this host's logs were read to: nothing on another host, and old
+// lines again after a later restore on this one.
+var daemonStateTransientPaths = append([]string{"log-positions"}, csmstore.TransientStatePaths...)
 
 var errBackupDaemonLive = errors.New("daemon is running; stop it first (systemctl stop csm)")
 
@@ -144,24 +139,35 @@ func WriteBackupArchive(out string, src BackupSources) (err error) {
 				_ = os.Remove(stateDBSnapshot)
 			}()
 		}
-		journalCopy := tmpPath + ".journal"
-		hasJournal, journalErr := csmstore.CopyFirewallJournal(src.StateDir, journalCopy, func(size int64) error {
+		stage := tmpPath + ".journal"
+		// #nosec G703 -- a fixed suffix on the private temporary file created above.
+		if err := os.Mkdir(stage, 0o700); err != nil {
+			return fmt.Errorf("copying the firewall state: %w", err)
+		}
+		defer func() {
+			// #nosec G703 -- a fixed suffix on the private temporary file created above.
+			_ = os.RemoveAll(stage)
+		}()
+		firewallCopy := filepath.Join(stage, "firewall")
+		// #nosec G703 -- fixed child of the private directory just created beside the archive.
+		if err := os.Mkdir(firewallCopy, 0o700); err != nil {
+			return err
+		}
+		if err := csmstore.CopyFirewallFiles(src.StateDir, firewallCopy, func(size int64) error {
 			if size > maxBytes {
 				return errBackupSizeLimit
 			}
 			return requireBackupSpace(filepath.Dir(outAbs), size)
-		})
-		if (hasJournal || journalErr != nil) && !errors.Is(journalErr, os.ErrExist) {
-			defer func() {
-				// #nosec G703 -- a fixed suffix on the private temporary file created above.
-				_ = os.Remove(journalCopy)
-			}()
+		}); err != nil {
+			return fmt.Errorf("copying the firewall state: %w", err)
 		}
-		if journalErr != nil {
-			return fmt.Errorf("copying the firewall journal: %w", journalErr)
+		if err := csmstore.SettleArchiveFirewall(stage, stateDBSnapshot); err != nil {
+			return fmt.Errorf("checking the firewall snapshot: %w", err)
 		}
-		skip := append([]string{"csm.db", csmstore.FirewallJournalPath, daemonStateLockFileName, "exports"}, daemonStateTransientPaths...)
-		exclude = append(exclude, journalCopy)
+		skip := append([]string{"csm.db", "firewall/clock_reset.json", daemonStateLockFileName, "exports"}, daemonStateTransientPaths...)
+		for _, name := range csmstore.FirewallFiles {
+			skip = append(skip, "firewall/"+name)
+		}
 		if stateDBSnapshot != "" {
 			exclude = append(exclude, stateDBSnapshot)
 		}
@@ -173,8 +179,8 @@ func WriteBackupArchive(out string, src BackupSources) (err error) {
 				return err
 			}
 		}
-		if hasJournal {
-			if err := addFile(tw, journalCopy, "state/"+csmstore.FirewallJournalPath); err != nil {
+		for _, name := range csmstore.FirewallFiles {
+			if err := addFile(tw, filepath.Join(firewallCopy, name), "state/firewall/"+name); err != nil && !os.IsNotExist(err) {
 				return err
 			}
 		}
@@ -214,11 +220,16 @@ func WriteBackupArchive(out string, src BackupSources) (err error) {
 // state directory, and the snapshot is a private temporary file this
 // function creates under tempDir.
 func disarmedStateDBSnapshot(srcPath, tempDir string, maxBytes int64) (_ string, err error) {
-	in, err := os.Open(srcPath)
+	in, err := os.OpenFile(srcPath, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = in.Close() }()
+	// A byte copy is only consistent while no bbolt writer has the file.
+	// #nosec G115 -- an open descriptor fits in int.
+	if err = unix.Flock(int(in.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
+		return "", fmt.Errorf("locking the state database for backup: %w", err)
+	}
 	info, err := in.Stat()
 	if err != nil {
 		return "", err
@@ -304,9 +315,9 @@ func addDir(tw *tar.Writer, dir, prefix string, excludePaths []string, skipRelPa
 	// Walk does not descend into a root that is a link.
 	resolved, err := filepath.EvalSymlinks(dir)
 	if err != nil {
-		if _, linkErr := os.Lstat(dir); linkErr == nil {
+		if exists, rootErr := safepath.DirExists(dir); rootErr != nil || exists {
 			// Callers skip a missing source, not one whose volume is not mounted.
-			return fmt.Errorf("backup source %s cannot be followed: %v", dir, err)
+			return fmt.Errorf("backup source %s cannot be followed: %v", dir, errors.Join(err, rootErr))
 		}
 		return err
 	}
@@ -334,6 +345,9 @@ func addDir(tw *tar.Writer, dir, prefix string, excludePaths []string, skipRelPa
 		}
 	}
 	return filepath.Walk(dir, func(filePath string, info os.FileInfo, err error) error {
+		if errors.Is(err, os.ErrNotExist) && filePath != dir {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -342,7 +356,7 @@ func addDir(tw *tar.Writer, dir, prefix string, excludePaths []string, skipRelPa
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if skip[rel] || csmstore.IsStateDBLeftover(rel) {
+		if skip[rel] || csmstore.IsStateDBLeftover(path.Join(prefix, rel)) {
 			if info.IsDir() {
 				return filepath.SkipDir
 			}
@@ -363,7 +377,10 @@ func addDir(tw *tar.Writer, dir, prefix string, excludePaths []string, skipRelPa
 				return nil
 			}
 		}
-		return addFile(tw, filePath, path.Join(prefix, rel))
+		if err := addFile(tw, filePath, path.Join(prefix, rel)); !os.IsNotExist(err) {
+			return err
+		}
+		return nil
 	})
 }
 
@@ -373,6 +390,9 @@ func writeBackupArchiveGuarded(out string, src BackupSources) error {
 	}
 	stateLock, err := acquireStoppedDaemonStateLock(src.StateDir)
 	if err != nil {
+		if !errors.Is(err, errRestoreDaemonLive) {
+			return err
+		}
 		return fmt.Errorf("%w: %v", errBackupDaemonLive, err)
 	}
 	if stateLock != nil {

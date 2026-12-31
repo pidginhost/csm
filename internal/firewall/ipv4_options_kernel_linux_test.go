@@ -91,7 +91,7 @@ func TestKernelDropsIPv4TCPWithOptions(t *testing.T) {
 	addr := ln.Addr().String()
 
 	cfg := &FirewallConfig{Enabled: true, DropIPv4Options: true}
-	e, err := NewEngine(cfg, t.TempDir())
+	e, err := newFileStoreEngine(cfg, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

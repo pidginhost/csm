@@ -25,9 +25,20 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - `csm disable --php-shield` now reports an error when a drop-in file still enables PHP Shield. Set it to false in that file.
 - Dry run now also previews file, process, permission, WP-Cron and database responses instead of making the change. To keep them active, set `auto_response.dry_run: false` and reload.
 - CSM warns when a firewall change or restart took effect but its log record is still pending.
+- A downgrade now checks that the older version keeps your blocks and allows. For package downgrades, stop CSM and run `csm store prepare-downgrade` first.
+- If an automatic rollback cannot keep your blocks and allows, CSM stays stopped, its firewall rules stay active and it prints what to run.
+- `csm store import --only=baseline` no longer changes blocks and allows, and `--only=firewall` is refused. Use a full import to restore them.
+- Stop CSM before editing its saved blocks and allows by hand. A running CSM overwrites the edit.
 
 ### Fixed
 
+- After an interrupted export, CSM reclaims temporary database copies at startup and leaves similarly named files alone.
+- Compaction now leaves the state database and any previous preview untouched when it finds damage.
+- A clean stop preserves the latest firewall changes for older versions, and CSM warns if the lists or clock fall behind.
+- Backups and interrupted restores keep firewall blocks, allows and expiry times together with the matching admission history.
+- A firewall change in progress can no longer overwrite the blocks and allows restored by a rollback.
+- Damaged firewall data no longer means starting without blocks and allows when CSM can restore them from its copy. A critical alert says so.
+- Backups and restores stop if the firewall database contains damaged address lists, an invalid clock or an unsupported format.
 - Older WordPress plugin findings now clear when their site checks clean, even if CSM cannot read another site.
 - One domain name that CSM cannot decode no longer keeps fixed findings listed on every account, and the scan warning now names the domain.
 - In dry run, the action log lists each package permission fix once a day instead of at every scan.
@@ -55,6 +66,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- Standalone upgrades no longer wait for or stop unrelated programs that look like the CSM daemon.
+- Exports leave your previous backup and saved state intact if the destination is unsafe or the archive cannot be built.
 - Nginx configuration errors in CSM no longer expose directive values.
 - After a restart, old mail no longer triggers another suspension, and new abuse still counts after a clock change or a release outside CSM.
 - CSM now checks the address of a served WordPress site even when an unused copy shares its database.

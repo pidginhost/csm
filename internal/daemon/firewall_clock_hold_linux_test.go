@@ -126,8 +126,16 @@ func TestFirewallStartupSettlesRowsOfAnEarlierHold(t *testing.T) {
 	settled("at the start")
 
 	confirmFile, rollbackFile, legacyRollbackFile := firewallRollbackFiles(d.cfg.StatePath)
-	writeStartupRows(t, state, marked)
-	if err := applyFirewallDeadman(confirmFile, rollbackFile, legacyRollbackFile, time.Hour, func() error { return errors.New("fixture apply failure") }); err == nil {
+	saveRows(t, d.fwJournal.db, firewall.FirewallState{Blocked: marked})
+	if err := applyFirewallDeadman(confirmFile, rollbackFile, legacyRollbackFile, time.Hour, func() error {
+		raw := mustRead(t, firewallStateSnapshotPath(rollbackFile))
+		snapshot, _, err := firewall.DecodeStateFile(raw)
+		if err != nil || len(snapshot.Blocked) != 1 || snapshot.Blocked[0].Held != marked[0].Held {
+			t.Errorf("rollback did not capture the held row: %+v, %v", snapshot, err)
+		}
+		saveRows(t, d.fwJournal.db, firewall.FirewallState{})
+		return errors.New("fixture apply failure")
+	}); err == nil {
 		t.Fatal("a failed apply reported success")
 	}
 	settled("after a rollback")
@@ -165,6 +173,62 @@ func TestFirewallStartupRetriesClockSettlementBeforeApply(t *testing.T) {
 	rows := readStartupRows(t, state)
 	if len(rows) != 1 || !rows[0].Held.At.IsZero() || rows[0].ExpiresAt.Sub(floor.Add(time.Hour)).Abs() > time.Minute {
 		t.Fatalf("restored blocks after a failed clock read = %+v, want one hour after %v", rows, floor)
+	}
+}
+
+type failingRowReads struct {
+	firewall.StateStore
+	remaining int
+}
+
+func (s *failingRowReads) ReadFirewallState() (firewall.FirewallState, uint64, error) {
+	if s.remaining > 0 {
+		s.remaining--
+		return firewall.FirewallState{}, 0, errRowsFault
+	}
+	return s.StateStore.ReadFirewallState()
+}
+
+func TestFirewallStartupRetriesHeldRowReadBeforeExpiry(t *testing.T) {
+	t.Run("second read", func(t *testing.T) { startupHeldRowReads(t, 1, 1) })
+	t.Run("second attempt", func(t *testing.T) { startupHeldRowReads(t, 2, 2) })
+}
+
+func startupHeldRowReads(t *testing.T, failures, wantAttempts int) {
+	t.Helper()
+	unproven := false
+	attempts, applies := 0, 0
+	d, state, start := gatedFirewall(t, &unproven, func(ops *firewallStartupOps) {
+		ops.delays = []time.Duration{0}
+		ops.clockHold = func() (time.Time, bool) { return time.Time{}, false }
+		ops.newEngine = func(cfg *firewall.FirewallConfig, path string, rows firewall.StateStore) (*firewall.Engine, error) {
+			attempts++
+			if attempts == 1 {
+				rows = &failingRowReads{StateStore: rows, remaining: failures}
+			}
+			return firewall.NewEngine(cfg, path, rows)
+		}
+		ops.apply = func(e *firewall.Engine) error {
+			applies++
+			if !e.IsBlocked("192.0.2.75") {
+				t.Error("attempted to restore without the held block")
+			}
+			return nil
+		}
+	})
+	at := time.Now().Add(-3 * time.Hour).UTC().Round(0)
+	writeStartupRows(t, state, []firewall.BlockedEntry{{
+		IP: "192.0.2.75", BlockedAt: at, ExpiresAt: at.Add(time.Hour),
+		Held: firewall.HeldStamp{At: at, Until: at.Add(time.Hour)},
+	}})
+	start()
+	if attempts != wantAttempts || applies != 1 {
+		t.Errorf("startup took %d attempts and %d applies", attempts, applies)
+	}
+	rows, _, err := d.fwJournal.db.ReadFirewallState()
+	if err != nil || len(rows.Blocked) != 1 || !rows.Blocked[0].Held.At.IsZero() ||
+		(time.Until(rows.Blocked[0].ExpiresAt)-time.Hour).Abs() > time.Minute || !d.fwEngine.IsBlocked("192.0.2.75") {
+		t.Fatalf("held row after a passing read error: %+v, %v", rows, err)
 	}
 }
 

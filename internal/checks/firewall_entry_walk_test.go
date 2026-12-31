@@ -15,7 +15,7 @@ func TestFirewallMutationCoverage(t *testing.T) {
 		recordJournal: {"Apply", "RestoreRuleset"},
 		recordLedger:  {"ApplyBlockBatch", "LiftBlockActions", "MarkBlockActionsUnverified", "RetireBlockActions"},
 		recordExpiry:  {"CleanExpiredAllows", "CleanExpiredSubnets"},
-		recordStartup: {"FinishClockReset", "ReleaseClock", "RemoveBlockActionRows", "RetimeBlocks", "SettleHeldRows"},
+		recordStartup: {"FinishClockReset", "FinishClockResetFromCopies", "ReleaseClock", "RemoveBlockActionRows", "RetimeBlocks", "SettleHeldRows"},
 		recordRefresh: {"RefreshChangedCountrySets", "RefreshCountrySets", "RefreshDOSExemptSets", "UpdateCloudflareSet"},
 	}
 	for recorder, names := range groups {
@@ -150,7 +150,7 @@ func raw() { socket, _ := netlink.Dial(unix.NETLINK_NETFILTER, nil); socket.Exec
 func message() { issue(unix.NFT_MSG_DELRULE) }
 func rollback() { restoreFirewallStateSnapshot(path) }
 func replay() { restoreFirewallKernel(path, cmd) }
-func archive() { restoreFirewallFiles(stage, path, true) }
+func archive() { store.SaveReplaceList(path, steps) }
 `
 	if err := os.WriteFile(filepath.Join(root, file), []byte(source), 0o600); err != nil {
 		t.Fatal(err)
@@ -160,7 +160,7 @@ func archive() { restoreFirewallFiles(stage, path, true) }
 		"replace": firewallStateRef, "remove": firewallStateRef, "swap": firewallStateRef, "restore": nftCommandRef,
 		"queue": "SetDeleteElements", "raw": "NETLINK_NETFILTER", "message": "NFT_MSG_DELRULE",
 		"flush":    "Flush",
-		"rollback": "restoreFirewallStateSnapshot", "replay": "restoreFirewallKernel", "archive": "restoreFirewallFiles",
+		"rollback": "restoreFirewallStateSnapshot", "replay": "restoreFirewallKernel", "archive": "SaveReplaceList",
 	} {
 		if got := sites[file+":"+name]; !slices.Equal(got, []string{want}) {
 			t.Errorf("%s references %v, want %s", name, got, want)
@@ -249,6 +249,8 @@ func TestFirewallRecorderBoundaries(t *testing.T) {
 		{gate, siteFunnel, "SetAddElements", false},
 		{gate, siteFunnel, "restoreFirewallKernel", false},
 		{"internal/daemon/control_firewall_batch.go:ControlListener.handleFirewallRestart", siteManual, nftCommandRef, false},
+		{"cmd/csm/restore.go:commitBackupRestore", siteManual, "SaveReplaceList", true},
+		{"cmd/csm/restore.go:commitBackupRestore", siteCleanup, "SaveReplaceList", false},
 	} {
 		if got := firewallRecorderSite(tc.site, tc.class, tc.method); got != tc.want {
 			t.Errorf("%s (%s) calling %s allowed=%v, want %v", tc.site, tc.class, tc.method, got, tc.want)

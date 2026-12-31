@@ -17,7 +17,7 @@ func TestKernelInAllowBlockedSourceReachesOnlyItsPort(t *testing.T) {
 	sources := []string{"192.0.2.11", "2001:db8::11"}
 	cfg := &FirewallConfig{Enabled: true, IPv6: true, UDPIn: []int{53}, TCPOut: []int{443},
 		TCPInAllow: inAllow(443, sources...)}
-	e, err := NewEngine(cfg, t.TempDir())
+	e, err := newFileStoreEngine(cfg, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

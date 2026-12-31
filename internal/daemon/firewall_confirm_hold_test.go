@@ -182,13 +182,10 @@ func TestRecoveredWindowWithUnreadableConfigKeepsHold(t *testing.T) {
 			assertRestored := func() {
 				t.Helper()
 				if !hadState {
-					requirePathMissing(t, stateFile)
+					requireSavedRows(t, stateFile, `{}`)
 					return
 				}
-				got, err := os.ReadFile(stateFile)
-				if err != nil || string(got) != before {
-					t.Fatalf("rollback state = %q, %v; want original snapshot", got, err)
-				}
+				requireSavedRows(t, stateFile, before)
 			}
 			writeTestFile(t, stateFile, `{"blocked":[]}`)
 			held := true

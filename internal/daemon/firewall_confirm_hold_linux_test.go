@@ -27,7 +27,7 @@ func TestEngineIsHeldForAPendingWindowBeforeTheOwnerSeesIt(t *testing.T) {
 			writeTestFile(t, confirmFile, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 		}
 		d := &Daemon{cfg: &config.Config{StatePath: statePath, Firewall: &firewall.FirewallConfig{Enabled: true}}}
-		eng, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true}, t.TempDir())
+		eng, err := engineOnDisk(t, &firewall.FirewallConfig{Enabled: true}, t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}

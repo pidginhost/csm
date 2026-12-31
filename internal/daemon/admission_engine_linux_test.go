@@ -25,7 +25,7 @@ func TestAdmissionOwnerGetsTheEngineOnceTheFirewallStarts(t *testing.T) {
 	if e := opts.Blocks(); e != nil {
 		t.Fatalf("engine before the firewall started = %#v", e)
 	}
-	eng, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true}, t.TempDir())
+	eng, err := engineOnDisk(t, &firewall.FirewallConfig{Enabled: true}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
