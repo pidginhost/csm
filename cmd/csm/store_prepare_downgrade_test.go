@@ -18,6 +18,15 @@ func rowsOfOlderVersion(name string) []byte {
 	return []byte(`{"blocked":[{"ip":"192.0.2.60","reason":"` + name + `","blocked_at":"2024-01-02T12:00:00Z","expires_at":"0001-01-01T00:00:00Z"}]}`)
 }
 
+func TestPrepareDowngradeHelpExplainsRecovery(t *testing.T) {
+	help := strings.Join(strings.Fields(captureStderr(t, printStorePrepareDowngradeUsage)), " ")
+	for _, guidance := range []string{"clock", "exit 0", "damaged or missing", "changes may be missing", "exit 1"} {
+		if !strings.Contains(help, guidance) {
+			t.Errorf("downgrade help omits %q", guidance)
+		}
+	}
+}
+
 func TestPrepareDowngrade(t *testing.T) {
 	const copyFile, database = "firewall/state.json", "firewall/firewall.db"
 	for _, tc := range []struct {

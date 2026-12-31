@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,6 +96,51 @@ func TestBackupHasJournalSnapshot(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(target, "firewall", csmstore.FirewallJournalName)); !os.IsNotExist(err) {
 		t.Fatalf("restore kept the replaced journal: %v", err)
+	}
+}
+
+func TestJournalOnlyRestoreKeepsSavedOrDamagedFirewall(t *testing.T) {
+	source, archive := t.TempDir(), filepath.Join(t.TempDir(), "backup")
+	seedBackupJournal(t, source, "source")
+	if err := WriteBackupArchive(archive, BackupSources{StateDir: source}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"saved empty lists", "newer list", "damaged database", "damaged list", "damaged clock"} {
+		t.Run(name, func(t *testing.T) {
+			target := t.TempDir()
+			seedBackupJournal(t, target, "target")
+			dir := filepath.Join(target, "firewall")
+			var err error
+			switch name {
+			case "saved empty lists":
+				db := openBackupJournal(t, target)
+				revision, readErr := db.FirewallRevision()
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				_, err = db.ReplaceFirewallState(revision, firewall.FirewallState{})
+				err = errors.Join(err, db.Close())
+			case "newer list":
+				err = os.WriteFile(filepath.Join(dir, "state.json"), rowsOfOlderVersion("newer"), 0o600)
+			case "damaged database":
+				err = errors.Join(os.Remove(filepath.Join(dir, "state.json")),
+					os.WriteFile(filepath.Join(dir, csmstore.FirewallJournalName), []byte("damaged"), 0o600))
+			case "damaged list":
+				err = os.WriteFile(filepath.Join(dir, "state.json"), []byte("{"), 0o600)
+			case "damaged clock":
+				err = os.WriteFile(filepath.Join(dir, "lease.json"), []byte("{"), 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := restoreTreeOf(t, dir)
+			if err := RestoreBackupArchive(archive, BackupSources{StateDir: target}); err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(before, restoreTreeOf(t, dir)) {
+				t.Fatal("an archive without saved lists changed the target firewall")
+			}
+		})
 	}
 }
 

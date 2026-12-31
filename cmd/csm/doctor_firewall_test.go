@@ -310,9 +310,9 @@ func TestDoctorAndStatusReportRolledBackSettingsOnDisk(t *testing.T) {
 	}
 }
 
-// Every block is saved, but an older version would not see the latest ones.
+// Copy failures can affect the lists or just the clock, even with management off.
 func TestDoctorAndStatusReportFirewallCopy(t *testing.T) {
-	for _, fault := range []string{"", "writing state.json: no space left on device"} {
+	for _, fault := range []string{"", "writing state.json: no space left on device", "writing lease.json: read-only file system"} {
 		for _, enabled := range []bool{true, false} {
 			automation := health.AutomationStatus{FirewallEnabled: enabled, FirewallManaged: enabled, FirewallCopyError: fault}
 			payload, err := json.Marshal(control.StatusResult{Snapshot: &health.Snapshot{
@@ -325,6 +325,9 @@ func TestDoctorAndStatusReportFirewallCopy(t *testing.T) {
 			check, found := findDoctorCheck(report, "firewall copy for older versions")
 			if found != (fault != "") || found && (check.Status != "warn" || !strings.Contains(check.Message, fault) || !strings.Contains(check.Fix, "prepare-downgrade")) {
 				t.Errorf("enabled %t, fault %q: %+v", enabled, fault, check)
+			}
+			if found && (!strings.Contains(check.Message, "clock") || !enabled && strings.Contains(check.Message, "firewall works")) {
+				t.Errorf("copy warning misstates the risk when enabled=%t: %q", enabled, check.Message)
 			}
 			status := captureStdout(t, func() { printAutomationStatusHuman(automation) })
 			if strings.Contains(status, "firewall copy:") != (fault != "") || !strings.Contains(status, fault) {

@@ -3,11 +3,13 @@
 package daemon
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -129,5 +131,49 @@ func TestUnusedFirewallRepairsItsCopy(t *testing.T) {
 	d.maintainFirewallJournal()
 	if err := d.AutomationStatus().FirewallCopyError; err != "" || len(readStartupRows(t, state)) != 3 {
 		t.Fatalf("copy error after the check: %q", err)
+	}
+}
+
+// The action journal, the engine and status share one database. A final
+// repair can race a status request or shutdown but cannot reopen it.
+func TestFirewallCopyStatusDuringShutdown(t *testing.T) {
+	unproven := false
+	d, state, start := gatedFirewall(t, &unproven)
+	checkStatus := func(want bool) {
+		t.Helper()
+		data, err := json.Marshal(d.AutomationStatus())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if fault, ok := fields["firewall_copy_error"]; ok != want || ok && !strings.Contains(string(fault), "state.json") {
+			t.Fatalf("copy field present=%t, want %t, value %s", ok, want, fault)
+		}
+	}
+	checkStatus(false)
+	start()
+	if err := errors.Join(os.Remove(state), os.Mkdir(state, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	db := d.fwJournal.db
+	if err := db.RefreshCopy(); err == nil {
+		t.Fatal("refresh succeeded over a directory")
+	}
+	checkStatus(true)
+	var workers sync.WaitGroup
+	workers.Go(d.maintainFirewallJournal)
+	workers.Go(d.fwJournal.close)
+	workers.Go(func() { _ = d.AutomationStatus() })
+	workers.Wait()
+	checkStatus(false)
+	if err := os.Remove(state); err != nil {
+		t.Fatal(err)
+	}
+	d.maintainFirewallJournal()
+	if _, err := os.Stat(state); !os.IsNotExist(err) || d.fwJournal.db != nil {
+		t.Fatalf("maintenance used the closed database: %v", err)
 	}
 }

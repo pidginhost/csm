@@ -32,11 +32,16 @@ func PrepareFirewallDowngrade(statePath string) (string, error) {
 		if f.leaseErr != nil && !errors.Is(f.leaseErr, fs.ErrNotExist) {
 			return fmt.Errorf("%w: the saved firewall clock is damaged: %w", firewall.ErrStateCorrupt, f.leaseErr)
 		}
-		if absent && f.stateStamp == nil {
+		legacy := absent && f.stateStamp == nil
+		if legacy {
+			if err := checkFirewallDamage(db, condition, f); err != nil {
+				return err
+			}
 			note = "no firewall database on this host: an older version finds its own files"
-			return checkFirewallDamage(db, condition, f)
-		}
-		if f.stateErr != nil {
+			if f.stateErr != nil && f.lease == nil {
+				return nil
+			}
+		} else if f.stateErr != nil {
 			return checkFirewallDamage(db, condition, f)
 		}
 		if !absent && db != nil && (f.lease == nil || f.leaseStamp != nil) {
@@ -53,6 +58,11 @@ func PrepareFirewallDowngrade(statePath string) (string, error) {
 			return openErr
 		}
 		defer func() { _ = dir.Close() }()
+		// The last writer may have crashed after renaming a copy.
+		// There is no usable database to refresh it from.
+		if err := syncCopyDirectory(dir); err != nil || legacy {
+			return err
+		}
 		info, statErr := dir.Stat(firewallStateCopy)
 		if statErr != nil {
 			return statErr
@@ -61,8 +71,11 @@ func PrepareFirewallDowngrade(statePath string) (string, error) {
 			filepath.Join(statePath, firewallStatePath), info.ModTime().UTC().Format(time.RFC3339))
 		return nil
 	})
-	if err != nil || note != "" {
-		return note, err
+	if err != nil {
+		return "", err
+	}
+	if note != "" {
+		return note, nil
 	}
 	db, _, err := OpenFirewall(statePath, ledgerMark)
 	if err != nil {

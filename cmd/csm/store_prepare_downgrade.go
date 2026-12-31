@@ -55,17 +55,16 @@ func runStorePrepareDowngradeCLI() {
 }
 
 func printStorePrepareDowngradeUsage() {
-	fmt.Fprintln(os.Stderr, `csm store prepare-downgrade - check the firewall rows an older version will read
+	fmt.Fprintln(os.Stderr, `csm store prepare-downgrade - check the firewall lists and clock for older versions
 
 Usage:
   csm store prepare-downgrade [--config <path>] [--config-dir <path>]
 
-Older versions read the saved blocks and allows from a copy beside the
-firewall database. This writes the copy again and compares it with the
-database. Run it after stopping CSM and before installing an older package.
-The deploy script runs it on its own.
+Stop CSM (systemctl stop csm) and run this check before installing an
+older package. It refreshes and verifies the copies of the saved lists
+and clock. The deploy script runs it when the database formats differ.
 
-Exits 1 if the older version would start with wrong or missing rows.
-
-Requires the daemon to be stopped (systemctl stop csm).`)
+On exit 0 read the message. There may be no saved state. If CSM reports
+a damaged or missing database, check the copy time. Later changes may be missing.
+On exit 1 keep the installed version, fix the error and retry.`)
 }

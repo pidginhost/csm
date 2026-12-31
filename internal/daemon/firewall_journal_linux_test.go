@@ -69,8 +69,8 @@ func openJournalOnly(t *testing.T, statePath string) (*store.FirewallDB, func())
 		}
 		err = db.Update(func(tx *bolt.Tx) error {
 			for _, name := range []string{"state.meta", "rows.blocked", "rows.subnets", "rows.allowed", "rows.ports"} {
-				if delErr := tx.DeleteBucket([]byte(name)); delErr != nil && !errors.Is(delErr, bolterrors.ErrBucketNotFound) {
-					return delErr
+				if deleteErr := tx.DeleteBucket([]byte(name)); deleteErr != nil && !errors.Is(deleteErr, bolterrors.ErrBucketNotFound) {
+					return deleteErr
 				}
 			}
 			return nil

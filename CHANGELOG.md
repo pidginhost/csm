@@ -32,6 +32,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- A clean stop preserves the latest firewall changes for older versions, and CSM warns if the lists or clock fall behind.
 - Backups and interrupted restores keep firewall blocks, allows and expiry times together with the matching admission history.
 - A firewall change in progress can no longer overwrite the blocks and allows restored by a rollback.
 - Damaged firewall data no longer means starting without blocks and allows when CSM can restore them from its copy. A critical alert says so.

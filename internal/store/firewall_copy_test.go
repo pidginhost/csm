@@ -401,3 +401,97 @@ func TestOnlyClockAndRepairSyncTheCopyDirectory(t *testing.T) {
 		t.Fatalf("repair = %v, %v", err, d.CopyError())
 	}
 }
+
+func TestFirewallCloseSyncsTheLastRowBeforeUnlocking(t *testing.T) {
+	dir := t.TempDir()
+	db, _, err := OpenFirewall(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ReplaceFirewallState(1, oneBlock("last")); err != nil {
+		t.Fatal(err)
+	}
+	previous := syncFirewallCopies
+	t.Cleanup(func() { syncFirewallCopies = previous })
+	syncFirewallCopies = func(root *safepath.Dir) error {
+		if _, statErr := root.Stat(firewallStateCopy); statErr != nil {
+			t.Errorf("lost the directory before sync: %v", statErr)
+		}
+		if _, readErr := db.ReadLeaseCheckpoint(); readErr != nil {
+			t.Errorf("unlocked before sync: %v", readErr)
+		}
+		return errCrash
+	}
+	if err = db.Close(); !errors.Is(err, errCrash) {
+		t.Errorf("close did not report the failed sync: %v", err)
+	}
+	if err = db.Close(); err != nil {
+		t.Errorf("repeat close returned the previous sync error: %v", err)
+	}
+	if !errors.Is(db.CopyError(), errCrash) {
+		t.Errorf("close left a failed copy marked current: %v", db.CopyError())
+	}
+	if err = db.RefreshCopy(); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("refresh on a closed database: %v", err)
+	}
+	syncFirewallCopies = previous
+	reopened, _, err := OpenFirewall(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := reopened.SavedRows(); err != nil || !reflect.DeepEqual(rows, oneBlock("last")) {
+		t.Fatalf("reopened rows = %+v, %v", rows, err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRowSaveCannotClearCopyErrorBeforeSync(t *testing.T) {
+	dir := t.TempDir()
+	db := openTestJournal(t, dir)
+	if _, err := db.ReplaceFirewallState(0, oneBlock("before")); err != nil {
+		t.Fatal(err)
+	}
+	unblock := blockFile(t, dir, firewallStateCopy)
+	if _, err := db.ReplaceFirewallState(1, oneBlock("missing")); err != nil || db.CopyError() == nil {
+		t.Fatalf("blocked copy: %v, %v", err, db.CopyError())
+	}
+	unblock()
+	previous := syncFirewallCopies
+	t.Cleanup(func() { syncFirewallCopies = previous })
+	syncFirewallCopies = func(*safepath.Dir) error { return errCrash }
+	if _, err := db.ReplaceFirewallState(2, oneBlock("visible")); err != nil || !errors.Is(db.CopyError(), errCrash) {
+		t.Fatalf("repair before sync: %v, %v", err, db.CopyError())
+	}
+	syncFirewallCopies = previous
+	if err := db.SaveLeaseCheckpoint(testClock(5)); err != nil || db.CopyError() != nil {
+		t.Fatalf("clock save did not finish the repair: %v, %v", err, db.CopyError())
+	}
+	if rows, stamp := readStateCopy(t, dir); stamp == nil || stamp.Revision != 3 || !reflect.DeepEqual(rows, oneBlock("visible")) {
+		t.Fatalf("repaired copy = %+v, %+v", rows, stamp)
+	}
+}
+
+func TestPrepareDowngradeRequiresDurableCopies(t *testing.T) {
+	for _, tc := range []struct{ database, file string }{
+		{"rows", "older revision"}, {"not a database", "older revision"},
+		{"absent", "older revision"}, {"absent", "no stamp"}, {"absent", "clock only"},
+	} {
+		t.Run(tc.database+"/"+tc.file, func(t *testing.T) {
+			h := newSettleHost(t, tc.database)
+			if tc.file == "clock only" {
+				data, err := firewall.EncodeLeaseCopy(testClock(7), h.store, 1)
+				h.write(t, firewallLeaseCopy, data, err)
+			} else {
+				h.putState(t, tc.file)
+			}
+			previous := syncFirewallCopies
+			t.Cleanup(func() { syncFirewallCopies = previous })
+			syncFirewallCopies = func(*safepath.Dir) error { return errCrash }
+			if note, err := PrepareFirewallDowngrade(h.path); !errors.Is(err, errCrash) || note != "" {
+				t.Fatalf("downgrade without a durable copy: %q, %v", note, err)
+			}
+		})
+	}
+}

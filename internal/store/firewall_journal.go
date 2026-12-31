@@ -59,12 +59,17 @@ var _ firewall.Journal = (*FirewallDB)(nil)
 func (j *FirewallDB) Close() error {
 	j.rowsMu.Lock()
 	defer j.rowsMu.Unlock()
+	// A package downgrade can follow a clean stop immediately. Publish
+	// the last row rename durably while we still hold the database lock.
+	if j.dir != nil {
+		j.copies.syncErr = syncCopyDirectory(j.dir)
+	}
 	openFirewalls.CompareAndDelete(j.openAs, j)
 	j.rows.Store(nil)
 	j.rowsErr = nil
 	err := j.db.Close()
 	if j.dir != nil {
-		err = errors.Join(err, j.dir.Close())
+		err = errors.Join(j.copies.syncErr, err, j.dir.Close())
 		j.dir = nil
 	}
 	return err

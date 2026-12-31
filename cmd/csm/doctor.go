@@ -200,8 +200,8 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 		report.Checks = append(report.Checks, DoctorCheck{
 			Name:    "firewall copy for older versions",
 			Status:  "warn",
-			Message: "the firewall works, but an older CSM version would miss the latest blocks and allows: " + fault,
-			Fix:     "check free space and firewall folder permissions; CSM tries again every ten minutes. Before a downgrade, stop CSM and run `csm store prepare-downgrade`",
+			Message: "an older CSM version may read outdated firewall lists or an outdated clock (" + fault + ")",
+			Fix:     "check free space and firewall directory permissions. CSM retries every ten minutes. Before a downgrade, stop CSM and run `csm store prepare-downgrade`",
 		})
 	}
 

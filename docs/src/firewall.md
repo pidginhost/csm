@@ -761,29 +761,27 @@ Disabling the firewall deliberately does not degrade health. See [Turning it off
 
 ### The saved lists cannot be read
 
-CSM keeps its blocks, allows and firewall clock in `firewall/firewall.db`. If something is damaged at startup, CSM keeps the damaged file and uses what it can still read:
+CSM keeps its blocks, allows and firewall clock in `firewall/firewall.db` under the state directory. At startup it checks the database and the [copy for older versions](#the-copy-for-older-versions).
 
 | Damaged | What CSM does |
 |---------|---------------|
-| The database | It restores the lists from the [copy for older versions](#the-copy-for-older-versions). The history of earlier changes is lost. |
-| The copy, `state.json` | It uses the database and writes the copy again. Changes an older version made only in that file are not used. |
-| Both | It starts with empty lists. Abuse reports stay paused until CSM restarts. |
+| The database | CSM restores the lists from a readable copy. The old action history is unavailable. Changes since the copy may be missing. |
+| The list copy, `state.json` | CSM uses the database and rewrites the copy. Changes saved only in the damaged file are lost. Abuse reports pause until CSM restarts. |
+| Both sources of the lists | CSM starts with empty lists. Abuse reports pause until CSM restarts. |
 
-In each case:
+CSM keeps up to three damaged files of each kind in the `firewall` directory. A Critical `firewall_state_unreadable` finding says what CSM could recover. It bypasses the finding queue and suppression rules. If CSM recovered its own copy after the database was lost or damaged, the finding includes the copy time and revision.
 
-1. The damaged file stays in the `firewall` directory with a suffix such as `.unreadable-<UTC time>`. CSM keeps the newest three of each kind.
-2. CSM raises a Critical `firewall_state_unreadable` finding that says what was restored, and from when. This startup alert bypasses the finding queue and finding suppression rules.
-3. `csm doctor` names the kept file until the next restart. `automation.firewall_state_set_aside` and `automation.firewall_journal_set_aside` carry the path.
+With the firewall enabled, `csm doctor` warns about a database set aside and fails the state check when list entries could be missing from an unreadable file. Until the next restart, `csm status --json` shows the corresponding path in `automation.firewall_journal_set_aside` or `automation.firewall_state_set_aside`.
 
 If the finding says entries are missing, review the kept file and add back those that must stay.
 
-If the damaged file cannot be kept or storage fails, startup fails. What happens next:
+If CSM cannot keep the damaged file or open the database, firewall startup can fail. A database written in a newer format stays untouched.
 
 - A running CSM ruleset stays in place with its blocks.
 - After a reboot, CSM installs its base rules without saved blocks, allows or port exceptions.
 - The failed engine does not resume management when storage becomes readable. Correct the storage problem before restarting CSM.
 
-A running engine behaves differently from a starting one. It keeps its known state across an unreadable rewrite, including failed saves, and writes that state back when storage accepts a later save.
+A running firewall reads the lists from the database. If CSM cannot save a change there, it reports an error. If only the [copy for older versions](#the-copy-for-older-versions) fails, the saved change stands.
 
 <a id="mutation-failures"></a>
 
@@ -954,7 +952,8 @@ The current wall clock and the admission ledger's saved clock can move the resum
 
 | Checkpoint problem | Result |
 |--------------------|--------|
-| The checkpoint is unreadable or damaged | CSM logs a warning. Restoration uses the remaining clock bounds. |
+| The clock copy is missing or damaged | CSM keeps the database clock if it can read it. |
+| The database clock is damaged | CSM treats the database as damaged and uses a readable clock copy if available. Without a checkpoint it uses the remaining clock bounds. |
 | A save fails after ruleset installation | CSM warns and does not remove those rules. |
 | A save fails before a new temporary block | CSM refuses that block with an error. |
 
@@ -968,9 +967,9 @@ Mail login spray blocks keep their eviction priority through restart and undo. U
 
 ### The copy for older versions
 
-CSM versions up to 4.26 read the lists from `firewall/state.json` and the clock from `firewall/lease.json`. CSM writes both files again after every change, so a package downgrade keeps your blocks and allows. There is one copy of each file and no history of them.
+CSM 4.26.0 reads the lists from `firewall/state.json` and the clock from `firewall/lease.json`. CSM updates the list copy after a change and the clock copy when it saves a checkpoint. It keeps one of each, without a history.
 
-- CSM reads the copy only at startup. If an older version or an operator changed it while CSM was stopped, CSM takes the lists over from it.
-- To edit `state.json` by hand, stop CSM first. A running CSM overwrites it.
-- If the copy cannot be written, the change still takes effect. `csm doctor` warns, `automation.firewall_copy_error` says why, and CSM tries again every ten minutes.
+- Stop CSM before editing `state.json` by hand. A running daemon can overwrite your changes. At startup CSM takes over valid changes an older version or an operator saved while it was stopped. The same applies to a clock saved by an older version even if the lists did not change.
+- A failed copy does not undo a change saved in the database. `csm doctor` warns and `csm status --json` shows `automation.firewall_copy_error` until the copy is current. CSM retries every ten minutes, even with firewall management disabled.
+- On a clean stop CSM finishes saving the last successful copy to disk. A power cut can leave the previous copy. Starting the current version or running `csm store prepare-downgrade` refreshes it from the database.
 - Before a downgrade, follow [Rollback to an older version](installation.md#rollback-to-an-older-version).

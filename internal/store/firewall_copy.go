@@ -83,9 +83,16 @@ func replaceFirewallCopy(dir *safepath.Dir, name string, data []byte) error {
 	return nil
 }
 
-// firewallCopies tells which copy may be behind, and why. There is one file
-// of each kind, replaced in place.
-type firewallCopies struct{ state, lease error }
+// A directory sync covers both renames. Retrying it can clear a sync error
+// on either file, but cannot repair a failed write.
+type firewallCopies struct{ state, lease, syncErr error }
+
+func syncCopyDirectory(dir *safepath.Dir) error {
+	if err := syncFirewallCopies(dir); err != nil {
+		return fmt.Errorf("syncing the firewall copies: %w", err)
+	}
+	return nil
+}
 
 // CopyError is nil while both copies are current.
 func (j *FirewallDB) CopyError() error {
@@ -94,13 +101,16 @@ func (j *FirewallDB) CopyError() error {
 	return j.copies.err()
 }
 
-func (c firewallCopies) err() error { return errors.Join(c.lease, c.state) }
+func (c firewallCopies) err() error { return errors.Join(c.lease, c.state, c.syncErr) }
 
 // RefreshCopy writes both copies again and compares them with what was meant
 // to be written. Without saved rows there is nothing to copy.
 func (j *FirewallDB) RefreshCopy() error {
 	j.rowsMu.Lock()
 	defer j.rowsMu.Unlock()
+	if j.dir == nil {
+		return os.ErrClosed
+	}
 	return j.copyLocked(true, true, true)
 }
 
@@ -134,10 +144,10 @@ func (j *FirewallDB) copyLocked(lease, state, verify bool) error {
 				return firewall.EncodeStateCopy(rows.state, rows.meta.Store, rows.meta.Revision)
 			})
 		}
-		if lease {
-			if syncErr := syncFirewallCopies(j.dir); syncErr != nil {
-				next.lease = errors.Join(next.lease, fmt.Errorf("syncing the copies: %w", syncErr))
-			}
+		// A later change can repair a failed copy before the maintenance
+		// tick. Keep reporting the fault until the repair is durable.
+		if lease || next.state == nil && (j.copies.state != nil || j.copies.syncErr != nil) {
+			next.syncErr = syncCopyDirectory(j.dir)
 		}
 	}
 	return j.setCopiesLocked(next)
