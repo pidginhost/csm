@@ -141,9 +141,9 @@ func (s *apacheShield) installed() ([]managedFile, error) {
 	return files, nil
 }
 
-func parseApachePHPModule(dump string) (string, error) {
-	var module string
-	var header, listed bool
+func apacheModules(dump string) []string {
+	var modules []string
+	var header bool
 	for line := range strings.Lines(dump) {
 		if !header {
 			header = strings.TrimSpace(line) == "Loaded Modules:"
@@ -153,17 +153,25 @@ func parseApachePHPModule(dump string) (string, error) {
 		if len(fields) != 2 || (fields[1] != "(shared)" && fields[1] != "(static)") {
 			continue
 		}
-		listed = true
-		switch fields[0] {
+		modules = append(modules, fields[0])
+	}
+	return modules
+}
+
+func parseApachePHPModule(dump string) (string, error) {
+	modules := apacheModules(dump)
+	if len(modules) == 0 {
+		return "", errors.New("missing Apache module list")
+	}
+	var module string
+	for _, name := range modules {
+		switch name {
 		case "php_module", "php7_module", "php8_module":
 			if module != "" {
 				return "", errors.New("the Apache module list contains multiple PHP modules")
 			}
-			module = fields[0]
+			module = name
 		}
-	}
-	if !listed {
-		return "", errors.New("missing Apache module list")
 	}
 	return module, nil
 }

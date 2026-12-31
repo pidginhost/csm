@@ -426,6 +426,7 @@ All Exim queue reads and actions started by the daemon run as transient services
 
 - If `systemd-run` is unavailable, CSM runs them directly.
 - A host without Exim skips the Exim-only queue check.
+- If a queue listing is blank, CSM asks Exim for the message count. Only a count of zero confirms an empty queue. Otherwise the listing is unavailable and any pending removals stay unconfirmed.
 - The target command is attempted at most once.
 - Cancellation during the wrapper probe stops the command before execution.
 

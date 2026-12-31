@@ -76,6 +76,7 @@ func (f *fakeModSecHost) Run(_ context.Context, name string, args ...string) ([]
 			if f.active {
 				out.WriteString("server { modsecurity on;\n modsecurity_rules_file " + f.engine + ";\n}\n")
 			}
+			out.WriteString("}\n")
 			if len(include) > 0 && !f.unread {
 				out.WriteString("# configuration file " + f.m.Paths.Include + ":\n")
 			}
@@ -466,5 +467,24 @@ func TestModSecRefusalKeepsLocationWithoutDirectiveValues(t *testing.T) {
 				t.Errorf("configuration diagnostic = %q, want %q", res.Message, want)
 			}
 		})
+	}
+}
+
+// SELinux can keep the output of a confined web server from CSM while the test
+// still succeeds. Nothing printed does not mean ModSecurity is not in use.
+func TestModSecStatusNeedsTheWebServersAnswer(t *testing.T) {
+	for _, nginx := range []bool{false, true} {
+		for _, out := range []string{
+			"", "Syntax OK\n", "Loaded Modules:\n", "warning: Loaded Modules: unavailable\n",
+			"# configuration file /etc/nginx/nginx.conf:\n",
+			"warning: # configuration file /etc/nginx/nginx.conf:\nmodsecurity on;\n",
+		} {
+			f := newModSecHost(t, nginx)
+			f.m.runner = modSecDump(out)
+			res, err := f.m.Status()
+			if err == nil || res.Status != "fail" || !strings.Contains(res.Message, "did not report") {
+				t.Errorf("nginx=%v, output %q: %+v, %v", nginx, out, res, err)
+			}
+		}
 	}
 }

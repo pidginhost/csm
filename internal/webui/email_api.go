@@ -365,7 +365,7 @@ func eximQueueSize() (int, bool) {
 // eximQueueDetails lists the queue with `exim -bp`, oldest first. ok is false
 // when the listing could not be read or parsed.
 func eximQueueDetails() ([]intel.QueueMessage, bool) {
-	out, err := runExim(10*time.Second, "-bp")
+	out, err := intel.ListEximQueue("exim", eximLookPath, eximRun)
 	if err != nil {
 		return nil, false
 	}
