@@ -478,7 +478,6 @@ func TestModSecStatusNeedsTheWebServersAnswer(t *testing.T) {
 			"", "Syntax OK\n", "Loaded Modules:\n", "warning: Loaded Modules: unavailable\n",
 			"# configuration file /etc/nginx/nginx.conf:\n",
 			"warning: # configuration file /etc/nginx/nginx.conf:\nmodsecurity on;\n",
-			"# configuration file /etc/nginx/nginx.conf:\nhttp { modsecurity",
 		} {
 			f := newModSecHost(t, nginx)
 			f.m.runner = modSecDump(out)

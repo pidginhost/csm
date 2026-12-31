@@ -116,6 +116,9 @@ func TestModSecNginxDirectiveDetection(t *testing.T) {
 		"set $modsecurity on;":               false,
 		"return 200 'modsecurity on;';":      false,
 		"modsecurity off; # modsecurity on;": false,
+		// Legal with the Lua module, but not something our parser reads.
+		"server { modsecurity on; location / { content_by_lua_block { ngx.say(1) } } }": true,
+		"server { location / { content_by_lua_block { ngx.say(1) } } }":                 false,
 	} {
 		f.m.runner = "# configuration file /etc/nginx/nginx.conf:\n" + dump
 		if state, err := f.m.inspect(); err != nil || state.active != want {

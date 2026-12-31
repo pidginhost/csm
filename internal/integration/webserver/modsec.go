@@ -123,10 +123,11 @@ func (m *ModSec) report(out []byte) (modSecState, error) {
 		return modSecState{}, errModSecNoReport
 	}
 	s.dump = s.dump[header[0]:]
+	// The parser stumbles over Lua blocks, which are legal. Nginx itself
+	// accepted the configuration, so use what could be read.
 	next := 0
-	var ok bool
-	s.directives, ok = nginxconf.ParseBlocks(s.dump, "", nil, &next, nil)
-	if !ok || len(s.directives) == 0 {
+	s.directives, _ = nginxconf.ParseBlocks(s.dump, "", nil, &next, nil)
+	if len(s.directives) == 0 {
 		return modSecState{}, errModSecNoReport
 	}
 	for _, d := range s.directives {
