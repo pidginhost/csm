@@ -339,6 +339,8 @@ CSM saves how far it read each log and continues there after a restart, before i
 - FTP journal entries written while CSM was down only alert.
 - Changing a log's source between file and journal starts the new source at its end. So does a log that was missing when CSM started.
 
+In a container, the service sandbox can show CSM a different boot ID from the one journald records. CSM uses the boot ID visible to PID 1. If CSM cannot read a valid ID there, it reports the journal source as unavailable and retries.
+
 The SSH auth log file is not continued this way, because the periodic `ssh_logins` check already reads it from its own position. Positions are kept under `log-positions` in the state directory and are not part of a backup.
 
 ### Auth log source

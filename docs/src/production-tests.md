@@ -240,6 +240,8 @@ Once tests stop and their results and journals are saved, the collector exits th
 
 ### Journal reader and package integrity behavior
 
-The journal reader starts after existing matching records. It also follows services with no prior records. It delivers an entry it met half written without waiting for another log entry. It also works in a container where the service sandbox shows the host's boot ID.
+The journal reader starts after existing matches and follows services with no prior records. It delivers an entry it found half written without waiting for another log entry. The container test gives the service a different boot ID from the one journald records.
+
+The restart tests cover the start of the journal, a saved position from this boot or an earlier one, and a position lost to rotation. They check that a clock correction neither repeats a login nor hides the next one.
 
 Package integrity rechecks preserve a reported mismatch for the original finding even if that file is absent or not executable any more. Current file mode is not evidence that the modification was repaired.

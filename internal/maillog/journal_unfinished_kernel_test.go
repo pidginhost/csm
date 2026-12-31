@@ -79,6 +79,21 @@ func (j *steppedJournal) Wait(time.Duration) int {
 	return sdjournal.SD_JOURNAL_APPEND
 }
 
+// A step can run on the reader goroutine, where t.Fatal cannot be used.
+func putJournalCount(t *testing.T, path string, offset int, value uint64) func() {
+	return func() {
+		file, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = file.Close() }()
+		if _, err := file.WriteAt(binary.LittleEndian.AppendUint64(nil, value), int64(offset)); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 // A search that meets a half-written entry finds it once it is complete,
 // without waiting for another program to log something. The file counts the
 // entry first and links it to its fields second.
@@ -86,19 +101,6 @@ func TestKernelJournalUnfinishedAppend(t *testing.T) {
 	ident := fmt.Sprint("csm-unfinished-", time.Now().UnixNano())
 	content, linked := loggedJournal(t, ident, "old", "new")
 	path := filepath.Join(t.TempDir(), "system.journal")
-	put := func(offset int, value uint64) func() {
-		return func() {
-			binary.LittleEndian.PutUint64(content[offset:], value)
-			file, err := os.OpenFile(path, os.O_WRONLY, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = file.Close() }()
-			if _, err := file.WriteAt(content[offset:offset+8], int64(offset)); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
 	entries := binary.LittleEndian.Uint64(content[headerEntries:])
 	binary.LittleEndian.PutUint64(content[linked:], 1)
 	if err := os.WriteFile(path, content, 0o600); err != nil {
@@ -110,18 +112,19 @@ func TestKernelJournalUnfinishedAppend(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Not before the open, which checks the count against the entry list.
-	put(headerEntries, entries-1)()
+	putJournalCount(t, path, headerEntries, entries-1)()
 	queue := NewQueue()
 	reader := NewJournalReaderFor(nil, []string{ident}, queue)
 	follow, err := reader.place(j)
 	if err != nil {
+		_ = j.Close()
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	follow.journalEntries = &steppedJournal{
 		Journal: j,
-		steps:   []func(){put(headerEntries, entries), put(linked, 2), func() {}, func() {}},
+		steps:   []func(){putJournalCount(t, path, headerEntries, entries), putJournalCount(t, path, linked, 2), func() {}, func() {}},
 		cancel:  cancel,
 	}
 	out := queue.channel()
