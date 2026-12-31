@@ -117,7 +117,7 @@ func TestModSecNginxDirectiveDetection(t *testing.T) {
 		"return 200 'modsecurity on;';":      false,
 		"modsecurity off; # modsecurity on;": false,
 	} {
-		f.m.runner = dump
+		f.m.runner = "# configuration file /etc/nginx/nginx.conf:\n" + dump
 		if state, err := f.m.inspect(); err != nil || state.active != want {
 			t.Errorf("%q: active=%v, %v", dump, state.active, err)
 		}

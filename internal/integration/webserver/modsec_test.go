@@ -468,3 +468,22 @@ func TestModSecRefusalKeepsLocationWithoutDirectiveValues(t *testing.T) {
 		})
 	}
 }
+
+// SELinux can keep the output of a confined web server from CSM while the test
+// still succeeds. Nothing printed does not mean ModSecurity is not in use.
+func TestModSecStatusNeedsTheWebServersAnswer(t *testing.T) {
+	for _, nginx := range []bool{false, true} {
+		for _, out := range []string{"", "Syntax OK\n"} {
+			f := newModSecHost(t, nginx)
+			f.m.runner = silentRunner(out)
+			res, err := f.m.Status()
+			if err == nil || res.Status != "fail" || !strings.Contains(res.Message, "did not report") {
+				t.Errorf("nginx=%v, output %q: %+v, %v", nginx, out, res, err)
+			}
+		}
+	}
+}
+
+type silentRunner string
+
+func (r silentRunner) Run(context.Context, string, ...string) ([]byte, error) { return []byte(r), nil }

@@ -128,6 +128,21 @@ for port in $ports; do
     done
 done
 echo "events received"
+if [[ "$family" = rhel ]]; then
+    echo "=== CSM reads what Apache prints ==="
+    # The daemon runs as a service, where SELinux treats the output it hands
+    # to Apache differently than from a root shell.
+    dnf install -y -q mod_security
+    answer=$(mktemp -p /var/log csm-modsec.XXXXXX)
+    systemd-run --quiet --wait --collect -p StandardOutput="file:$answer" \
+        /opt/csm/csm webserver-integration modsec status
+    grep -Eq '^ *status: +(ok|missing|stale)$' "$answer" || { cat "$answer"; echo "ERROR: CSM does not see that ModSecurity is loaded" >&2; exit 1; }
+    rm -f -- "$answer"
+    # Its rules must not decide what the checks below measure.
+    dnf remove -y -q mod_security
+    systemctl reset-failed "$web"
+    systemctl restart "$web"
+fi
 # Doctor exits nonzero for unrelated warnings on a bare server.
 report=$(/opt/csm/csm doctor 2>/dev/null) || true
 grep -Fxq '[OK]   php shield: coverage' <<< "$report" || { echo "ERROR: doctor does not confirm coverage" >&2; exit 1; }

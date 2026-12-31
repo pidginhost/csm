@@ -92,14 +92,18 @@ func (m *ModSec) inspect() (modSecState, error) {
 	if err != nil {
 		return modSecState{}, fmt.Errorf("web server configuration test failed: %w%s", err, modSecDiagnostic(out))
 	}
+	answer := "Loaded Modules:"
+	if m.nginx {
+		answer = "# configuration file "
+	}
+	if !bytes.Contains(out, []byte(answer)) {
+		return modSecState{}, errors.New("the web server did not report its configuration")
+	}
 	s := modSecState{dump: string(out)}
 	if m.nginx {
 		// Skip diagnostics before the first file header. The dump already
 		// contains the included files, so do not expand includes again.
-		text := s.dump
-		if i := strings.Index(text, "# configuration file "); i >= 0 {
-			text = text[i:]
-		}
+		text := s.dump[strings.Index(s.dump, answer):]
 		next := 0
 		s.directives, _ = nginxconf.ParseBlocks(text, "", nil, &next, nil)
 		for _, d := range s.directives {
