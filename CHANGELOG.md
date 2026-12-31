@@ -16,12 +16,14 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP Shield now covers Debian, Ubuntu, RHEL-family and Remi PHP, and picks up PHP versions installed later. Hosts with it enabled start blocking after the upgrade, so allow `/opt/csm/` in `open_basedir` first.
 - `csm action undo <id>` reverses a firewall change if nothing about its target changed since; `csm actions` shows the IDs.
 - Backups and store exports now keep the history of firewall changes.
+- After a crash, CSM tells you whether an interrupted firewall change took effect.
 
 ### Changed
 
 - CSM reports each new mailbox country once across logins and sends, even when the activity spans midnight.
 - `csm disable --php-shield` now reports an error when a drop-in file still enables PHP Shield. Set it to false in that file.
 - Dry run now also previews file, process, permission, WP-Cron and database responses instead of making the change. To keep them active, set `auto_response.dry_run: false` and reload.
+- CSM warns when a firewall change took effect but its log record is still pending.
 
 ### Fixed
 
@@ -36,7 +38,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - On a quiet server, a mail, SSH, FTP or haproxy journal entry is no longer sometimes held back until another program logs something.
 - After a reboot and a clock correction, CSM no longer counts journal entries twice or misses new login attempts while catching up.
 - Enabling or disabling PHP Shield restarts all affected PHP-FPM services that share their settings.
-- CSM counts completed firewall changes once and warns when their audit records are still pending.
 
 ### Security
 
