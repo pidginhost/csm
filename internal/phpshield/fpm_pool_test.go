@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // poolHost is a proc root whose processes read filesystems of their own.
@@ -380,28 +382,75 @@ func TestFPMPoolShieldMustBeTheRunningOne(t *testing.T) {
 // entrypoint can write settings before it becomes PHP-FPM.
 func TestFPMPoolContainerSetup(t *testing.T) {
 	const conf = "/srv/php/php-fpm.conf"
-	h := newPoolHost(t)
-	container := filepath.Join(t.TempDir(), "root")
-	h.put(filepath.Join(container, h.script), "<?php // shield")
-	for _, root := range []string{h.host, container} {
+	for _, container := range []bool{false, true} {
+		h := newPoolHost(t)
+		root := h.host
+		if container {
+			root = filepath.Join(t.TempDir(), "root")
+			h.put(filepath.Join(root, h.script), "<?php // shield")
+		}
 		h.put(filepath.Join(root, conf), "[global]\ninclude = /srv/php/pool.d/*.conf\n")
-		h.put(filepath.Join(root, "srv/php/pool.d/www.conf"), "[www]\nphp_value[auto_prepend_file] = "+h.script+"\n")
+		dir := filepath.Join(root, "srv/php/pool.d")
+		h.put(filepath.Join(dir, "www.conf"), "[www]\nphp_value[auto_prepend_file] = "+h.script+"\n")
+		// Make the include directory the last change, as for a bind mount.
+		now := time.Now()
+		if err := os.Chtimes(dir, now, now); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed := platform.FileChanged(info)
+		// Two paths to the same root must still identify a host master.
+		alias := filepath.Join(t.TempDir(), "alias")
+		h.link(root, alias)
+		m := h.start(alias, conf)
+		if (m.IniDir == "") != container {
+			t.Fatalf("container=%v, unexpected ini directory %q", container, m.IniDir)
+		}
+		for _, delay := range []time.Duration{-time.Nanosecond, 0, 190 * time.Millisecond, 10*time.Second - time.Nanosecond, 10 * time.Second, time.Minute} {
+			m.Started = changed.Add(-delay)
+			want := delay < 0 || (container && delay < 10*time.Second)
+			if got := h.loads(m); got != want {
+				t.Errorf("container=%v, directory change relative to startup %s: got %v, want %v", container, delay, got, want)
+			}
+		}
+		m.Started = time.Time{}
+		if h.loads(m) {
+			t.Errorf("container=%v, counted a master with an unknown start time", container)
+		}
 	}
-	m := h.start(container, conf)
-	m.Started = m.Started.Add(-time.Second)
-	if !h.loads(m) {
-		t.Error("did not count a container set up just after its process started")
-	}
-	m.Started = m.Started.Add(-time.Minute)
+}
+
+// The runtime can populate the include directory before PHP-FPM starts
+// serving. An edit after we saw the running master cannot be that setup.
+func TestFPMPoolContainerSetupEndsAtDiscovery(t *testing.T) {
+	const conf = "/srv/php/php-fpm.conf"
+	h := newPoolHost(t)
+	root := filepath.Join(t.TempDir(), "root")
+	h.put(filepath.Join(root, h.script), "<?php // shield")
+	h.put(filepath.Join(root, conf), "[global]\ninclude = /srv/php/pool.d/*.conf\n")
+	pool := filepath.Join(root, "srv/php/pool.d/www.conf")
+	h.put(pool, "[www]\nuser = web\n")
+	h.master(42, root, conf, 99_999)
+	m := h.supervisor()
 	if h.loads(m) {
-		t.Error("counted a container whose settings changed long after it started")
+		t.Fatal("counted a pool without the Shield")
 	}
-	if err := os.RemoveAll(filepath.Join(h.proc, "42")); err != nil {
+	h.put(pool, "[www]\nphp_value[auto_prepend_file] = "+h.script+"\n")
+	// Set an explicit mtime even if the filesystem clock has not ticked.
+	now := time.Now()
+	if err := os.Chtimes(pool, now, now); err != nil {
 		t.Fatal(err)
 	}
-	m = h.start(h.host, conf)
-	m.Started = m.Started.Add(-time.Second)
 	if h.loads(m) {
-		t.Error("counted settings of a host service changed after it started")
+		t.Fatal("counted a pool edited after the master was observed")
+	}
+	if err := os.Rename(filepath.Join(h.proc, "42"), filepath.Join(h.proc, "old")); err != nil {
+		t.Fatal(err)
+	}
+	if !h.loads(h.start(root, conf)) {
+		t.Fatal("did not count the edited pool after a restart")
 	}
 }

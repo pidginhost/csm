@@ -28,6 +28,7 @@ type FPMMaster struct {
 	Started time.Time
 
 	procDir, rootDir os.FileInfo
+	observed         time.Time // when we saw the PHP-FPM master title
 }
 
 var (
@@ -123,6 +124,7 @@ func readFPMMaster(proc *os.Root, pid int, boot time.Time, hostRoot os.FileInfo)
 	if err != nil {
 		return FPMMaster{}, err
 	}
+	observed := time.Now()
 	cmdline, err := io.ReadAll(io.LimitReader(f, 4096))
 	_ = f.Close()
 	if err != nil {
@@ -169,7 +171,7 @@ func readFPMMaster(proc *os.Root, pid int, boot time.Time, hostRoot os.FileInfo)
 		}
 		return FPMMaster{}, errors.New("ambiguous PHP-FPM configuration path")
 	}
-	m := FPMMaster{PID: pid, Config: config, procDir: dir, rootDir: root}
+	m := FPMMaster{PID: pid, Config: config, procDir: dir, rootDir: root, observed: observed}
 	if !container {
 		m.IniDir = fpmIniDir(filepath.Dir(config))
 		if data, err := proc.ReadFile("cgroup"); err == nil {
@@ -195,25 +197,33 @@ func fpmIniDir(dir string) string {
 	return filepath.Join(dir, "php.d")
 }
 
-// UncoveredFPM compares only against the installer's scan directories.
-// Never probe a filesystem path supplied by a process title.
+// KnownIniDir reports whether the host ini checks account for this master.
+// A running master can outlive the entire installation, including the scan
+// directory. Never probe a filesystem path supplied by a process title.
+func (m FPMMaster) KnownIniDir(written map[string]time.Time, globs []string) bool {
+	if m.IniDir == "" {
+		return false
+	}
+	if _, ok := written[m.IniDir]; ok {
+		return true
+	}
+	for _, pattern := range globs {
+		if ok, _ := filepath.Match(pattern, m.IniDir); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// UncoveredFPM compares only against known scan directories, excluding
+// unrelated services such as WHM.
 func UncoveredFPM(masters []FPMMaster, written map[string]time.Time, globs []string) []FPMMaster {
 	var out []FPMMaster
 	for _, m := range masters {
-		if m.IniDir == "" {
+		if !m.KnownIniDir(written, globs) {
 			continue
 		}
-		ini, ok := written[m.IniDir]
-		// A running master can outlive the entire installation, including
-		// the scan directory. Exclude unrelated services such as WHM.
-		if !ok {
-			for _, pattern := range globs {
-				if ok, _ = filepath.Match(pattern, m.IniDir); ok {
-					break
-				}
-			}
-		}
-		if ok && (ini.IsZero() || !m.Started.After(ini)) {
+		if ini := written[m.IniDir]; ini.IsZero() || !m.Started.After(ini) {
 			out = append(out, m)
 		}
 	}
