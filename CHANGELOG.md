@@ -35,6 +35,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Mailbox alerts now follow the times in the mail logs and keep new incidents separate from released ones.
 - After a restart, one new message from a cloud server no longer suspends a released mailbox again; renewed abuse still does.
 - CSM no longer raises critical malware alerts for the public PHP developer tools PHPStan, ApiGen and Deployer.
+- CSM quarantines fewer clean large PHP files whose strings or page text near the end only look like a web shell.
 - CSM no longer quarantines plugins just for checking a callback or letting visitors choose between fixed commands.
 - PHP Shield lets more legitimate requests through when plugins store callbacks for later or reuse names in separate functions.
 - Mail alerts report the same local delivery for every recipient of a large mailing list.
@@ -58,6 +59,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - In containers, CSM only alerts on FTP failures until it can confirm that pure-ftpd read the current settings.
 - CSM keeps separate PAM login failures distinct across container restarts even when their timestamps match.
 - PHP content checks now read files in any text encoding.
+- PHP content checks now report a web shell at the end of a large file even when it follows a long string or comment.
+- PHP content checks now report a web shell that follows a heredoc with an accented name or with code inside it.
 - Install and deploy instructions now download scripts to a new private folder and run only a complete copy you reviewed.
 - With automatic quarantine on, CSM now quarantines WordPress backdoor plugins that create a hidden administrator. Delete the unknown administrator yourself.
 - CSM reports more `.htaccess` rules that send only search engine crawlers to another site.

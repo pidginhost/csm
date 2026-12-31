@@ -299,6 +299,7 @@
     "internal/checks.phpIniIntExprParser.parseBinary": "internal/checks.FuzzSettingValues",
     "internal/checks.phpIniIntExprParser.parseDecimal": "internal/checks.FuzzSettingValues",
     "internal/checks.phpIniIntExprParser.parseUnary": "internal/checks.FuzzSettingValues",
+    "internal/checks.phpLexer.lexToken": "internal/checks.FuzzPHPTailOpening",
     "internal/checks.phpLiteralScanner.parseArray": "internal/checks.FuzzTranslationCacheIsInert",
     "internal/checks.phpLiteralScanner.parseConcatChain": "internal/checks.FuzzTranslationCacheIsInert",
     "internal/checks.phpLiteralScanner.parseDoubleQuoted": "internal/checks.FuzzTranslationCacheIsInert",

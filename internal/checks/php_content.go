@@ -1415,7 +1415,7 @@ func phpCodeRegions(src string) string {
 		// or a bare "<?" short tag.
 		i += 2
 		b.WriteString("  ")
-		if i+3 <= n && strings.EqualFold(src[i:i+3], "php") && (i+3 == n || isPHPSpace(src[i+3])) {
+		if i+3 <= n && strings.EqualFold(src[i:i+3], "php") && (i+3 == n || isPHPOpenTagSpace(src[i+3])) {
 			b.WriteString("   ")
 			i += 3
 		} else if i < n && src[i] == '=' {
@@ -1518,48 +1518,22 @@ func superglobalAliasAt(g *phpGaps, i int) (nameStart, nameEnd, end int, ok bool
 	return nameStart, nameEnd, end + 1, true
 }
 
-// phpHeredocEnds indexes the closing lines of every heredoc label in code. It
-// answers as phpHeredocEnd does, without reading the body again for heredocs
-// nested in each other.
-type phpHeredocEnds map[string][]int
+// phpHeredocEnds holds the end of every heredoc in code by the start of its
+// body. It answers as phpHeredocEnd does, without reading the body again for
+// heredocs nested in each other.
+type phpHeredocEnds map[int]int
 
 func indexPHPHeredocEnds(code string) phpHeredocEnds {
 	ends := phpHeredocEnds{}
-	for i := 0; ; i++ {
-		n := strings.Index(code[i:], "<<<")
-		if n < 0 {
-			break
-		}
-		i += n
-		if label, _, ok := phpHeredocOpen(code, i); ok {
-			ends[label] = nil
-		}
-	}
-	if len(ends) == 0 {
-		return ends
-	}
-	for i := 0; i < len(code); i++ {
-		for i < len(code) && (code[i] == ' ' || code[i] == '\t') {
-			i++
-		}
-		start := i
-		for i < len(code) && isPHPIdentifierPart(code[i]) {
-			i++
-		}
-		if closing, ok := ends[code[start:i]]; ok {
-			ends[code[start:i]] = append(closing, i)
-		}
-		for i < len(code) && code[i] != '\n' && code[i] != '\r' {
-			i++
-		}
+	if strings.Contains(code, "<<<") {
+		skipPHPNested(code, phpModeCode, phpOpenHeredoc{}, ends)
 	}
 	return ends
 }
 
-func (e phpHeredocEnds) find(code string, bodyStart int, label string) int {
-	closing := e[label]
-	if n := sort.SearchInts(closing, bodyStart+1); n < len(closing) {
-		return closing[n]
+func (e phpHeredocEnds) find(code string, bodyStart int) int {
+	if end, ok := e[bodyStart]; ok {
+		return end
 	}
 	return len(code)
 }
@@ -1606,8 +1580,8 @@ func canonicalSuperglobalAliases(code string) string {
 				continue
 			}
 		} else {
-			if label, body, ok := phpHeredocOpen(code, i); ok {
-				end := heredocs.find(code, body, label)
+			if _, body, ok := phpHeredocOpen(code, i); ok {
+				end := heredocs.find(code, body)
 				if strings.Contains(code[i:body], "'") {
 					i = end
 				} else {
@@ -2501,7 +2475,7 @@ func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay 
 	// clean files produce no finding, so there is no benefit to skipping
 	// them, and any skip is a place an attacker can hide a backdoor.
 	head, tail, offset, ok := readPHPContentWindows(f, size)
-	result := analyzePHPWindows(fullPath, head, tail, offset, ok)
+	result := analyzePHPWindows(fullPath, f, head, tail, offset, ok)
 	covered = result.readOK
 	if !covered {
 		if g := siteReadGapsFrom(ctx); g != nil {
@@ -2638,10 +2612,10 @@ func PHPContentIndicators(content []byte) []string {
 
 func analyzePHPContentReaderAt(path string, f io.ReaderAt, size int64) phpAnalysisResult {
 	head, tail, tailOffset, readOK := readPHPContentWindows(f, size)
-	return analyzePHPWindows(path, head, tail, tailOffset, readOK)
+	return analyzePHPWindows(path, f, head, tail, tailOffset, readOK)
 }
 
-func analyzePHPWindows(path string, head, tail []byte, tailOffset int64, readOK bool) phpAnalysisResult {
+func analyzePHPWindows(path string, f io.ReaderAt, head, tail []byte, tailOffset int64, readOK bool) phpAnalysisResult {
 	if !readOK {
 		return phpAnalysisResult{severity: -1, readOK: false}
 	}
@@ -2652,17 +2626,26 @@ func analyzePHPWindows(path string, head, tail []byte, tailOffset int64, readOK 
 		// The skipped bytes may close a quote or comment that starts in the
 		// head. Score windows independently so head parser state cannot hide
 		// executable tail code we did read.
-		return mergePHPAnalysisResults(
-			analyzePHPCode(path, phpCodeOnly(string(head)), readOK),
-			unprovenPHPTail(analyzePHPCode(path, phpCodeOnly("<?php\n"+string(tail)), readOK)),
-		)
+		headResult := analyzePHPCode(path, phpCodeOnly(string(head)), readOK)
+		result := headResult
+		sources, proven := phpTailSources(f, string(tail), tailOffset)
+		for _, source := range sources {
+			tailResult := unprovenPHPTail(analyzePHPCode(path, phpCodeOnly(source), readOK))
+			proven = proven && mergePHPAnalysisResults(headResult, tailResult).severity == alert.Critical
+			result = mergePHPAnalysisResults(result, tailResult)
+		}
+		// Critical can quarantine the file, so one reading that may be wrong
+		// does not raise it to that.
+		if result.severity == alert.Critical && headResult.severity != alert.Critical && !proven {
+			return suspiciousPHPResult(result.indicators, result.readOK)
+		}
+		return result
 	}
 	return analyzePHPCode(path, phpCodeOnlyWindows(head, tail), readOK)
 }
 
 // unprovenPHPTail keeps what the end of a large file shows as a reason to look
-// at it. The skipped bytes may open the string that this text stands in, or
-// check the input, so it proves nothing.
+// at it. The skipped bytes may check the input, so it proves nothing.
 func unprovenPHPTail(result phpAnalysisResult) phpAnalysisResult {
 	for i, indicator := range result.indicators {
 		result.indicators[i] = strings.TrimPrefix(indicator, indicatorProvenShell)
@@ -3077,6 +3060,10 @@ func phpAnalysisFromIndicators(indicators []string, readOK bool) phpAnalysisResu
 		}
 	}
 
+	return suspiciousPHPResult(indicators, readOK)
+}
+
+func suspiciousPHPResult(indicators []string, readOK bool) phpAnalysisResult {
 	return phpAnalysisResult{
 		severity:   alert.High,
 		check:      "suspicious_php_content",

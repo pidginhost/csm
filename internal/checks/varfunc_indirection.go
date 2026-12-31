@@ -1374,7 +1374,8 @@ func phpHeredocOpen(code string, i int) (label string, bodyStart int, ok bool) {
 	if i+3 > len(code) || code[i] != '<' || code[i+1] != '<' || code[i+2] != '<' {
 		return "", 0, false
 	}
-	if i > 0 && code[i-1] == '<' {
+	// PHP reads a longer run of "<" as shifts first: only "<<" can stand before.
+	if i > 0 && code[i-1] == '<' && (i == 1 || code[i-2] != '<' || i > 2 && code[i-3] == '<') {
 		return "", 0, false
 	}
 	j := i + 3
@@ -1386,13 +1387,12 @@ func phpHeredocOpen(code string, i int) (label string, bodyStart int, ok bool) {
 		quote = code[j]
 		j++
 	}
-	if j >= len(code) || !isPHPIdentifierStart(code[j]) {
-		return "", 0, false
-	}
 	start := j
-	j++
-	for j < len(code) && isPHPIdentifierPart(code[j]) {
+	for j < len(code) && isPHPNameByte(code[j]) {
 		j++
+	}
+	if j == start || isPHPDecimalDigit(code[start]) {
+		return "", 0, false
 	}
 	label = code[start:j]
 	if quote != 0 {
@@ -1414,33 +1414,35 @@ func phpHeredocOpen(code string, i int) (label string, bodyStart int, ok bool) {
 }
 
 // phpHeredocEnd returns the byte index just past the closing label of a heredoc
-// whose body begins at bodyStart. PHP 7.3+ permits the closing label to be
-// indented; the label must appear at the start of a line (after optional
-// spaces/tabs) and be followed by a non-identifier byte. An unterminated
-// heredoc consumes the rest of the input.
+// whose body begins at bodyStart. An unterminated heredoc consumes the rest of
+// the input.
 func phpHeredocEnd(code string, bodyStart int, label string) int {
-	i := bodyStart
-	for i < len(code) {
-		lineEnd := i
-		for lineEnd < len(code) && code[lineEnd] != '\n' && code[lineEnd] != '\r' {
-			lineEnd++
+	if !strings.HasSuffix(strings.TrimRight(code[:bodyStart], " \t\r\n"), "'") {
+		return skipPHPNested(code, phpModeHeredoc, phpOpenHeredoc{label, bodyStart}, nil) + 1
+	}
+	for i := bodyStart; i < len(code); i++ {
+		if end := phpHeredocClose(code, i, label); end >= 0 {
+			return end
 		}
-		k := i
-		for k < lineEnd && (code[k] == ' ' || code[k] == '\t') {
-			k++
+		for i < len(code) && code[i] != '\n' && code[i] != '\r' {
+			i++
 		}
-		if k+len(label) <= lineEnd && code[k:k+len(label)] == label {
-			after := k + len(label)
-			if after >= len(code) || !isPHPIdentifierPart(code[after]) {
-				return after
-			}
-		}
-		if lineEnd >= len(code) {
-			break
-		}
-		i = lineEnd + 1
 	}
 	return len(code)
+}
+
+// phpHeredocClose returns the byte index just past the closing label on the
+// line that starts at i, or -1. PHP 7.3+ permits the label to be indented; a
+// byte that cannot continue it must follow.
+func phpHeredocClose(code string, i int, label string) int {
+	for i < len(code) && (code[i] == ' ' || code[i] == '\t') {
+		i++
+	}
+	end := i + len(label)
+	if !strings.HasPrefix(code[i:], label) || end < len(code) && isPHPNameByte(code[end]) {
+		return -1
+	}
+	return end
 }
 
 func copyPHPString(b *strings.Builder, code string, start int) int {
@@ -1506,36 +1508,88 @@ func normalizeIndirectFunctionName(value string) (string, bool) {
 }
 
 func skipPHPString(code string, start int) int {
+	return skipPHPNested(code, code[start], phpOpenHeredoc{body: start + 1}, nil)
+}
+
+type phpOpenHeredoc struct {
+	label string
+	body  int
+}
+
+// skipPHPNested returns the offset of the byte that closes first, whose text
+// begins at open.body, or the last offset. It adds the end of each heredoc it
+// reads to ends, by the start of its body.
+func skipPHPNested(code string, first byte, open phpOpenHeredoc, ends map[int]int) int {
 	// Complex interpolation enters PHP mode, where array keys and nested
-	// expressions can use the enclosing quote. Track those modes iteratively
-	// so their quotes cannot end the outer string or exhaust the call stack.
-	modes := []byte{code[start]}
-	for i := start + 1; i < len(code); i++ {
+	// expressions can use the enclosing quote or heredoc label. Track those
+	// modes iteratively so they cannot end the outer text or exhaust the stack.
+	modes := []byte{first}
+	var heredocs []phpOpenHeredoc
+	if first == phpModeHeredoc {
+		heredocs = append(heredocs, open)
+	}
+	lineStart := true
+	for i := open.body; i < len(code); i++ {
 		mode := modes[len(modes)-1]
-		if mode != '{' {
-			if code[i] == '\\' && i+1 < len(code) {
-				i++
-				continue
+		if mode != phpModeBrace && mode != phpModeCode {
+			end := -1
+			switch {
+			case mode != phpModeHeredoc:
+				if code[i] == mode {
+					end = i + 1
+				}
+			case lineStart:
+				last := heredocs[len(heredocs)-1]
+				if end = phpHeredocClose(code, i, last.label); end >= 0 {
+					heredocs = heredocs[:len(heredocs)-1]
+					if ends != nil {
+						ends[last.body] = end
+					}
+				}
 			}
-			if code[i] == mode {
+			lineStart = false
+			if end >= 0 {
+				i = end - 1
 				modes = modes[:len(modes)-1]
 				if len(modes) == 0 {
 					return i
 				}
 				continue
 			}
+			if mode == phpModeHeredoc && (code[i] == '\n' || code[i] == '\r') {
+				lineStart = true
+				continue
+			}
+			if code[i] == '\\' {
+				// A line break behind a backslash still starts a heredoc line.
+				if i+1 < len(code) && (mode != phpModeHeredoc || code[i+1] != '\n' && code[i+1] != '\r') {
+					i++
+				}
+				continue
+			}
 			if mode != '\'' && i+1 < len(code) {
 				if code[i] == '{' && code[i+1] == '$' {
-					modes = append(modes, '{')
+					modes = append(modes, phpModeBrace)
 				} else if code[i] == '$' && code[i+1] == '{' {
-					modes = append(modes, '{')
+					modes = append(modes, phpModeBrace)
 					i++
 				}
 			}
 			continue
 		}
 		if label, bodyStart, ok := phpHeredocOpen(code, i); ok {
-			i = phpHeredocEnd(code, bodyStart, label) - 1
+			if strings.Contains(code[i:bodyStart], "'") {
+				end := phpHeredocEnd(code, bodyStart, label)
+				if ends != nil {
+					ends[bodyStart] = end
+				}
+				i = end - 1
+				continue
+			}
+			modes = append(modes, phpModeHeredoc)
+			heredocs = append(heredocs, phpOpenHeredoc{label, bodyStart})
+			lineStart = true
+			i = bodyStart - 1
 			continue
 		}
 		if isPHPLineCommentStart(code, i) {
@@ -1554,7 +1608,9 @@ func skipPHPString(code string, start int) int {
 		case '\'', '"', '`', '{':
 			modes = append(modes, code[i])
 		case '}':
-			modes = modes[:len(modes)-1]
+			if mode == phpModeBrace {
+				modes = modes[:len(modes)-1]
+			}
 		}
 	}
 	return len(code) - 1

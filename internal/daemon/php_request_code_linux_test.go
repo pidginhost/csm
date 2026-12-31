@@ -63,3 +63,26 @@ func TestRealtimeRequestDispatchStaysQuiet(t *testing.T) {
 		}
 	}
 }
+
+// The end of a large file is read from a fixed distance, so it can start inside
+// a string, a comment or page text.
+func TestRealtimeTailIsJudgedWhereverItStarts(t *testing.T) {
+	countResponses(t)
+	for name, start := range map[string][3]string{
+		"single quotes": {"$s = '", "say \"hi /* <?php\n", "';\n"},
+		"double quotes": {"$s = \"", "it's /* <?php\n", "\";\n"},
+		"heredoc":       {"$s = <<<TXT\n", "it's \" /* '\n", "TXT;\n"},
+		"nowdoc":        {"$s = <<<'TXT'\n", "it's \" /* '\n", "TXT;\n"},
+		"block comment": {"/* ", "it's \" // <?php\n", "*/\n"},
+		"line comment":  {"// ", "it's \" /* <?php ", "\n"},
+		"inline HTML":   {"?>\n", "<p>it's \" /*</p>\n", "<?php\n"},
+		"code":          {"", "$a[] = 'say \" /*';\n", ""},
+	} {
+		src := "<?php\n" + start[0] + strings.Repeat(start[1], 1+2*phpRealtimeHeadBytes/len(start[1])) + start[2]
+		for _, body := range []string{"$_GET['a']($_GET['b']);\n", "$f = $_GET['a'];\n$f($_GET['b']);\n"} {
+			if got := realtimePHPChecks(t, src+body); got["webshell_content_realtime"] != alert.Critical {
+				t.Errorf("%s, %q: findings %v", name, body, got)
+			}
+		}
+	}
+}
