@@ -408,6 +408,10 @@ func TestCompactStateLeavesDamagedSourceAndPreviewAlone(t *testing.T) {
 			}
 		}},
 		{"broken free list", false, corruptLastPage},
+		{"broken tree with leaked pages", false, func(t *testing.T, path string) {
+			leakFreePages(t, path)
+			corruptNestedPage(t, path)
+		}},
 		{"nested page without a free list", true, corruptNestedPage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

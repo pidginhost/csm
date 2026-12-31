@@ -71,27 +71,6 @@ var (
 // while holding the exclusive lock on its destination.
 func IsExportScratch(name string) bool { return exportScratchName.MatchString(name) }
 
-// removeExportSnapshots deletes the full database copies an interrupted export
-// left in the state directory. The caller holds the lock on csm.db.
-func removeExportSnapshots(statePath string) error {
-	entries, err := os.ReadDir(statePath)
-	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), "csm-export-bbolt-") {
-			continue
-		}
-		path := filepath.Join(statePath, e.Name())
-		remove := e.Type().IsRegular() && IsExportScratch(e.Name())
-		if e.IsDir() {
-			scratch, checkErr := IsExportScratchDir(path)
-			err, remove = errors.Join(err, checkErr), scratch
-		}
-		if remove {
-			err = errors.Join(err, os.RemoveAll(path))
-		}
-	}
-	return err
-}
-
 // IsExportScratchDir recognizes a private, interrupted firewall snapshot.
 // Check every entry before the scheduler removes anything: a directory
 // with an operator's files can also have the name of a snapshot.
@@ -278,25 +257,46 @@ func (db *DB) Export(opts ExportOptions) (*ExportResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("checking the firewall journal: %w", err)
 	}
-	// Raw snapshots are reopened by name while being sanitized. Keep them
-	// in private state storage, even when exporting to a shared mount.
-	snap, err := os.CreateTemp(stateRoot, "csm-export-bbolt-*.snap")
+	// Sanitization creates another copy beside the ledger. Keep all copies
+	// under the same database lock even when the file source is elsewhere.
+	stageName := exportStagePrefix + rand.Text()
+	stage := filepath.Join(db.snapshotDir, stageName)
+	state, err := safepath.OpenDir(db.snapshotDir)
 	if err != nil {
-		return nil, fmt.Errorf("creating bbolt snapshot temp: %w", err)
+		return nil, err
 	}
-	snapPath := snap.Name()
-	defer func() { _ = os.Remove(snapPath) }()
+	defer func() { _ = state.Close() }()
+	stateInfo, err := state.Info()
+	if err != nil {
+		return nil, err
+	}
+	if err = os.Mkdir(stage, 0o700); err != nil {
+		return nil, fmt.Errorf("creating export directory: %w", err)
+	}
+	scratch, err := state.Walk(stageName)
+	if err != nil {
+		return nil, errors.Join(err, state.RemoveDir(stageName))
+	}
+	defer func() { _ = scratch.Close() }()
+	stageInfo, err := scratch.Info()
+	if err != nil {
+		return nil, errors.Join(err, state.RemoveDir(stageName))
+	}
+	snap, err := scratch.OpenFile(exportLedgerName(stateInfo, stageInfo), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("creating bbolt snapshot temp: %w", errors.Join(err, state.RemoveDir(stageName)))
+	}
+	defer func() {
+		if cleanupErr := removeExportStage(state, scratch); cleanupErr != nil {
+			fmt.Fprintf(os.Stderr, "store: removing export snapshots: %v\n", cleanupErr)
+		}
+	}()
+	snapPath := filepath.Join(stage, snap.Name())
 
 	// The diagnostic filter checks original inodes, never staging files.
 	hasFirewall := opts.IncludeFile == nil || journal != nil && opts.IncludeFile(filepath.Join(stateRoot, FirewallJournalPath), journal)
-	stage := snapPath + ".journal"
 	fwDir := filepath.Join(stage, "firewall")
 	if hasFirewall {
-		if err = os.Mkdir(stage, 0o700); err != nil {
-			_ = snap.Close()
-			return nil, fmt.Errorf("copying the firewall state: %w", err)
-		}
-		defer func() { _ = os.RemoveAll(stage) }()
 		if err = os.Mkdir(fwDir, 0o700); err != nil {
 			_ = snap.Close()
 			return nil, err

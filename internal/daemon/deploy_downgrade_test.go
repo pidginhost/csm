@@ -266,6 +266,7 @@ func TestDeployRequiresStoppedService(t *testing.T) {
 					"set -euo pipefail", "SERVICE_NAME=csm", "BINARY_PATH=" + binary,
 					"systemctl() { return " + tc.systemctl + "; }",
 					`pgrep() { [[ "$*" == *"-U 0"* ]] || return 3; [ ` + tc.pgrep + ` != 0 ] || echo ` + pid + `; return ` + tc.pgrep + `; }`,
+					"python3() { return 127; }",
 					"sleep() { echo waiting; command sleep 0.02; }", "remove_legacy_timers() { :; }",
 				}
 				if tc.unreadable {
