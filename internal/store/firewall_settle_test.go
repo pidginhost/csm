@@ -457,6 +457,9 @@ func TestSettleSurvivesACrashAtEveryStep(t *testing.T) {
 				} else if fresh := c.rows == "" && errors.Is(err, firewall.ErrStateUninitialized); err != nil && !fresh || !reflect.DeepEqual(rows, c.want()) {
 					t.Errorf("%s: read after crash = %+v, %v; want %q", name, rows, err, c.rows)
 				}
+				if err = CheckFirewall(h.path); (c.empty || c.recovered) && !errors.Is(err, firewall.ErrStateCorrupt) {
+					t.Errorf("%s: a command that would hide the damage got %v", name, err)
+				}
 				if !reflect.DeepEqual(before, filesOf(t, h.dir)) {
 					t.Fatalf("%s: a read changed the files after a crash", name)
 				}
