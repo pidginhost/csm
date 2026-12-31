@@ -341,21 +341,26 @@ func readConfigFile(path string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
+	data, _, err := readConfig(f, limit)
+	return data, err
+}
+
+func readConfig(f *os.File, limit int64) ([]byte, time.Time, error) {
 	info, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, os.ErrInvalid
+		return nil, time.Time{}, os.ErrInvalid
 	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	if int64(len(data)) > limit {
-		return nil, os.ErrInvalid
+		return nil, time.Time{}, os.ErrInvalid
 	}
-	return data, nil
+	return data, info.ModTime(), nil
 }
 
 // INISetting spans one statement, which may start or end mid-line.

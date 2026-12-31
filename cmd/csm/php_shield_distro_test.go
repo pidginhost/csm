@@ -392,7 +392,8 @@ func TestPHPShieldCoverageDoctorDistributionPHP(t *testing.T) {
 func TestFPMCoverageWarningLeavesOutRefusedVersions(t *testing.T) {
 	_, root, _ := setupShieldDebian(t, "")
 	dir := func(version string) string { return filepath.Dir(shieldFPMIni(root, version)) }
-	warning, _ := fpmCoverageWarning(nil, []string{dir("8.3")})
+	masters, err := phpshield.FPMMasters(phpShieldProcRoot)
+	warning, _ := fpmCoverageWarning(masters, err, nil, []string{dir("8.3")})
 	if strings.Contains(warning, dir("8.3")) || !strings.Contains(warning, dir("8.4")) {
 		t.Fatalf("warning = %q", warning)
 	}

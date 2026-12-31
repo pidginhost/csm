@@ -278,6 +278,8 @@ If `open_basedir` or a PHP-FPM `chroot` may keep PHP from opening the Shield, CS
 
 Doctor ignores leftover PHP settings only when it can confirm that PHP was removed. It still checks running PHP-FPM services, even when their configuration directories are gone.
 
+A PHP-FPM is also covered if every one of its pools sets `auto_prepend_file` to the Shield and it started after its configuration last changed. A reload keeps the old start time, so restart it after such a change. Doctor does not warn about PHP-FPM in a container, because nothing on the host can load the Shield there. If the pools in a container load the installed Shield, doctor counts them.
+
 Only the exact name `auto_prepend_file` counts toward coverage. CSM checks how PHP 7 and PHP 8 read quoted values. If either reading disables the Shield, doctor warns. CSM ignores directives and restore markers that both versions read as quoted text. A heading that starts with `PATH` or `HOST` opens a conditional section, and a later ordinary heading does not end it.
 
 CSM counts CR, LF and CRLF as line endings. Settings on the same line share its line number. If a setting CSM switches off shares its line with a plugin, both are switched off. Give each setting its own line.
@@ -708,13 +710,15 @@ Installing, enabling, disabling or uninstalling PHP Shield through the CLI resta
 |-----|---------|
 | EasyApache, alt-php, LiteSpeed lsphp | Yes |
 | Debian, Ubuntu and Sury packages | PHP-FPM, the Apache module, CGI and LiteSpeed. Not the command line. |
-| RHEL-family and Remi packages | Yes, including the command line, which reads the same directory. |
+| RHEL-family and Remi packages | Yes. Not the command line: the Shield steps aside there. |
 | Plesk, DirectAdmin | By hand. Doctor lists the directories. |
 | Your own build | By hand. |
 
 To set a PHP up by hand, write `auto_prepend_file = /opt/csm/php_shield.php` to `zzz_csm_shield.ini` in its ini scan directory, which `php --ini` shows, and restart it. Remove the file before you uninstall CSM. PHP that still loads a deleted script fails every request.
 
-Where command-line PHP loads the Shield, it also refuses scripts in blocked places, so `php /tmp/job.php` stops working.
+Command-line EasyApache, alt-php and LiteSpeed PHP loads the Shield too. It refuses scripts in blocked places, so `php /tmp/job.php` stops working. The same goes for a PHP you set up by hand.
+
+With SELinux enabled, CSM gives the Shield's event socket the web server's label, so that PHP-FPM can send events. This needs no policy module.
 
 While `php_shield.enabled` is on and the Shield is installed, CSM looks for PHP versions without a Shield setting at startup and every 10 minutes. This includes versions already on the server when you upgrade CSM. CSM adds the setting with the locks the other versions have, restarts every affected PHP-FPM service and reloads Apache.
 

@@ -26,6 +26,15 @@
  * it stops execution even if PHP cannot log the event or set the status.
  */
 
+// The RHEL family and Remi share one ini directory between PHP-FPM and the
+// command line, which every other distribution leaves without the Shield.
+try {
+    if (PHP_SAPI === 'cli' && (PHP_CONFIG_FILE_SCAN_DIR === '/etc/php.d' ||
+        @strpos(PHP_CONFIG_FILE_SCAN_DIR, '/etc/opt/remi/') === 0)) return;
+} catch (Throwable $e) {
+} catch (Exception $e) {
+}
+
 // A disabled define() must not turn a path into the name of an undefined
 // constant on old PHP. Only publishing these settings to the site needs it.
 class CSMShieldPaths {

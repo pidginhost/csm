@@ -18,8 +18,11 @@ import (
 
 // FPMMaster is a running PHP-FPM supervisor and the ini scan directory
 // next to its configuration. A zero start time means coverage is unknown.
+// IniDir is empty for one in a container: its directory is not on this host,
+// whatever its name.
 type FPMMaster struct {
 	PID     int
+	Config  string
 	IniDir  string
 	Unit    string
 	Started time.Time
@@ -39,6 +42,7 @@ func FPMMasters(procRoot string) ([]FPMMaster, error) {
 		return nil, err
 	}
 	boot := fpmBootTime(procRoot)
+	hostRoot, _ := os.Stat(filepath.Join(procRoot, "1/root"))
 	var out []FPMMaster
 	var scanErr error
 	if boot.IsZero() {
@@ -56,7 +60,10 @@ func FPMMasters(procRoot string) ([]FPMMaster, error) {
 		}
 		if err == nil {
 			var master FPMMaster
-			master, err = readFPMMaster(proc, pid, boot)
+			master, err = readFPMMaster(proc, pid, boot, func() bool {
+				root, statErr := os.Stat(filepath.Join(procRoot, e.Name(), "root"))
+				return statErr == nil && hostRoot != nil && !os.SameFile(hostRoot, root)
+			})
 			if errors.Is(err, os.ErrNotExist) {
 				// A missing file on a live process leaves coverage unknown.
 				if _, statErr := proc.Stat("stat"); errors.Is(statErr, os.ErrNotExist) {
@@ -91,7 +98,7 @@ func fpmBootTime(root string) time.Time {
 	return now.Add(-uptime - 10*time.Millisecond)
 }
 
-func readFPMMaster(proc *os.Root, pid int, boot time.Time) (FPMMaster, error) {
+func readFPMMaster(proc *os.Root, pid int, boot time.Time, inContainer func() bool) (FPMMaster, error) {
 	// A tenant can choose argv, including a real service's configuration.
 	// Check credentials before accessing process-controlled memory.
 	status, err := proc.ReadFile("status")
@@ -134,12 +141,19 @@ func readFPMMaster(proc *os.Root, pid int, boot time.Time) (FPMMaster, error) {
 	if !reFPMExe.MatchString(filepath.Base(strings.TrimSuffix(exe, " (deleted)"))) {
 		return FPMMaster{}, nil
 	}
+	container := inContainer()
 	path, left := strings.CutPrefix(string(title[len(prefix):]), "(")
 	config, right := strings.CutSuffix(path, ")")
 	if !left || !right || !filepath.IsAbs(config) || filepath.Clean(config) != config || strings.ContainsAny(config, "\x00\r\n") {
+		if container {
+			return FPMMaster{}, nil
+		}
 		return FPMMaster{}, errors.New("ambiguous PHP-FPM configuration path")
 	}
-	m := FPMMaster{PID: pid, IniDir: fpmIniDir(filepath.Dir(config))}
+	m := FPMMaster{PID: pid, Config: config}
+	if !container {
+		m.IniDir = fpmIniDir(filepath.Dir(config))
+	}
 	if data, err := proc.ReadFile("cgroup"); err == nil {
 		m.Unit = procUnit(data)
 	}
