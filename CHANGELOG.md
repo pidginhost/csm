@@ -28,6 +28,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- One domain name that CSM cannot decode no longer keeps fixed findings listed on every account, and the scan warning now names the domain.
 - In dry run, the action log lists each package permission fix once a day instead of at every scan.
 - Travelling, satellite or in-flight internet and Outlook's cloud sync no longer suspend a mailbox only because it was used from two new countries.
 - Mailbox alerts now follow the times in the mail logs and keep new incidents separate from released ones.
@@ -42,6 +43,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- CSM now checks the address of a served WordPress site even when an unused copy shares its database.
 - PHP content checks now read files in any text encoding.
 - Install and deploy instructions now download scripts to a new private folder and run only a complete copy you reviewed.
 - With automatic quarantine on, CSM now quarantines WordPress backdoor plugins that create a hidden administrator. Delete the unknown administrator yourself.

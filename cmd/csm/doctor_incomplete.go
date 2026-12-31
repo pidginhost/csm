@@ -44,7 +44,7 @@ func unreadSitesDoctorCheck(sites map[string][]string) DoctorCheck {
 	}
 	check.Status = "warn"
 	check.Message = "some checks could not read or finish these paths, so earlier findings there can stay listed: " + strings.Join(parts, "; ")
-	check.Fix = "look for a document root that is a broken link, a configuration file without a database login, a database that refuses the site's login, " +
+	check.Fix = "look for a document root that is a broken link, a configuration file without a database login, a database that refuses the site's login, a domain name that cannot be decoded, " +
 		"a damaged archive, a file the web server gives no answer for or a site with very many files; csm status --json lists every path under unread_sites"
 	return check
 }

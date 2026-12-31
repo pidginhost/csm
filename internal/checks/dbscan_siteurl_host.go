@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/mysqlclient"
@@ -187,4 +189,35 @@ func panelDomainOwnsDescendants(domain string) bool {
 	}
 	_, err := publicsuffix.EffectiveTLDPlusOne(domain)
 	return err == nil
+}
+
+// undecodableDomain returns the first of an account's panel domains, as
+// written, that names no host.
+func undecodableDomain(domains []string) string {
+	for _, raw := range domains {
+		if panelDomainIdentity(raw).name == "" {
+			return raw
+		}
+	}
+	return ""
+}
+
+// Keep the same display budget as example paths, without splitting a
+// character or its ASCII escape inside the quoted name.
+func quotedDomainExample(name string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for len(name) > 0 {
+		_, size := utf8.DecodeRuneInString(name)
+		q := strconv.QuoteToASCII(name[:size])
+		escaped := q[1 : len(q)-1]
+		if b.Len()-1+len(escaped) > dbCoverageExampleLimit {
+			b.WriteString("...")
+			break
+		}
+		b.WriteString(escaped)
+		name = name[size:]
+	}
+	b.WriteByte('"')
+	return b.String()
 }

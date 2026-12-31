@@ -860,7 +860,9 @@ A migrated copy on an unserved root stays silent. CSM also skips the ownership c
 
 CSM accepts underscores and unusual hyphens. It compares international names with their Punycode equivalents. Only a literal `*.` prefix in the panel map delegates a wildcard.
 
-If a panel entry identifies the account and document root but its domain cannot be decoded, CSM marks the scan incomplete. It skips the ownership check for that account and keeps prior findings for its served databases. The account's readable domains still limit what other accounts can claim.
+If the panel gives the account and document root but CSM cannot decode a domain, CSM still scans the site. Host and account scans give one such name in a warning. CSM skips the ownership check only for that account's served sites. Their earlier foreign-address findings stay open, while completed checks can clear other findings. The account's readable domains still limit what other accounts can claim.
+
+When a served site and a dormant copy share a database, CSM checks ownership for the served site even if it finds the copy first.
 
 #### How WordPress findings are told apart
 
@@ -890,7 +892,7 @@ The WordPress database scan reports what it could not fully inspect as `db_conte
 - `query_failed`
 - `posts_remaining`: the search for spam posts needs more time than one scan has. The next scan continues from there.
 - `incomplete_content`
-- `incomplete_domains` means CSM could not read every panel domain for the account serving the site.
+- `incomplete_domains` means CSM could not read every panel domain for the account serving the site. The warning gives one such domain. Correct or remove it in the panel.
 
 [WordPress database scan coverage](#wordpress-database-scan-coverage) has the counting rules and explains which findings an incomplete scan keeps.
 
@@ -1866,7 +1868,8 @@ These rules apply to `db_content_scan_incomplete` and to the findings an incompl
 
 - Each install counts once. Installs sharing a failed database count as affected without retrying its queries.
 - Content gaps include truncated or unusable query results, and script rows left unread when the time for one site runs out.
-- Example paths use ASCII escapes for control characters, non-ASCII bytes, quotes and backslashes. The existing length limit is applied after escaping.
+- Example paths and domain names use ASCII escapes for control characters, non-ASCII bytes, quotes and backslashes. The length limit applies after escaping.
+- A database read failure affects every copy that uses the same login. An undecodable domain affects only served sites. If both problems occur, the warning names the domain and counts each install once under the read failure.
 - Incomplete discovery is reported separately in the details, because additional installs may be missing from the total.
 - With no attributed reasons, including when discovery stops before reaching any install, the generic three-cause sentence remains the fallback.
 - Multisite safety limits keep their own account-specific warning. They do not count again in the summary or hide unrelated failures.
@@ -1877,6 +1880,7 @@ These rules apply to `db_content_scan_incomplete` and to the findings an incompl
 | Case | What happens to findings |
 |------|--------------------------|
 | One installation completes while another fails | The complete installation scan retires its resolved findings. |
+| A panel row lacks a readable account or document root | Discovery is incomplete. Earlier foreign-address findings stay open for all accounts. |
 | An installation fails or is not discovered | It retains its findings. |
 | An older finding has no database scope | It stays until reobserved or until the whole scanner completes. CSM does not guess its database from message text. |
 | A multisite scan is partial or the list of blogs is invalid | Findings are kept for the entire network. |

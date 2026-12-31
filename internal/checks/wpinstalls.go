@@ -390,9 +390,9 @@ func (index *cmsInventory) readPanel(ctx context.Context, scope string) {
 			}
 			domainKey := panelDomainIdentity(vh.rawDomain)
 			if domainKey.name == "" {
-				// The row still maps its document root. Keep the name as
-				// written, so the ownership index knows whose list is short.
-				d.incomplete = true
+				// The row still maps its document root, so no site is
+				// missing. Keep the name as written, so the ownership index
+				// knows whose list is short.
 				panelDomains[vh.user] = append(panelDomains[vh.user], vh.rawDomain)
 			} else {
 				owner, exists := domainOwners[domainKey]
