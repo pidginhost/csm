@@ -822,7 +822,7 @@ systemctl start csm
 
 `csm store export` omits private in-progress staging files and unconfirmed firewall rollback artifacts. A sibling `<path>.sha256` companion file holds the archive hash for verification.
 
-Choose a private destination outside the state and rules directories. Leave room on the state volume for temporary database copies, even when the backup goes to a network share. CSM writes the archive and checksum to new files so anyone holding the old files open cannot read the new backup.
+Choose a private destination outside the state and rules directories. Leave room on the state volume for temporary database copies, even when the backup goes to a network share. If an export is interrupted, the next start removes those copies. CSM writes the archive and checksum to new files so anyone holding the old files open cannot read the new backup.
 
 ### Store import flags
 

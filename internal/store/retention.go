@@ -221,8 +221,8 @@ func CompactState(statePath string, preview bool, due func(size, free int64) boo
 	if err != nil {
 		return 0, 0, "", errors.Join(err, file.Close())
 	}
-	// A live reader can fall back to an older transaction and read around
-	// unreachable pages. Replacing the file would discard them permanently.
+	// A live reader can fall back to an older transaction. Replacing the file
+	// would discard the newer one permanently.
 	if !v.meta.intact {
 		return 0, 0, "", errors.Join(errors.New("damaged state database metadata"), file.Close())
 	}
@@ -230,7 +230,7 @@ func CompactState(statePath string, preview bool, due func(size, free int64) boo
 	if known && !due(info.Size(), v.free*v.meta.pageSize) {
 		return 0, 0, "", file.Close()
 	}
-	if err = v.checkTrees(); err != nil {
+	if err = v.checkTrees(); err != nil && !errors.Is(err, errLeakedPages) {
 		return 0, 0, "", errors.Join(err, file.Close())
 	}
 	src, err := bolt.Open(file.Name(), 0o600, &bolt.Options{

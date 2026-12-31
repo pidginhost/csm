@@ -566,8 +566,9 @@ rollback_upgrade() {
     die "${reason} - rolled back to previous version"
 }
 
-# Match the real user, including for setuid programs. A PID from pgrep
-# can be recycled, so check and signal through the same /proc descriptor.
+# Match the real user, including for setuid programs. A PID from pgrep can be
+# recycled, so make every check through one /proc descriptor and signal right
+# after them. pidfd_send_signal would close the last gap, but RHEL 8 lacks it.
 daemon_pids() {
     local pids pid status=0 proc=/proc/self/fd/3 ids binary cmd exe
     pids=$(pgrep -U 0 -f "^${BINARY_PATH} daemon( |$)" 2>/dev/null) || status=$?
@@ -597,15 +598,7 @@ daemon_pids() {
                 fi
             fi
             if [[ "${1:-}" = kill ]]; then
-                python3 -I -S -c '
-import signal, sys
-try:
-    signal.pidfd_send_signal(3, signal.SIGKILL)
-except ProcessLookupError:
-    pass
-except (AttributeError, OSError):
-    sys.exit("Cannot safely signal the daemon through its process descriptor")
-' || exit 1
+                kill -9 "$pid" 2>/dev/null || true
             fi
             echo "$pid"
         ) 3<"/proc/$pid"; then

@@ -71,6 +71,27 @@ var (
 // while holding the exclusive lock on its destination.
 func IsExportScratch(name string) bool { return exportScratchName.MatchString(name) }
 
+// removeExportSnapshots deletes the full database copies an interrupted export
+// left in the state directory. The caller holds the lock on csm.db.
+func removeExportSnapshots(statePath string) error {
+	entries, err := os.ReadDir(statePath)
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), "csm-export-bbolt-") {
+			continue
+		}
+		path := filepath.Join(statePath, e.Name())
+		remove := e.Type().IsRegular() && IsExportScratch(e.Name())
+		if e.IsDir() {
+			scratch, checkErr := IsExportScratchDir(path)
+			err, remove = errors.Join(err, checkErr), scratch
+		}
+		if remove {
+			err = errors.Join(err, os.RemoveAll(path))
+		}
+	}
+	return err
+}
+
 // IsExportScratchDir recognizes a private, interrupted firewall snapshot.
 // Check every entry before the scheduler removes anything: a directory
 // with an operator's files can also have the name of a snapshot.

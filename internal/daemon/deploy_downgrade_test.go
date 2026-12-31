@@ -266,7 +266,6 @@ func TestDeployRequiresStoppedService(t *testing.T) {
 					"set -euo pipefail", "SERVICE_NAME=csm", "BINARY_PATH=" + binary,
 					"systemctl() { return " + tc.systemctl + "; }",
 					`pgrep() { [[ "$*" == *"-U 0"* ]] || return 3; [ ` + tc.pgrep + ` != 0 ] || echo ` + pid + `; return ` + tc.pgrep + `; }`,
-					"kill() { echo 'numeric PID signal' >&2; return 1; }",
 					"sleep() { echo waiting; command sleep 0.02; }", "remove_legacy_timers() { :; }",
 				}
 				if tc.unreadable {
@@ -277,7 +276,7 @@ func TestDeployRequiresStoppedService(t *testing.T) {
 					body = append(body, `awk() { echo "$((EUID+1)) $EUID"; }`)
 				}
 				if tc.unkillable {
-					body = append(body, "python3() { :; }")
+					body = append(body, "kill() { :; }")
 				}
 				script := filepath.Join(repoRootFromDaemonTest(), rel)
 				body = append(body, extractShellFunction(t, script, "daemon_pids"), extractShellFunction(t, script, "stop_services"),

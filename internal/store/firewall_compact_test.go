@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -406,7 +407,6 @@ func TestCompactStateLeavesDamagedSourceAndPreviewAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{"shortened free list", false, leakFreePages},
 		{"broken free list", false, corruptLastPage},
 		{"nested page without a free list", true, corruptNestedPage},
 	} {
@@ -453,5 +453,49 @@ func TestCompactStateWithoutSavedFreeList(t *testing.T) {
 	}
 	if err = verifySnapshot(path); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Leaked pages only waste space, and compaction is what gives it back.
+func TestCompactStateReclaimsLeakedPages(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "csm.db")
+	writeSnapshot(t, path, false)
+	rows := func() map[string]string {
+		db, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		out := map[string]string{}
+		var walk func(string, *bolt.Bucket) error
+		walk = func(at string, b *bolt.Bucket) error {
+			return b.ForEach(func(k, v []byte) error {
+				name := at + "/" + string(k)
+				if v == nil {
+					return walk(name, b.Bucket(k))
+				}
+				out[name] = string(v)
+				return nil
+			})
+		}
+		if err = db.View(func(tx *bolt.Tx) error {
+			return tx.ForEach(func(name []byte, b *bolt.Bucket) error { return walk(string(name), b) })
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	want := rows()
+	leakFreePages(t, path)
+	src, dst, result, err := CompactState(dir, false, always)
+	if err != nil || result != path || dst >= src {
+		t.Fatalf("compacted %d to %d bytes at %q, error %v", src, dst, result, err)
+	}
+	if err = verifySnapshot(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := rows(); len(want) == 0 || !maps.Equal(got, want) {
+		t.Fatalf("compaction kept %d of %d rows", len(got), len(want))
 	}
 }

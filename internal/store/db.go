@@ -148,6 +148,10 @@ func Open(statePath string) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening bbolt: %w", err)
 	}
+	// The lock on csm.db proves that no export is still using these.
+	if err = removeExportSnapshots(statePath); err != nil {
+		fmt.Fprintf(os.Stderr, "store: removing interrupted export snapshots: %v\n", err)
+	}
 
 	db := &DB{bolt: bdb, path: dbPath}
 	// Create all buckets

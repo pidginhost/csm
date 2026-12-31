@@ -188,3 +188,31 @@ func TestExportKeepsDatabaseSnapshotsOffTheShare(t *testing.T) {
 		t.Fatal("export omitted a database")
 	}
 }
+
+// A crash during an export must not leave a full database copy behind for good.
+func TestOpenRemovesInterruptedExportSnapshots(t *testing.T) {
+	state := t.TempDir()
+	if err := openStateLedger(t, state).Close(); err != nil {
+		t.Fatal(err)
+	}
+	putTree(t, state, map[string]string{
+		"csm-export-bbolt-123.snap":                              "database copy",
+		"csm-export-bbolt-123.snap.journal/firewall/firewall.db": "firewall copy",
+		"csm-export-bbolt-9.snap.journal/notes":                  "not ours",
+		"csm-export-bbolt-9.snap.bak":                            "not ours",
+	})
+	for _, dir := range []string{"csm-export-bbolt-123.snap.journal", "csm-export-bbolt-123.snap.journal/firewall"} {
+		if err := os.Chmod(filepath.Join(state, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	openStateLedger(t, state)
+	for name, want := range map[string]bool{
+		"csm-export-bbolt-123.snap": false, "csm-export-bbolt-123.snap.journal": false,
+		"csm-export-bbolt-9.snap.journal/notes": true, "csm-export-bbolt-9.snap.bak": true,
+	} {
+		if _, err := os.Lstat(filepath.Join(state, name)); (err == nil) != want {
+			t.Errorf("%s kept %t, want %t (%v)", name, err == nil, want, err)
+		}
+	}
+}
