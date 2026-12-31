@@ -85,11 +85,16 @@ func apacheCanLock(err error) bool {
 // Shield setting, because it may be unable to open the script. A removed version
 // is skipped without an error.
 func refusedShieldIni(iniDir string) (bool, error) {
-	if _, err := os.Lstat(filepath.Join(iniDir, phpshield.IniName)); !errors.Is(err, os.ErrNotExist) {
-		return false, nil
+	path := filepath.Join(iniDir, phpshield.IniName)
+	info, err := os.Lstat(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return true, err
+	}
+	if err == nil && info.IsDir() {
+		return true, fmt.Errorf("%s is a directory", path)
 	}
 	files := phpshield.RefusedBy(iniDir, phpShieldIniDirGlobs)
-	if len(files) == 0 {
+	if len(files) == 0 || err == nil && info.Mode().IsRegular() && phpshield.IniDirLoadsShield(iniDir, phpShieldPath) {
 		return false, nil
 	}
 	if _, _, installed := phpshield.IniCoverage([]string{iniDir}, phpShieldPath); !installed {
@@ -117,6 +122,10 @@ func installedShieldPinDirs() (dirs []string, err error) {
 // place stay and also apply to PHP versions added since: the plugins were
 // registered for every site.
 func (inst *Installer) configureShieldPHP(cfg *config.Config) (int, error) {
+	// Deployment preserves existing permissions, even a root-only script.
+	if _, err := phpshield.ReadScript(phpShieldPath); err != nil {
+		return 0, err
+	}
 	dirs, pinErr := inst.preparePin(cfg)
 	if pinErr != nil || cfg == nil {
 		var err error
@@ -126,6 +135,18 @@ func (inst *Installer) configureShieldPHP(cfg *config.Config) (int, error) {
 	}
 	deployed, changed, writeErr := writePHPShieldIniFiles(dirs)
 	err := errors.Join(pinErr, writeErr)
+	if cfg != nil && len(dirs) != 0 && apacheCanLock(err) {
+		// The module lock also reaches PHP with no scan directory, or
+		// where an existing setting did not need a new file.
+		for _, dir := range phpshield.ActiveIniDirs(phpShieldIniDirGlobs, phpShieldProcRoot) {
+			if !phpshield.LoadedByApache(dir) {
+				continue
+			}
+			if files := phpshield.RefusedBy(dir, phpShieldIniDirGlobs); len(files) != 0 {
+				err = errors.Join(err, shieldRefusal{dir, files})
+			}
+		}
+	}
 	var apache webserver.ApacheShieldStatus
 	if cfg != nil && apacheCanLock(err) {
 		var lockErr error

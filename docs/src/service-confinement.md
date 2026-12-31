@@ -39,7 +39,7 @@ The daemon also cannot write `/etc/audit`. At startup it compares its audit rule
 
 The SELinux policy on RHEL 8, 9 and 10 and their rebuilds does not let systemd make `/etc/audit` writable for one service. Do not add it to `ReadWritePaths=` in a drop-in: with SELinux enforcing, CSM then fails to start with `226/NAMESPACE`.
 
-PHP configuration is read-only for the daemon too. When PHP Shield is on and a PHP version has no Shield setting, the daemon runs `csm php-shield-sync` in a short-lived service. It reads the CSM configuration again, writes the setting for that version only and restarts its PHP. Your `ReadWritePaths=` need no change.
+PHP configuration is read-only for the daemon too. When PHP Shield is on and a PHP version has no Shield setting, the daemon runs `csm php-shield-sync` in a short-lived service. It reads the CSM configuration again, adds missing settings and restarts affected PHP services. If `systemd-run` cannot start the service, CSM logs a warning and leaves PHP alone. Your `ReadWritePaths=` need no change.
 
 Two AF_ALG changes happen outside the daemon's own write access:
 

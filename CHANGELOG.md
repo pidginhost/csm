@@ -13,7 +13,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - CSM checks WordPress plugins, Composer packages and npm packages against daily advisories by default and emails critical alerts for active plugins. Set a public key for custom mirrors.
 - A public advisory page now lists CSM security problems with severity, affected and fixed versions, and what to do. Release pages link to it.
-- PHP Shield now covers Debian, Ubuntu, RHEL-family and Remi PHP, and picks up PHP versions installed later. Hosts with it enabled start blocking after the upgrade, so allow `/opt/csm/` in `open_basedir` first.
+- When enabled, PHP Shield automatically protects existing and newly installed Debian, Ubuntu, RHEL-family and Remi PHP versions.
 
 ### Changed
 
@@ -29,6 +29,11 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP Shield lets more legitimate requests through when plugins store callbacks for later or reuse names in separate functions.
 - Mail alerts report the same local delivery for every recipient of a large mailing list.
 - CSM no longer pairs crawler checks with unrelated redirects in other sections.
+- CSM skips PHP versions that cannot read PHP Shield so their sites keep working.
+- Automatic PHP Shield setup respects local edits and site overrides.
+- CSM warns and leaves PHP settings alone when it cannot start automatic Shield setup.
+- Enabling or disabling PHP Shield restarts all affected PHP-FPM services that share their settings.
+- Disabling PHP Shield reports incomplete removal even when another step fails.
 
 ### Security
 
@@ -41,6 +46,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Forwarder checks now read the lists that aliases include and report external addresses and commands in them. Review any include reported as unchecked.
 - Mail scanning no longer mistakes text that the mail server stores with a queued message for its headers.
 - PHP Shield now also blocks scripts that copy, pad or pipe a function name from the visitor before calling it.
+- CSM keeps security plugins active when it cannot confirm that PHP Shield will load them on every PHP version.
 
 ## [4.26.0] - 2026-12-30
 

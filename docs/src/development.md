@@ -93,7 +93,7 @@ The test starts a disposable container with external networking disabled. It sen
 
 ### PHP Shield with distribution PHP
 
-`scripts/ci-php-shield-test.sh` enables the Shield, then installs PHP and requires the running daemon to make it refuse a blocked path. It covers PHP-FPM, and on the Debian family also the Apache module. It then checks disable, enable and package removal. The integration job runs it on both servers after the suite.
+`scripts/ci-php-shield-test.sh` enables the Shield, then installs PHP and requires the running daemon to make it refuse a blocked path. It verifies PHP-FPM on both hosts and the Apache module on Debian. It also checks that command-line PHP loads the Shield on the RHEL family and stays separate on Debian. It then checks disable, enable and package removal. The integration job runs it on both servers after the suite.
 
 It installs and removes packages, so run it as root only on a disposable server or in a container that boots systemd, with the CSM package installed and no PHP:
 

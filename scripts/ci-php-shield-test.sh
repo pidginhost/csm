@@ -51,7 +51,7 @@ systemctl start "$web"
 /opt/csm/csm enable --php-shield
 
 if [[ "$family" = rhel ]]; then
-    dnf install -y -q php-fpm
+    dnf install -y -q php-fpm php-cli
     fpm=php-fpm
 else
     apt-get install -y -qq -o Acquire::Retries=5 php-fpm libapache2-mod-php
@@ -103,16 +103,22 @@ systemctl start csm.service
 wait_blocked 403
 for port in $ports; do
     page=$(curl -fsS "http://127.0.0.1:$port/page.php")
-    [[ "$page" = sapi=*" shield" ]] || { echo "ERROR: port $port serves an ordinary page as '$page'" >&2; exit 1; }
+    want="sapi=fpm-fcgi shield"
+    if [[ "$family" = debian && "$port" = 80 ]]; then
+        want="sapi=apache2handler shield"
+    fi
+    [[ "$page" = "$want" ]] || { echo "ERROR: port $port returned '$page', want '$want'" >&2; exit 1; }
     echo "port $port: $page"
 done
 # Doctor exits nonzero for unrelated warnings on a bare server.
 report=$(/opt/csm/csm doctor 2>/dev/null) || true
 grep -Fxq '[OK]   php shield: coverage' <<< "$report" || { echo "ERROR: doctor does not confirm coverage" >&2; exit 1; }
+page=$(php "$root/page.php")
+want="sapi=cli shield"
 if [[ "$family" = debian ]]; then
-    page=$(php "$root/page.php")
-    [[ "$page" = "sapi=cli plain" ]] || { echo "ERROR: command-line PHP loads the Shield: $page" >&2; exit 1; }
+    want="sapi=cli plain"
 fi
+[[ "$page" = "$want" ]] || { echo "ERROR: command-line PHP returned '$page', want '$want'" >&2; exit 1; }
 
 echo "=== Disable holds while the old daemon runs ==="
 /opt/csm/csm disable --php-shield

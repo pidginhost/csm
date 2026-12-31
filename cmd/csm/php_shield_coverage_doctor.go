@@ -63,13 +63,13 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 		return nil
 	}
 	const name = "php shield: coverage"
-	shield, err := readBoundedFile(phpShieldPath, 1<<20)
+	shield, err := phpshield.ReadScript(phpShieldPath)
 	if err != nil {
 		return []DoctorCheck{{
 			Name:    name,
 			Status:  "warn",
-			Message: "php_shield.enabled is set but the Shield script " + phpShieldPath + " is missing or unreadable, so it protects no PHP request",
-			Fix:     "run `csm install --php-shield-only`",
+			Message: "the Shield script is missing or unreadable: " + err.Error(),
+			Fix:     "check PHP worker permissions on the script and its directory. If the script is missing, run `csm install --php-shield-only`",
 		}}
 	}
 	if !shieldLoadsPreludes(shield) {
@@ -102,14 +102,14 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 	}
 	if len(manual) > 0 {
 		warnings = append(warnings, "CSM does not manage the PHP that reads "+strings.Join(manual, ", ")+", and it runs without the Shield")
-		fixes = append(fixes, "write `auto_prepend_file = "+phpShieldPath+"` to "+phpshield.IniName+" in each of these directories, then restart that PHP")
+		fixes = append(fixes, "check pool and site restrictions and overrides. Set `auto_prepend_file = "+phpShieldPath+"` in "+phpshield.IniName+" in each of these directories, then restart that PHP")
 	}
 	if !installed && len(apache) == 0 {
 		warnings = append(warnings, "no supported PHP installation was found")
 		fixes = append(fixes, "verify the active PHP configuration")
 	} else if len(missing) > 0 {
 		warnings = append(warnings, "cannot confirm PHP Shield coverage in "+strings.Join(missing, ", "))
-		fixes = append(fixes, "run `csm enable --php-shield`, then restart PHP")
+		fixes = append(fixes, "check for auto_prepend_file overrides in PHP, pool and web server settings. Run `csm enable --php-shield`, then restart PHP")
 	}
 	if warning, fix := fpmCoverageWarning(written, refused); warning != "" {
 		warnings = append(warnings, warning)

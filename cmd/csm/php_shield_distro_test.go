@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/health"
 	"github.com/pidginhost/csm/internal/integration/webserver"
 	"github.com/pidginhost/csm/internal/phpshield"
@@ -93,7 +96,7 @@ func TestEnablePHPShieldSkipsRestrictedPool(t *testing.T) {
 	}
 
 	// A version that already loads the Shield is updated as before.
-	if err := os.WriteFile(shieldFPMIni(root, "8.3"), []byte("; old\n"), 0o644); err != nil {
+	if err := os.WriteFile(shieldFPMIni(root, "8.3"), []byte("auto_prepend_file = "+phpShieldPath+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := inst.EnablePHPShield(); err != nil {
@@ -101,6 +104,46 @@ func TestEnablePHPShieldSkipsRestrictedPool(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(shieldFPMIni(root, "8.3")); string(got) != phpshield.IniContent(phpShieldPath, nil) {
 		t.Errorf("existing setting not updated: %q", got)
+	}
+}
+
+// A file at the managed name does not mean that PHP loads the Shield.
+func TestEnablePHPShieldKeepsInactiveRestrictedSetting(t *testing.T) {
+	for _, body := range []string{"; old\n", "auto_prepend_file = none\n"} {
+		inst, root, commands := setupShieldDebian(t, "")
+		pool := restrictShieldPool(t, root, "8.3")
+		ini := shieldFPMIni(root, "8.3")
+		if err := os.WriteFile(ini, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := inst.EnablePHPShield(); err == nil || !strings.Contains(err.Error(), pool) {
+			t.Errorf("err = %v, want the restriction in %s", err, pool)
+		}
+		if got, err := os.ReadFile(ini); err != nil || string(got) != body {
+			t.Errorf("restricted PHP setting changed: %q, %v", got, err)
+		}
+		if !slices.Equal(*commands, []string{"systemctl restart php8.4-fpm.service"}) {
+			t.Errorf("restarted %v", *commands)
+		}
+	}
+}
+
+func TestEnablePHPShieldRequiresWorkerAccess(t *testing.T) {
+	for _, directory := range []bool{false, true} {
+		inst, root, commands := setupShieldDebian(t, "")
+		path, mode := phpShieldPath, os.FileMode(0o600)
+		if directory {
+			path, mode = filepath.Dir(path), 0o700
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := inst.EnablePHPShield(); err == nil || !strings.Contains(err.Error(), path) {
+			t.Errorf("error %v, want the inaccessible path %s", err, path)
+		}
+		if _, err := os.Lstat(shieldFPMIni(root, "8.3")); !errors.Is(err, os.ErrNotExist) || len(*commands) != 0 {
+			t.Errorf("activated an inaccessible script: ini error %v, restarts %v", err, *commands)
+		}
 	}
 }
 
@@ -113,6 +156,20 @@ func TestEnablePHPShieldLocksApacheBesideRestrictedPool(t *testing.T) {
 		locks int
 	}{
 		{"restricted PHP-FPM", func(t *testing.T, root string) { restrictShieldPool(t, root, "8.3") }, 1},
+		{"module without a scan directory", func(t *testing.T, root string) {
+			for path, body := range map[string]string{
+				"usr/lib/apache2/modules/libphp8.4.so": "",
+				"etc/php/8.4/apache2/php.ini":          "open_basedir = /srv\n",
+			} {
+				path = filepath.Join(root, path)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, 0},
 		{"restricted Apache site", func(t *testing.T, root string) {
 			restrictShieldPool(t, root, "8.3")
 			for path, body := range map[string]string{
@@ -136,7 +193,10 @@ func TestEnablePHPShieldLocksApacheBesideRestrictedPool(t *testing.T) {
 		}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			inst, root, _ := setupShieldDebian(t, "")
+			inst, root, _ := setupShieldDebian(t, shieldSyncPinned)
+			withShieldPin(t, []string{"/home"}, func(context.Context, *config.Config) (checks.ShieldPinReport, error) {
+				return checks.ShieldPinReport{}, nil
+			})
 			tc.setup(t, root)
 			locks := 0
 			inst.operations.apacheShield = func([]string) (webserver.ApacheShieldStatus, error) {
@@ -177,6 +237,51 @@ func TestDisablePHPShieldReportsDropinThatKeepsIt(t *testing.T) {
 	}
 	if _, err := os.Lstat(shieldFPMIni(root, "8.4")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("setting still there: %v", err)
+	}
+	// A simultaneous failure must not hide that the daemon will undo disable.
+	if err := os.WriteFile(shieldFPMIni(root, "8.4"), []byte(phpshield.IniContent(phpShieldPath, nil)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	failed := errors.New("restart failed")
+	inst.operations.runCommand = func(string, ...string) error { return failed }
+	if err := inst.DisablePHPShield(); !errors.Is(err, failed) || !strings.Contains(err.Error(), confDir) {
+		t.Fatalf("err = %v, want the restart failure and the conf.d directory", err)
+	}
+}
+
+func TestDisablePHPShieldReportsIncompleteDiscovery(t *testing.T) {
+	inst, root, commands := setupShieldDebian(t, "")
+	if err := inst.SyncPHPShield(); err != nil {
+		t.Fatal(err)
+	}
+	*commands = nil
+	loop := filepath.Join(root, "etc/php/8.3-link")
+	if err := os.Symlink(filepath.Base(loop), loop); err != nil {
+		t.Fatal(err)
+	}
+	if err := inst.DisablePHPShield(); err == nil || !strings.Contains(err.Error(), loop) {
+		t.Fatalf("error %v, want the unreadable PHP installation", err)
+	}
+	for _, version := range []string{"8.3", "8.4"} {
+		if _, err := os.Lstat(shieldFPMIni(root, version)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("PHP %s still configured: %v", version, err)
+		}
+	}
+	if !slices.Equal(*commands, []string{"systemctl restart php8.3-fpm.service", "systemctl restart php8.4-fpm.service"}) {
+		t.Errorf("restarted %v, want both accessible versions", *commands)
+	}
+	if cfg, err := inst.loadPHPShieldConfig(); err != nil || cfg.PHPShield.Enabled {
+		t.Fatalf("sync remains enabled after partial disable, load error %v", err)
+	}
+}
+
+func TestDisablePHPShieldReportsInvalidDropin(t *testing.T) {
+	inst, _, _ := setupShieldDebian(t, "")
+	if err := os.WriteFile(filepath.Join(os.Getenv("CSM_CONFIG_DIR"), "50-shield.yaml"), []byte("php_shield: ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := inst.DisablePHPShield(); err == nil || !strings.Contains(err.Error(), "50-shield.yaml") {
+		t.Fatalf("error %v, want the drop-in that prevented verification", err)
 	}
 }
 
@@ -234,6 +339,24 @@ func TestPHPShieldCoverageDoctorDistributionPHP(t *testing.T) {
 	}
 	if got = check(); got.Status != "ok" {
 		t.Fatalf("after enable: %+v", got)
+	}
+	if err := os.Chmod(phpShieldPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got = check(); got.Status != "warn" || !strings.Contains(got.Fix, "permission") {
+		t.Errorf("inaccessible script: %+v", got)
+	}
+	if err := os.Chmod(phpShieldPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pool, []byte("[www]\nphp_admin_value[auto_prepend_file] = none\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got = check(); got.Status != "warn" || !strings.Contains(got.Fix, "auto_prepend_file") || !strings.Contains(got.Message, "/8.3/") {
+		t.Fatalf("pool replaces Shield: %+v", got)
+	}
+	if err := os.WriteFile(pool, []byte("[www]\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 
 	// Plesk's own PHP needs the operator, also beside covered PHP.

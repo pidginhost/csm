@@ -103,6 +103,8 @@ With PHP Shield enabled, `php_shield_override` reports an `.htaccess` or `.user.
 
 The response runs with `auto_response.enabled` and `auto_response.clean_htaccess`. CSM keeps the plugin setting active until it finds the chaining Shield and its effective prepend setting for every installed PHP version, including Plesk and DirectAdmin PHP that you set up by hand. It follows linked directories and ignores a version only when it can confirm removal.
 
+On distribution, Remi, Plesk and DirectAdmin PHP, check for overrides in PHP-FPM pools, web server settings and conditional ini sections. If `open_basedir` allows only the Shield script, PHP cannot read the plugin list. Allow `/opt/csm/` so both are readable.
+
 Each running PHP-FPM master for a supported installation must have started after the Shield setting was written. This applies even if the installation has since been deleted. Unrelated services such as cPanel's own PHP-FPM do not count. If the process scan is incomplete, existing plugin entries remain available to other PHP versions. Run `csm doctor` to check coverage.
 
 On LiteSpeed, CSM switches off a plugin setting inside `<IfModule LiteSpeed>` or a `mod_php` or `php_module` check, which LiteSpeed applies. A setting inside another module check is switched off only when it repeats that setting or an unconditional one. CSM keeps plugin settings when it cannot confirm the plugin, when handlers name different files, or when the sections are malformed.

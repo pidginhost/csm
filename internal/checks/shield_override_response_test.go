@@ -188,6 +188,28 @@ func runStaleFPM(t *testing.T, iniDir string) {
 // unknown file is switched off regardless.
 func TestAutoNeutralizeKeepsPluginWhenShieldCannotChain(t *testing.T) {
 	for name, setup := range map[string]func(t *testing.T){
+		"workers cannot read script": func(t *testing.T) {
+			if err := os.Chmod(shieldScriptPath, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"pool can read script alone": func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "etc/php/8.4/fpm/conf.d")
+			shieldIniDirGlobs = append(slices.Clone(shieldIniDirGlobs), dir)
+			for path, data := range map[string]string{
+				filepath.Join(root, "usr/sbin/php-fpm8.4"):          "",
+				filepath.Join(dir, phpshield.IniName):               phpshield.IniContent(shieldScriptPath, nil),
+				filepath.Join(filepath.Dir(dir), "pool.d/www.conf"): "[www]\nphp_admin_value[open_basedir]=/srv:" + phpshield.ScriptPath + "\n",
+			} {
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(data), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
 		"proc unavailable": func(t *testing.T) { shieldProcRoot = filepath.Join(t.TempDir(), "missing") },
 		"incomplete master title": func(t *testing.T) {
 			runStaleFPM(t, installShieldForResponse(t, true, true))
@@ -640,6 +662,20 @@ func TestAutoNeutralizeKeepsPluginBesidePanelPHP(t *testing.T) {
 				t.Fatalf("plugin switched off: %q %+v %v", after, actions, fixed)
 			}
 			load(filepath.Join(root, panel.dir))
+			pool := filepath.Join(root, filepath.Dir(filepath.Dir(panel.program)), "etc/php-fpm.d/site.conf")
+			if err := os.MkdirAll(filepath.Dir(pool), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(pool, []byte("[site]\nphp_admin_value[auto_prepend_file] = none\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			actions, fixed = AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f})
+			if after, _ := os.ReadFile(ini); string(after) != string(before) || len(actions) != 0 || len(fixed) != 0 {
+				t.Fatalf("plugin switched off despite pool override: %q %+v %v", after, actions, fixed)
+			}
+			if err := os.Remove(pool); err != nil {
+				t.Fatal(err)
+			}
 			if _, fixed = AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
 				t.Fatal("plugin setting left in place although every PHP loads the Shield")
 			}

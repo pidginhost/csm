@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -57,20 +58,27 @@ func syncNewPHPShield(ctx context.Context, cfg *config.Config, binary string, lo
 	}
 	args := []string{phpshield.SyncCommand}
 	if cfg.ConfigFile != "" {
-		args = append(args, "--config", cfg.ConfigFile)
+		// The transient unit starts in /, even if the daemon did not.
+		path, err := filepath.Abs(cfg.ConfigFile)
+		if err != nil {
+			return fmt.Errorf("resolving PHP Shield config: %w", err)
+		}
+		args = append(args, "--config", path)
 	}
 	if cfg.ConfigDir != "" {
 		args = append(args, "--config-dir", cfg.ConfigDir)
 	}
 	ctx, cancel := context.WithTimeout(ctx, phpShieldSyncTimeout)
 	defer cancel()
-	if _, err := systemdrun.RunInput(ctx, lookPath, run, systemdrun.Options{RuntimeMax: phpShieldSyncTimeout}, nil, binary, args...); err != nil {
+	if _, err := systemdrun.RunInput(ctx, lookPath, run, systemdrun.Options{Required: true, RuntimeMax: phpShieldSyncTimeout}, nil, binary, args...); err != nil {
 		return fmt.Errorf("%s: %w", strings.Join(dirs, ", "), err)
 	}
-	// The helper changes nothing if the Shield was disabled after this daemon
-	// started.
-	pending := phpShieldSyncDirs()
-	if added := slices.DeleteFunc(dirs, func(dir string) bool { return slices.Contains(pending, dir) }); len(added) > 0 {
+	// A directory can also leave the pending list because PHP was removed
+	// or opted out while the helper ran.
+	added := slices.DeleteFunc(dirs, func(dir string) bool {
+		return !phpshield.IniDirLoadsShield(dir, phpShieldScriptPath)
+	})
+	if len(added) > 0 {
 		csmlog.Info("PHP Shield added to new PHP versions", "dirs", strings.Join(added, ", "))
 	}
 	return nil

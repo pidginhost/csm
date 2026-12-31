@@ -9,6 +9,7 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/modsec"
 	"github.com/pidginhost/csm/internal/phpshield"
+	"github.com/pidginhost/csm/internal/safepath"
 )
 
 // SyncPHPShield adds the Shield to PHP versions installed since it was enabled
@@ -31,7 +32,7 @@ func (inst *Installer) SyncPHPShield() error {
 	if len(dirs) == 0 {
 		return nil
 	}
-	shield, err := readBoundedFile(phpShieldPath, 1<<20)
+	shield, err := phpshield.ReadScript(phpShieldPath)
 	if err != nil {
 		return fmt.Errorf("reading the Shield script: %w. Run csm install --php-shield-only", err)
 	}
@@ -44,8 +45,57 @@ func (inst *Installer) SyncPHPShield() error {
 		// version that accounts can still override.
 		pins, _ = installedShieldPinDirs()
 	}
-	_, changed, err := writePHPShieldIniDirs(dirs, pins)
+	content := phpshield.IniContent(phpShieldPath, pins)
+	var changed []string
+	for _, dir := range dirs {
+		added, writeErr := addPHPShieldIni(dir, content)
+		if writeErr != nil {
+			err = errors.Join(err, fmt.Errorf("adding PHP Shield in %s: %w", dir, writeErr))
+		}
+		if added {
+			changed = append(changed, dir)
+		}
+	}
 	return errors.Join(err, inst.restartShieldPHP(changed))
+}
+
+// Unlike explicit enable, sync must never replace a file. Publish the entire
+// setting at once so a PHP master cannot start with a partial directive.
+func addPHPShieldIni(path, content string) (added bool, err error) {
+	dir, err := safepath.OpenDir(path)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = dir.Close() }()
+	tmp, err := dir.CreateTemp()
+	if err != nil {
+		return false, err
+	}
+	defer func() {
+		if !added {
+			err = errors.Join(err, dir.Remove(tmp.Name()))
+		}
+	}()
+	if _, err = tmp.WriteString(content); err == nil {
+		// #nosec G302 -- every PHP worker needs to read this setting.
+		err = tmp.Chmod(0o644)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return false, err
+	}
+	if !phpshield.CanAddIni(path, phpShieldIniDirGlobs) {
+		return false, nil
+	}
+	if err := dir.RenameTo(tmp.Name(), dir, phpshield.IniName); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, dir.Sync()
 }
 
 // runPHPShieldSync is `csm php-shield-sync`, the daemon's helper for changing

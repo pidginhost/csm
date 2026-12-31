@@ -134,10 +134,12 @@ func TestFPMSystemdHierarchyWins(t *testing.T) {
 func TestFPMMasterIniDirByLayout(t *testing.T) {
 	for config, want := range map[string]string{
 		"/etc/php/8.4/fpm/php-fpm.conf":              "/etc/php/8.4/fpm/conf.d",
+		"/etc/php/current/fpm/php-fpm.conf":          "/etc/php/current/fpm/conf.d",
 		"/etc/php-fpm.conf":                          "/etc/php.d",
 		"/etc/opt/remi/php84/php-fpm.conf":           "/etc/opt/remi/php84/php.d",
 		"/opt/plesk/php/8.3/etc/php-fpm.conf":        "/opt/plesk/php/8.3/etc/php.d",
 		"/usr/local/php83/etc/php-fpm.conf":          "/usr/local/php83/lib/php.conf.d",
+		"/usr/local/php8.3/etc/php-fpm.conf":         "/usr/local/php8.3/lib/php.conf.d",
 		"/opt/cpanel/ea-php84/root/etc/php-fpm.conf": "/opt/cpanel/ea-php84/root/etc/php.d",
 	} {
 		proc := t.TempDir()
