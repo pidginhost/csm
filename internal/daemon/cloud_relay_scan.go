@@ -269,15 +269,16 @@ func scannedMailboxRelease(user string) time.Time {
 	if err != nil || !ok {
 		return time.Time{}
 	}
-	if rec.ReleasedAt != nil {
+	if rec.ReleasedAt == nil {
+		live, _ := backend.active([]store.MailboxSuspension{rec})
+		if still, known := live[rec.ID]; !known || still {
+			return time.Time{}
+		}
+	} else if rec.ReleasedBy != releasedOutsideCSM {
 		return usableReleaseTime(*rec.ReleasedAt)
 	}
-	live, _ := backend.active([]store.MailboxSuspension{rec})
-	if still, known := live[rec.ID]; !known || still {
-		return time.Time{}
-	}
-	// Lifted outside CSM at an unknown time: only the sends the suspension
-	// answered are settled.
+	// Lifted outside CSM: a recorded time is only when CSM noticed, and abuse
+	// may have resumed before. Only sends the suspension answered are settled.
 	return usableReleaseTime(rec.SuspendedAt)
 }
 

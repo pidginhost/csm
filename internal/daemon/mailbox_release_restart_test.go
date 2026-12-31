@@ -145,6 +145,19 @@ func TestStartupScanWithoutUsableRelease(t *testing.T) {
 			at := now.Add(time.Hour)
 			r.ReleasedAt = &at
 		}},
+		// Lifted outside CSM, abused again, and only then noticed.
+		"noticed during new abuse": {want: true, row: func(r *store.MailboxSuspension) {
+			at := now.Add(-8*time.Minute - 30*time.Second)
+			r.SuspendedAt, r.ReleasedAt, r.ReleasedBy = now.Add(-30*time.Minute), &at, releasedOutsideCSM
+		}},
+		"another mailbox released": {want: true, row: func(r *store.MailboxSuspension) {
+			r.Subject, r.ReleasedAt = "other@victim.example", &now
+			r.ID = store.MailboxSuspensionID(r.Backend, r.Subject)
+		}},
+		"released on another mail server": {want: true, row: func(r *store.MailboxSuspension) {
+			r.Backend, r.ReleasedAt = "stalwart", &now
+			r.ID = store.MailboxSuspensionID(r.Backend, r.Subject)
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db, _ := cpanelMailboxHost(t)
