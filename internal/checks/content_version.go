@@ -17,7 +17,7 @@ import (
 // heuristic set (analyzePHPContent and its helpers). BUMP IT in the same commit
 // as any change to those heuristics, so findings produced by the previous logic
 // are re-verified and cleared by the daemon sweep.
-const ContentLogicVersion = 8
+const ContentLogicVersion = 9
 
 // ContentScannerVersion identifies scanner behavior that is not represented by
 // the loaded YAML signature version or YARA rule count. Bump it when shared

@@ -2501,7 +2501,7 @@ func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay 
 	// clean files produce no finding, so there is no benefit to skipping
 	// them, and any skip is a place an attacker can hide a backdoor.
 	head, tail, offset, ok := readPHPContentWindows(f, size)
-	result := analyzePHPWindows(fullPath, head, tail, offset, ok)
+	result := analyzePHPWindows(fullPath, f, head, tail, offset, ok)
 	covered = result.readOK
 	if !covered {
 		if g := siteReadGapsFrom(ctx); g != nil {
@@ -2638,10 +2638,10 @@ func PHPContentIndicators(content []byte) []string {
 
 func analyzePHPContentReaderAt(path string, f io.ReaderAt, size int64) phpAnalysisResult {
 	head, tail, tailOffset, readOK := readPHPContentWindows(f, size)
-	return analyzePHPWindows(path, head, tail, tailOffset, readOK)
+	return analyzePHPWindows(path, f, head, tail, tailOffset, readOK)
 }
 
-func analyzePHPWindows(path string, head, tail []byte, tailOffset int64, readOK bool) phpAnalysisResult {
+func analyzePHPWindows(path string, f io.ReaderAt, head, tail []byte, tailOffset int64, readOK bool) phpAnalysisResult {
 	if !readOK {
 		return phpAnalysisResult{severity: -1, readOK: false}
 	}
@@ -2652,17 +2652,24 @@ func analyzePHPWindows(path string, head, tail []byte, tailOffset int64, readOK 
 		// The skipped bytes may close a quote or comment that starts in the
 		// head. Score windows independently so head parser state cannot hide
 		// executable tail code we did read.
-		return mergePHPAnalysisResults(
-			analyzePHPCode(path, phpCodeOnly(string(head)), readOK),
-			unprovenPHPTail(analyzePHPCode(path, phpCodeOnly("<?php\n"+string(tail)), readOK)),
-		)
+		result := analyzePHPCode(path, phpCodeOnly(string(head)), readOK)
+		judge := func(source string) phpAnalysisResult {
+			return unprovenPHPTail(analyzePHPCode(path, phpCodeOnly(source), readOK))
+		}
+		source, guesses := phpTailSources(f, string(tail), tailOffset)
+		if source != "" {
+			result = mergePHPAnalysisResults(result, judge(source))
+		}
+		for _, guess := range guesses {
+			result = addPHPGuess(result, judge(guess))
+		}
+		return result
 	}
 	return analyzePHPCode(path, phpCodeOnlyWindows(head, tail), readOK)
 }
 
 // unprovenPHPTail keeps what the end of a large file shows as a reason to look
-// at it. The skipped bytes may open the string that this text stands in, or
-// check the input, so it proves nothing.
+// at it. The skipped bytes may check the input, so it proves nothing.
 func unprovenPHPTail(result phpAnalysisResult) phpAnalysisResult {
 	for i, indicator := range result.indicators {
 		result.indicators[i] = strings.TrimPrefix(indicator, indicatorProvenShell)
@@ -2680,6 +2687,16 @@ func mergePHPAnalysisResults(results ...phpAnalysisResult) phpAnalysisResult {
 		}
 	}
 	return phpAnalysisFromIndicators(indicators, readOK)
+}
+
+// addPHPGuess adds what a possibly wrong reading of the tail shows. Critical
+// can quarantine the file, so a guess never raises it to that.
+func addPHPGuess(result, guess phpAnalysisResult) phpAnalysisResult {
+	merged := mergePHPAnalysisResults(result, guess)
+	if merged.severity == alert.Critical && result.severity != alert.Critical {
+		return suspiciousPHPResult(merged.indicators, merged.readOK)
+	}
+	return merged
 }
 
 func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
@@ -3077,6 +3094,10 @@ func phpAnalysisFromIndicators(indicators []string, readOK bool) phpAnalysisResu
 		}
 	}
 
+	return suspiciousPHPResult(indicators, readOK)
+}
+
+func suspiciousPHPResult(indicators []string, readOK bool) phpAnalysisResult {
 	return phpAnalysisResult{
 		severity:   alert.High,
 		check:      "suspicious_php_content",
