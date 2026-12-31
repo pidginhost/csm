@@ -766,6 +766,26 @@ For signed content, verify the signature over the raw bytes before passing them 
 
 Each kind has its own supervisor, in units `csm-parse-worker-remote<slot>-<generation>`. The pool publishes `remote_parse.requests`.
 
+#### GeoIP databases
+
+`parseworker.GeoIPReader` implements `geoip.Reader`. `internal/geoip` cannot import `parseworker`, so callers pass the reader in. Without one, updates fail, the installed databases stay and `geoip.Open` returns nil. `geoip.InProcess` is for tests only.
+
+`geoip.Update` works in these steps:
+
+1. The daemon or the CLI saves the archive, unread, to a staging folder.
+2. A worker (op `unpack_geoip`) writes the database of the edition to a second file there, through a write-only descriptor.
+3. The parent copies that file. The worker may still hold its descriptor, so the file it wrote is never installed. A memfd would not do: its pages count toward the worker's memory cap, which is about the size limit of a database.
+4. A new worker process (op `verify_geoip`) checks the tree and every record of the copy.
+5. The parent renames the copy into place.
+
+An unchanged download is checked again with `verify_geoip`. CSM downloads it again only when the worker refuses the file or the file is missing, not when the worker fails.
+
+`geoip.DB` holds the installed databases as open files and passes them with each lookup (op `lookup_geoip`, up to 100 addresses). The worker maps them for that request only. `geoip.CheckInfo` checks every answer. `DB` caches answers, bounds how long a caller waits, and pauses after a failure or repeated slow answers. Use `LookupAll` for lists.
+
+`Info.Unavailable` marks an address the worker could not be asked about. Treat it as an unknown country, and never store it. A caller about to block an address asks `checks.MayBeKnownProxy`, a caller about to trust one asks `checks.KnownProxyPeer`. The recheck of queued blocks also asks `KnownProxyPeer`, because an outage says nothing new about their addresses.
+
+The unit is `csm-parse-worker-geoip<slot>-<generation>`: slot 0 answers lookups and slot 1 handles updates. The pool publishes `geoip_parse.requests`.
+
 #### Mail extraction
 
 `workerproc.Pool` holds a fixed number of supervisors, one per slot, and `Call` names the slot. The mail extractor (`parseworker.Extractor`, op `extract_message`) sizes its pool from `email_av.scan_concurrency` and names units `csm-parse-worker-mail<slot>-<generation>`.

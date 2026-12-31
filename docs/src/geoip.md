@@ -28,6 +28,7 @@ You can also enter the credentials on the Settings page. A save warns about data
 - CSM downloads the databases on first use.
 - CSM updates them every 24 hours. The interval is configurable.
 - An update checks the database records and lookup tree even when the download date is unchanged. CSM downloads a missing or damaged database again.
+- Downloads and lookups run in unprivileged [workers](service-confinement.md#parse-worker-units), which need root and systemd. See [When lookups are not available](#when-lookups-are-not-available).
 - For detailed ISP and organization information, CSM queries RDAP. It caches successful lookups for 24 hours and failures for 10 minutes.
 
 ## Where it's used
@@ -38,6 +39,22 @@ You can also enter the credentials on the Settings page. A save warns about data
 - Country-based login suppression (`trusted_countries`) uses the country.
 - Mailbox checks use the network number to recognize satellite and in-flight gateways. See [A login or send from a new country](detection-realtime.md#a-login-or-send-from-a-new-country).
 - Country blocking (`firewall.country_block`) uses address lists made from the databases. See [Country blocking](firewall.md#country-blocking).
+
+## When lookups are not available
+
+The workers cannot run without systemd or without root, or on RHEL 8 with SELinux enforcing. CSM then reports `email_av_isolation_unavailable` and works as if no database were installed:
+
+- Addresses have no country, city or network name in the web interface, in alerts and in `csm firewall lookup`. Updates fail and the installed databases stay.
+- `trusted_countries` matches nothing, so cPanel logins from these countries are reported.
+- Mailbox checks for new countries and satellite networks, `bad_asn_outbound` and the crawl check by network do nothing.
+- CSM recognizes a CDN edge only by the built-in address ranges, not by its network number.
+
+Country blocking keeps its current address lists.
+
+A lookup waits at most 2 seconds. When a worker fails, or its slow answers add up to 4 seconds within 30 seconds, CSM answers new lookups with "unknown" for 30 seconds and then tries again. Answers it already has stay in use for up to an hour. During an interruption of up to 10 minutes:
+
+- CSM does not block a web client automatically when it cannot tell whether the address is a CDN edge. Blocks already queued are not affected.
+- A mailbox login that cannot be placed adds nothing to the login history. CSM remembers its address until a restart, so that later mail from the same country does not count against the mailbox. This applies to longer interruptions too.
 
 ## CLI
 

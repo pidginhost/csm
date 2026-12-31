@@ -6,7 +6,7 @@ import (
 )
 
 func FuzzDatabaseLookup(f *testing.F) {
-	db := Open("../../cmd/csm/testdata/geoip")
+	db := Open(InProcess{}, "../../cmd/csm/testdata/geoip")
 	if db == nil {
 		f.Fatal("missing test database")
 	}

@@ -3,6 +3,7 @@ package parseworker
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 
@@ -22,21 +23,12 @@ func countryRanges(req workerproc.Frame, fds []*os.File) (workerproc.Frame, []*o
 	if err := dec.Decode(&args); err != nil {
 		return workerproc.Frame{Error: fmt.Sprintf("country_ranges arguments: %v", err)}, nil
 	}
-	st, err := fds[0].Stat()
+	db, err := mapFile(fds[0])
+	if errors.Is(err, errEmptyFile) {
+		return countryResult(CountryRangesResult{Refused: err.Error()}), nil
+	}
 	if err != nil {
 		return workerproc.Frame{Error: err.Error()}, nil
-	}
-	if !st.Mode().IsRegular() {
-		return workerproc.Frame{Error: "country_ranges descriptor is not a regular file"}, nil
-	}
-	if st.Size() == 0 {
-		return countryResult(CountryRangesResult{Refused: "empty file"}), nil
-	}
-	// Mapped, not read: the kernel can drop the pages of a database that is
-	// larger than the memory this worker may hold.
-	db, err := unix.Mmap(int(fds[0].Fd()), 0, int(st.Size()), unix.PROT_READ, unix.MAP_PRIVATE)
-	if err != nil {
-		return workerproc.Frame{Error: fmt.Sprintf("map database: %v", err)}, nil
 	}
 	defer func() { _ = unix.Munmap(db) }()
 	out, err := memfd("csm-country-ranges")

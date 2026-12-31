@@ -30,7 +30,6 @@ import (
 	"github.com/pidginhost/csm/internal/eximlog"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/firewall/rollback"
-	"github.com/pidginhost/csm/internal/geoip"
 	"github.com/pidginhost/csm/internal/health"
 	"github.com/pidginhost/csm/internal/integrity"
 	"github.com/pidginhost/csm/internal/obs"
@@ -1371,7 +1370,7 @@ func runUpdateGeoIP() {
 	dbDir := filepath.Join(cfg.StatePath, "geoip")
 	fmt.Fprintf(os.Stderr, "Checking MaxMind for updates...\n")
 
-	results := geoip.Update(dbDir, cfg.GeoIP.AccountID, cfg.GeoIP.LicenseKey, cfg.GeoIP.Editions)
+	results := downloadGeoIP(dbDir, cfg.GeoIP.AccountID, cfg.GeoIP.LicenseKey, cfg.GeoIP.Editions)
 
 	anyUpdated := false
 	anyError := false

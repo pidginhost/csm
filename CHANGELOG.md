@@ -48,6 +48,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - With SELinux enforcing, CSM now detects ModSecurity on Apache and Nginx and installs its rules, and web server configuration errors show their reason.
 - If configuration reports are missing, unclear or inconsistent, CSM keeps working ModSecurity rules and retries at the next check.
 - CSM no longer reports an empty mail queue or confirms removals when it cannot read the queue.
+- `csm doctor` no longer counts CSM's own download workers as CageFS accounts without the PHP Shield mount.
 - `csm doctor` no longer warns about PHP-FPM in containers, and counts PHP-FPM pools that load PHP Shield themselves.
 - CSM restarts only PHP-FPM services it can confirm belong to the host.
 
@@ -71,6 +72,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Mail scanning no longer mistakes text that the mail server stores with a queued message for its headers.
 - PHP Shield now also blocks scripts that copy, pad or pipe a function name from the visitor before calling it.
 - CSM keeps security plugins active when it cannot confirm that PHP Shield will load them on every PHP version.
+- GeoIP databases are now read without root privileges. Updates and lookups need systemd, and `csm firewall lookup` shows locations only when run as root.
 
 ## [4.26.0] - 2026-12-30
 

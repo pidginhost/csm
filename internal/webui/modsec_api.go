@@ -270,12 +270,9 @@ func (s *Server) apiModSecBlocks(w http.ResponseWriter, r *http.Request) {
 		}
 
 		topURIs := topKeysByCount(agg.uriCounts, 5)
-		country, countryName := s.modsecCountryOf(agg.ip)
 
 		result = append(result, modsecBlockView{
 			IP:           agg.ip,
-			Country:      country,
-			CountryName:  countryName,
 			RuleID:       agg.ruleID,
 			Description:  agg.description,
 			Domains:      domains,
@@ -289,6 +286,14 @@ func (s *Server) apiModSecBlocks(w http.ResponseWriter, r *http.Request) {
 			Escalated:    agg.escalated,
 			Denied:       agg.denied,
 		})
+	}
+
+	ips := make([]string, len(result))
+	for i := range result {
+		ips[i] = result[i].IP
+	}
+	for i, geo := range s.geoIPDB.Load().LookupAll(ips) {
+		result[i].Country, result[i].CountryName = geo.Country, geo.CountryName
 	}
 
 	sort.Slice(result, func(i, j int) bool {
@@ -338,16 +343,22 @@ func (s *Server) apiModSecEvents(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		ip := extractModSecIP(f)
-		country, _ := s.modsecCountryOf(ip)
 		result = append(result, modsecEventView{
 			Time:     f.Timestamp.UTC(),
 			IP:       ip,
-			Country:  country,
 			RuleID:   extractModSecRule(f),
 			Hostname: extractModSecHostname(f),
 			URI:      extractModSecURI(f),
 			Severity: f.Severity.String(),
 		})
+	}
+
+	ips := make([]string, len(result))
+	for i := range result {
+		ips[i] = result[i].IP
+	}
+	for i, geo := range s.geoIPDB.Load().LookupAll(ips) {
+		result[i].Country = geo.Country
 	}
 
 	writeCapped(w, result, total, limit, map[string]interface{}{"truncated": truncated})
@@ -426,21 +437,6 @@ func modsecWindow(r *http.Request) time.Duration {
 // which case all severities pass.
 func modsecSeverityFilter(r *http.Request) (alert.Severity, bool) {
 	return parseSeverity(r.URL.Query().Get("severity"))
-}
-
-// modsecCountryOf resolves an IP to its ISO country code and full name via the
-// loaded GeoIP database. Returns empty strings when the IP is empty or no
-// GeoIP database is loaded.
-func (s *Server) modsecCountryOf(ip string) (string, string) {
-	if ip == "" {
-		return "", ""
-	}
-	db := s.geoIPDB.Load()
-	if db == nil {
-		return "", ""
-	}
-	info := db.Lookup(ip)
-	return info.Country, info.CountryName
 }
 
 func (s *Server) modsecFindingsWithTruncation(r *http.Request) ([]alert.Finding, bool) {

@@ -299,6 +299,8 @@ type Daemon struct {
 	// remoteReader parses replies of remote services in parse worker units, one
 	// per kind of reply.
 	remoteReader *parseworker.RemoteReader
+	// geoipReader parses GeoIP content in workers; nil without them.
+	geoipReader geoip.Reader
 
 	// mailExtractor unpacks email attachments for the spool watcher in
 	// locked-down parse worker units, one per scan goroutine. Nil when email
@@ -4282,7 +4284,7 @@ func truncateStr(s string, max int) string {
 
 func (d *Daemon) initGeoIP() {
 	dbDir := filepath.Join(d.cfg.StatePath, "geoip")
-	db := geoip.Open(dbDir, d.cfg.GeoIP.Editions...)
+	db := geoip.Open(d.geoipReader, dbDir, d.cfg.GeoIP.Editions...)
 	if db != nil {
 		d.geoipDB = db
 		setGeoIPDB(db) // make available to log watcher handlers for country filtering
@@ -4310,7 +4312,7 @@ func (d *Daemon) publishGeoIP() {
 
 	// First-time: no DB existed at startup, try to open freshly downloaded files
 	dbDir := filepath.Join(d.cfg.StatePath, "geoip")
-	db := geoip.OpenFresh(dbDir, d.cfg.GeoIP.Editions...)
+	db := geoip.OpenFresh(d.geoipReader, dbDir, d.cfg.GeoIP.Editions...)
 	if db != nil {
 		d.geoipDB = db
 		setGeoIPDB(db)
@@ -4370,7 +4372,11 @@ func (d *Daemon) doGeoIPUpdate() {
 	if lists {
 		editions = geoip.WithCountryEdition(editions)
 	}
+	ctx, cancel := d.stopContext()
+	defer cancel()
 	results := geoip.Update(
+		ctx,
+		d.geoipReader,
 		filepath.Join(d.cfg.StatePath, "geoip"),
 		d.cfg.GeoIP.AccountID,
 		d.cfg.GeoIP.LicenseKey,

@@ -242,7 +242,7 @@ func sendCountry(cfg *config.Config, user, ip string, now time.Time) (country, n
 			return "", "", nil
 		}
 		// The login may predate a network database update or an upgrade.
-		if _, gateway := mailboxLocation(h.Webmail.IP); gateway != "" {
+		if info, gateway := mailboxLocation(h.Webmail.IP); gateway != "" || info.Unavailable {
 			return "", "", nil
 		}
 		return h.Webmail.Country, "", h.Webmail
@@ -275,7 +275,7 @@ func observeSendCountry(cfg *config.Config, user, ip, country string, webmail *s
 			return nil
 		}
 		h, _ := db.GetGeoHistory(user)
-		if h.LoginCount < geoMinLoginCount || loginBeforeSend(h, country, now) {
+		if h.LoginCount < geoMinLoginCount || loginBeforeSend(h, country, now) || unplacedLogins.explain(user, country, now) {
 			return nil
 		}
 		detail = fmt.Sprintf("authenticated send from %s (%s)", country, ip)

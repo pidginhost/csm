@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,12 +12,12 @@ import (
 )
 
 func TestUpdateEmptyCredentials(t *testing.T) {
-	results := Update("/tmp/geoip-test", "", "somekey", []string{"GeoLite2-City"})
+	results := Update(context.Background(), InProcess{}, "/tmp/geoip-test", "", "somekey", []string{"GeoLite2-City"})
 	if results != nil {
 		t.Fatalf("expected nil results for empty account_id, got %v", results)
 	}
 
-	results = Update("/tmp/geoip-test", "12345", "", []string{"GeoLite2-City"})
+	results = Update(context.Background(), InProcess{}, "/tmp/geoip-test", "12345", "", []string{"GeoLite2-City"})
 	if results != nil {
 		t.Fatalf("expected nil results for empty license_key, got %v", results)
 	}
@@ -70,7 +71,7 @@ func TestExtractMMDB_RejectsOversizeEntry(t *testing.T) {
 
 	hdr := &tar.Header{
 		Name:     "GeoLite2-City_20260328/GeoLite2-City.mmdb",
-		Size:     int64(maxExtractedSize) + 1,
+		Size:     int64(MaxDatabaseBytes) + 1,
 		Mode:     0600,
 		Typeflag: tar.TypeReg,
 	}
@@ -182,7 +183,7 @@ func TestReload_PreservesReadersOnFailure(t *testing.T) {
 	writeTestMMDB(t, filepath.Join(tmpDir, "GeoLite2-City.mmdb"))
 	writeTestMMDB(t, filepath.Join(tmpDir, "GeoLite2-ASN.mmdb"))
 
-	db := Open(tmpDir)
+	db := Open(InProcess{}, tmpDir)
 	if db == nil {
 		t.Fatal("failed to open test DB")
 	}
@@ -225,7 +226,7 @@ func TestReload_PartialSuccess(t *testing.T) {
 	writeTestMMDB(t, filepath.Join(tmpDir, "GeoLite2-City.mmdb"))
 	writeTestMMDB(t, filepath.Join(tmpDir, "GeoLite2-ASN.mmdb"))
 
-	db := Open(tmpDir)
+	db := Open(InProcess{}, tmpDir)
 	if db == nil || db.cityDB == nil || db.asnDB == nil {
 		t.Fatal("failed to open test DB with both readers")
 	}
@@ -251,7 +252,7 @@ func TestReload_PartialSuccess(t *testing.T) {
 
 func TestOpenFresh_EmptyDir(t *testing.T) {
 	tmpDir := t.TempDir()
-	db := OpenFresh(tmpDir)
+	db := OpenFresh(InProcess{}, tmpDir)
 	if db != nil {
 		t.Fatal("expected nil DB for empty directory")
 	}

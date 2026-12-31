@@ -89,7 +89,7 @@ func (r *WebPeerReads) batchFor(w WebAddress) *WebPeerBatch {
 // Verify returns the settled batch so central admission can use the same
 // read. A nil batch means this address needed no peer log.
 func (w WebAddress) Verify(reads *WebPeerReads) (*WebPeerBatch, error) {
-	if mayBeProxyEdge(w.kind, w.producer) && KnownProxyPeer(w.ip, config.Active()) {
+	if mayBeProxyEdge(w.kind, w.producer) && MayBeKnownProxy(w.ip, config.Active()) {
 		return nil, proxyPeerRefusal()
 	}
 	if !w.NeedsPeerLog() {

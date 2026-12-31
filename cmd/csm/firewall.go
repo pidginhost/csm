@@ -679,7 +679,7 @@ func fwUpdateGeoIP() {
 		os.Exit(1)
 	}
 
-	if err := updateCountryLists(cfg, geoip.Update, readCountryRanges); err != nil {
+	if err := updateCountryLists(cfg, downloadGeoIP, readCountryRanges); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
@@ -863,13 +863,21 @@ func fwLookup() {
 	// network details. A country hit must not hide the daemon's ASN/City DBs.
 	var countries []string
 	var geoInfo geoip.Info
+	reader, stop, readerErr := openGeoIPReader()
+	unavailable := readerErr != nil
+	if unavailable {
+		fmt.Fprintf(os.Stderr, "GeoIP databases cannot be read: %v\n", readerErr)
+	} else {
+		defer stop()
+	}
 	for _, dir := range geoIPLookupDirs(firewall.CountryDBDir(cfg.Firewall, cfg.StatePath), cfg.StatePath) {
 		if len(countries) == 0 {
 			countries = firewall.LookupIP(dir, ip)
 		}
-		if db := geoip.Open(dir, cfg.GeoIP.Editions...); db != nil {
+		if db := geoip.Open(reader, dir, cfg.GeoIP.Editions...); db != nil {
 			info := db.Lookup(ip)
 			db.Close()
+			unavailable = unavailable || info.Unavailable
 			if len(countries) == 0 && info.Country != "" {
 				countries = []string{info.Country}
 			}
@@ -895,6 +903,8 @@ func fwLookup() {
 				}
 			}
 		}
+	} else if unavailable {
+		fmt.Println("COUNTRY  unknown (GeoIP databases cannot be read - this needs root and systemd)")
 	} else {
 		fmt.Println(geoIPUnavailableAdvice())
 	}

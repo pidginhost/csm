@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -281,7 +282,7 @@ func TestUpdateEditionWithURLHEADError(t *testing.T) {
 func TestUpdateCreatesDirOnFirstRun(t *testing.T) {
 	// Fresh dir that doesn't yet exist.
 	dir := filepath.Join(t.TempDir(), "new-geoip-dir")
-	results := Update(dir, "acct", "key", []string{"GeoLite2-City"})
+	results := Update(context.Background(), InProcess{}, dir, "acct", "key", []string{"GeoLite2-City"})
 	if len(results) != 1 {
 		t.Fatalf("expected 1 result, got %d", len(results))
 	}
@@ -302,7 +303,7 @@ func TestUpdateMkdirFails(t *testing.T) {
 	if err := os.WriteFile(path, []byte("x"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	results := Update(path, "acct", "key", []string{"GeoLite2-City"})
+	results := Update(context.Background(), InProcess{}, path, "acct", "key", []string{"GeoLite2-City"})
 	if len(results) != 1 || results[0].Status != "error" {
 		t.Errorf("MkdirAll failure should yield error results, got %+v", results)
 	}

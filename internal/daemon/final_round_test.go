@@ -30,6 +30,7 @@ func TestDoGeoIPUpdate_DownloadFailure(t *testing.T) {
 	d := New(cfg, nil, nil, "")
 	prev := getGeoIPDB()
 	loaded := &geoip.DB{}
+	d.geoipReader = geoip.InProcess{}
 	setGeoIPDB(loaded)
 	t.Cleanup(func() { setGeoIPDB(prev) })
 	requests := failUpdateRequests(t, http.MethodHead)

@@ -1727,7 +1727,7 @@ The watched-country live alert, event `block_live`, keeps its own shape. There `
 ## GeoIP
 
 ```
-GET  /api/v1/geoip               IP geolocation (?ip=&detail=1)
+GET  /api/v1/geoip               IP geolocation (?ip=&detail=1); "unavailable": true when the databases cannot be read now
 POST /api/v1/geoip/batch         Batch GeoIP lookup (body: {"ips":["192.0.2.1"]}, maximum 500)
 ```
 

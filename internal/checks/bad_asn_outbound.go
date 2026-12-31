@@ -9,10 +9,11 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 )
 
-type asnLookupFunc func(ip string) (asn uint, org string)
+// asnResolver returns known false when the database cannot be asked right now.
+type asnResolver func(ip string) (asn uint, org string, known bool)
 
 type asnLookupHolder struct {
-	fn asnLookupFunc
+	fn asnResolver
 }
 
 // asnLookup resolves an IP to its autonomous system number and organization
@@ -28,6 +29,14 @@ func SetASNLookup(fn func(ip string) (asn uint, org string)) {
 		asnLookup.Store(nil)
 		return
 	}
+	SetASNResolver(func(ip string) (uint, string, bool) {
+		asn, org := fn(ip)
+		return asn, org, true
+	})
+}
+
+// SetASNResolver is SetASNLookup for a resolver that can be interrupted.
+func SetASNResolver(fn func(ip string) (asn uint, org string, known bool)) {
 	asnLookup.Store(&asnLookupHolder{fn: fn})
 }
 
@@ -39,7 +48,10 @@ func CurrentASNLookup() func(ip string) (asn uint, org string) {
 	if h == nil {
 		return nil
 	}
-	return h.fn
+	return func(ip string) (uint, string) {
+		asn, org, _ := h.fn(ip)
+		return asn, org
+	}
 }
 
 // EvaluateBadASNOutbound classifies one outbound connection's destination by

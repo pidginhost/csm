@@ -127,8 +127,10 @@ The daemon hands these parsing jobs to separate workers:
 - One worker reads tenant zip listings for the phishing-kit check, and splits PHP archives into their files for the YAML signature rules. When it is busy or not available, those rules see a PHP archive as one piece.
 - Mail workers unpack email attachments when email AV is on.
 - Remote reply workers read downloaded address lists and the replies of reputation and RDAP services. Each kind of reply has a worker of its own: a hostile threat feed cannot change what CSM reads from AbuseIPDB. Sources of the same kind, such as the public threat feeds, share a worker.
+- GeoIP update workers unpack a downloaded MaxMind archive and check the database in it. Each step runs in a new process.
+- One GeoIP lookup worker reads the installed databases and answers which country and network an address belongs to.
 
-Each worker starts on demand as a transient unit with `systemd-run`. There is one unit for zip listings and PHP archives, one per `email_av.scan_concurrency` slot for mail, and one per kind of remote reply. A remote reply worker stops after a minute without work.
+Each worker starts on demand as a transient unit with `systemd-run`. There is one unit for zip listings and PHP archives, one per `email_av.scan_concurrency` slot for mail, one per kind of remote reply, one for GeoIP updates and one for GeoIP lookups. A remote reply worker stops after a minute without work, and the GeoIP lookup worker after ten.
 
 ### Unit properties
 
@@ -148,7 +150,7 @@ Each unit gets these properties:
 Notes on single properties:
 
 - The personality deny stands in for `LockPersonality=yes`, which `systemd-run` on systemd 239 rejects.
-- `LimitFSIZE=` is 64 MiB for zip listings, PHP archives and remote replies. For mail it is 1 MiB above `email_av.max_attachment_size`, and never below 64 MiB.
+- `LimitFSIZE=` is 64 MiB for zip listings, PHP archives and remote replies, 500 MiB for GeoIP updates and 0 for GeoIP lookups. For mail it is 1 MiB above `email_av.max_attachment_size`, and never below 64 MiB.
 - `OOMScoreAdjust=1000` makes parse workers preferred victims under host memory pressure.
 - `Slice=` is set to a slice of its own per unit name prefix, directly under `system.slice`. An example is `system-csm\x2dparse\x2dworker\x2dmail0.slice`.
 - `InaccessiblePaths=-` covers the account roots outside `/home` (for example `/var/www/vhosts` on Plesk) and the sibling volumes registered cPanel accounts live on, such as `/home2`. The list is read once when the daemon sets up its workers, or when `csm scan` starts one.
@@ -161,6 +163,10 @@ Notes on single properties:
 - The daemon does not forward its environment to the unit. systemd supplies the service environment.
 
 Input and output pass as open descriptors. The zip worker receives the zip as an open descriptor and returns entry names in a sealed memfd. For a PHP archive it receives a copy and returns the parts the same way. A mail worker receives the message's spool header and body as open descriptors and returns each attachment in its own sealed memfd. The daemon scans those and closes them.
+
+A GeoIP update worker writes the unpacked database to a temporary file through a write-only descriptor. The daemon copies that file, has another worker check the copy, and installs the copy. No worker ever has write access to an installed database.
+
+The GeoIP lookup worker receives the installed databases as read-only descriptors with each request. The daemon checks every field of its answer.
 
 ### Binary permissions
 
@@ -176,7 +182,7 @@ Package, CLI and script installs set this mode under any umask and make the inst
 | The worker's memory cannot be capped or measured | Sends the worker no request. See [Worker memory and swap caps](#worker-memory-and-swap-caps). |
 | A unit fails to start | Raises the same finding, at most once an hour. See [Limit on the start-failure finding](#limit-on-the-start-failure-finding). |
 
-In each case the phishing check reports itself incomplete, and mail is handled as an incomplete scan under `email_av.fail_mode`. Downloaded lists and rule updates are refused and the previous ones stay in use. Reputation lookups count as failed.
+In each case the phishing check reports itself incomplete, and mail is handled as an incomplete scan under `email_av.fail_mode`. Downloaded lists, rule updates and GeoIP databases are refused and the previous ones stay in use. Reputation lookups count as failed. Addresses have no country or network name; see [When lookups are not available](geoip.md#when-lookups-are-not-available).
 
 ### Turning the workers off
 
@@ -263,7 +269,7 @@ Before launching a worker, CSM sets its slice's runtime `CPUWeight=50` through s
 
 Slice setup shares the worker's startup timeout, and a failure prevents the launch.
 
-The slices stay after their units end. They contain no processes but retain their accounting metadata. Empty slices and their runtime settings remain until reboot.
+The slices stay after their units end. They contain no processes but retain their accounting metadata. Empty slices and their runtime settings remain until reboot. `csm firewall lookup` and `csm update-geoip` remove theirs when they end.
 
 On cgroup v2, a replacement worker waits for earlier units in its slice to disappear before taking the slice's OOM snapshot. If they outlive the startup timeout, the replacement gets no request and reports a startup failure.
 

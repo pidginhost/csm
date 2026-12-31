@@ -182,6 +182,25 @@ func TestUnitLauncherSetsSliceCPUWeight(t *testing.T) {
 	}
 }
 
+func TestRemoveSliceStopsAndForgetsIt(t *testing.T) {
+	dir := t.TempDir()
+	args := filepath.Join(dir, "args")
+	if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte("#!/bin/sh\necho \"$@\" >> \"$CSM_TEST_SYSTEMCTL_ARGS\"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CSM_TEST_SYSTEMCTL_ARGS", args)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	RemoveSlice("csm-x-1")
+	b, err := os.ReadFile(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := `system-csm\x2dx\x2d1.slice`
+	if want := "stop " + name + "\nrevert " + name + "\n"; string(b) != want {
+		t.Errorf("systemctl got %q, want %q", b, want)
+	}
+}
+
 func TestUnitLauncherRejectsSliceSetupFailure(t *testing.T) {
 	cfg, f := fakeUnitConfig(t, "1")
 	want := errors.New("cannot configure slice")

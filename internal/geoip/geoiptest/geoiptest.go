@@ -67,7 +67,8 @@ func Database(t testing.TB, countries map[string][]string) []byte {
 	}
 	out = append(append(out, make([]byte, 16)...), data...)
 	out = append(out, "\xab\xcd\xefMaxMind.com"...)
-	out = append(out, 0xe7)
+	out = append(out, 0xe8)
+	out = append(out, field("description", append([]byte{0xe1}, field("en", str("Test database"))...))...)
 	out = append(out, field("node_count", binary.BigEndian.AppendUint32([]byte{0xc4}, uint32(len(nodes))))...) // #nosec G115 -- a small test tree.
 	out = append(out, small("record_size", 0xa1, 24)...)
 	out = append(out, small("ip_version", 0xa1, 6)...)

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -315,6 +316,10 @@ func isCSMWorkerProcess(dir string) bool {
 	return scanner.Err() == nil && isCSMWorkerCgroup(unified)
 }
 
+// parseWorkerPrefix matches the unit prefixes of the daemon's parse workers and
+// of those a command starts.
+var parseWorkerPrefix = regexp.MustCompile(`^csm-parse-worker-((zip|mail|remote|geoip|countries|advisories)[0-9]+|cli-[0-9]+(-(remote|geoip)[0-9]+)?)$`)
+
 func isCSMWorkerCgroup(path string) bool {
 	// Match a direct unit in its launcher's slice. Delegated descendants can
 	// have tenant-chosen names, even below system.slice.
@@ -331,11 +336,8 @@ func isCSMWorkerCgroup(path string) bool {
 		return false
 	}
 	prefix := unit[:sep]
-	mailSlot, mailWorker := strings.CutPrefix(prefix, "csm-parse-worker-mail")
-	cliPID, cliWorker := strings.CutPrefix(prefix, scanCLIUnitPrefix+"-")
 	knownWorker := prefix == yaraworker.ScanUnitPrefix || prefix == yaraworker.CompileUnitPrefix ||
-		prefix == "csm-phptaint-worker" || prefix == "csm-parse-worker-zip0" ||
-		(mailWorker && isAllDigits(mailSlot)) || (cliWorker && isAllDigits(cliPID))
+		prefix == "csm-phptaint-worker" || parseWorkerPrefix.MatchString(prefix)
 	return knownWorker && parts[2] == "system-"+strings.ReplaceAll(prefix, "-", `\x2d`)+".slice"
 }
 

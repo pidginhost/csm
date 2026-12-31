@@ -21,7 +21,7 @@ func TestLookupsDuringReloads(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	db := Open(dir)
+	db := Open(InProcess{}, dir)
 	if db == nil {
 		t.Fatal("the test databases did not open")
 	}

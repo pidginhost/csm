@@ -171,8 +171,8 @@ func TestAPIModSecEventsWindowAndSeverity(t *testing.T) {
 
 func TestModsecCountryOfNilDBReturnsEmpty(t *testing.T) {
 	s := &Server{}
-	if c, _ := s.modsecCountryOf("203.0.113.1"); c != "" {
-		t.Errorf("country with nil geoip = %q, want empty", c)
+	if c := s.geoIPDB.Load().LookupAll([]string{"203.0.113.1"}); len(c) != 1 || c[0].Country != "" {
+		t.Errorf("country with nil geoip = %+v, want one empty answer", c)
 	}
 }
 
