@@ -8,6 +8,7 @@ import (
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/state"
 )
 
 // withPreviewClock gives the preview memory a fresh state on a clock the test
@@ -103,28 +104,69 @@ func TestResponseDryRunNeedsBothConfigsLive(t *testing.T) {
 }
 
 func TestPreviewedDatabaseFindingIsTakenOnce(t *testing.T) {
-	prev := previewedDatabase.keys
-	previewedDatabase.keys = map[string]bool{}
-	t.Cleanup(func() { previewedDatabase.keys = prev })
+	st, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
 	pending := alert.Finding{Check: "db_options_injection", Message: "previewed"}
 	fresh := alert.Finding{Check: "db_options_injection", Message: "previewed, and new again"}
 	other := alert.Finding{Check: "db_options_injection", Message: "never previewed"}
-	rememberDatabasePreview(pending)
-	rememberDatabasePreview(fresh)
-
+	dismissed := alert.Finding{Check: "db_options_injection", Message: "dismissed after preview"}
 	cfg := &config.Config{}
-	batch := []alert.Finding{pending, fresh, other}
-	if got := TakePreviewedDatabaseFindings(cfg, batch, nil); len(got) != 0 {
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanDatabase = true, true
+	batch := []alert.Finding{pending, fresh, other, dismissed}
+	TrackResponsePreviews(cfg, batch)
+	rememberResponsePreview(batch[0])
+	rememberResponsePreview(batch[1])
+	rememberResponsePreview(batch[3])
+	st.Update(batch)
+	st.DismissFinding(dismissed.Key())
+	TrackResponsePreviews(cfg, batch)
+	if got := TakePreviewedResponses(cfg, st, batch, nil); len(got) != 0 {
 		t.Fatalf("dry run took %+v", got)
 	}
 	cfg.AutoResponse.DryRun = new(false)
-	if got := TakePreviewedDatabaseFindings(cfg, nil, nil); len(got) != 0 {
+	if got := TakePreviewedResponses(cfg, st, nil, nil); len(got) != 0 {
 		t.Fatalf("an empty batch took %+v", got)
 	}
-	if got := TakePreviewedDatabaseFindings(cfg, batch, []alert.Finding{fresh}); len(got) != 1 || got[0].Message != pending.Message {
+	replies := make(chan []alert.Finding, 4)
+	for range cap(replies) {
+		go func() { replies <- TakePreviewedResponses(cfg, st, batch, []alert.Finding{fresh}) }()
+	}
+	var got []alert.Finding
+	for range cap(replies) {
+		got = append(got, (<-replies)...)
+	}
+	if len(got) != 1 || got[0].Message != pending.Message {
 		t.Fatalf("took %+v, want only the previewed finding", got)
 	}
-	if got := TakePreviewedDatabaseFindings(cfg, batch, nil); len(got) != 0 {
+	if got := TakePreviewedResponses(cfg, st, batch, nil); len(got) != 0 {
 		t.Fatalf("took %+v a second time", got)
+	}
+}
+
+func TestLiveDatabaseResponseOutlastsPreviewLimit(t *testing.T) {
+	st, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	cfg := &config.Config{}
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanDatabase = true, true
+	batch := make([]alert.Finding, responsePreviewLimit+1)
+	for i := range batch {
+		batch[i] = alert.Finding{Check: "db_options_injection", Message: fmt.Sprintf("site %d", i)}
+	}
+	TrackResponsePreviews(cfg, batch)
+	for _, f := range batch {
+		rememberResponsePreview(f)
+	}
+	st.Update(batch)
+	cfg.AutoResponse.DryRun = new(false)
+	last := batch[responsePreviewLimit:]
+	TrackResponsePreviews(cfg, last)
+	if got := TakePreviewedResponses(cfg, st, last, nil); len(got) != 1 || got[0].Key() != last[0].Key() {
+		t.Fatalf("live response lost the current finding: %+v", got)
 	}
 }

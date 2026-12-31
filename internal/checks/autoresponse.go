@@ -79,6 +79,14 @@ func suppressionDir(cfg *config.Config) string {
 	return cmp.Or(cfg.Suppressions.RulesDir, cfg.StatePath)
 }
 
+func autoKillCheck(check string) bool {
+	switch check {
+	case "fake_kernel_thread", "suspicious_process", "php_suspicious_execution", RemovedFileRestoredCheck, DetachedWebProcessCheck:
+		return true
+	}
+	return false
+}
+
 // AutoKillProcesses kills processes that match critical findings.
 // Only targets: fake kernel threads, shells controlled over the network,
 // GSocket processes, PHP workers running a script from a suspicious path,
@@ -104,18 +112,17 @@ func AutoKillProcesses(ctx context.Context, cfg *config.Config, findings []alert
 
 	for i, f := range findings {
 		// Only act on specific high-confidence critical checks
-		switch f.Check {
-		case "fake_kernel_thread", "suspicious_process", "php_suspicious_execution", RemovedFileRestoredCheck, DetachedWebProcessCheck:
-		default:
-			continue
-		}
-		if f.Severity != alert.Critical || f.AutoProcessResponseEvaluated {
+		if !autoKillCheck(f.Check) || f.Severity != alert.Critical || f.AutoProcessResponseEvaluated {
 			continue
 		}
 		// A scan hands its findings to alert delivery, which must not
 		// signal the same process again.
+		held := false
 		dry := func() bool {
-			held := ResponseDryRun(cfg)
+			held = held || ResponseDryRun(cfg)
+			if held {
+				rememberResponsePreview(f)
+			}
 			findings[i].AutoProcessResponseEvaluated = !held
 			return held
 		}
@@ -391,10 +398,10 @@ func lockRealtimeResponse(event *atomic.Bool) func() {
 // Admission and reading the judged content can both wait on disk. Check
 // current rules before changing anything. YARA does this in pinYARAResponse.
 // Only an attempt by this caller covers the path for the rest of the batch.
-func runQuarantineAttempt(cfg *config.Config, f *alert.Finding, path string, info os.FileInfo, inline, clean bool, readContent func() (judgedContent, error), apply func(judgedContent) error) (pause *alert.Finding, attempted bool) {
+func runQuarantineAttempt(cfg *config.Config, f *alert.Finding, path string, info os.FileInfo, inline bool, readContent func() (judgedContent, error), apply func(judgedContent) error) (pause *alert.Finding, attempted bool) {
 	if ResponseDryRun(cfg) {
+		rememberResponsePreview(*f)
 		f.AutoFileResponseEvaluated = false
-		previewQuarantine(cfg, f, path, info, clean, readContent)
 		return nil, false
 	}
 	event := f.RealtimeFileResponse
@@ -412,6 +419,9 @@ func runQuarantineAttempt(cfg *config.Config, f *alert.Finding, path string, inf
 	_, account, _ := accountRootOf(path)
 	paused, err := runFileResponseAttempt(cfg, quarantineResponseBucket, path, info, account, false, func() error {
 		content, err := readContent()
+		if ResponseDryRun(cfg) {
+			return errFileResponseDryRun
+		}
 		if err != nil {
 			return err
 		}
@@ -420,11 +430,17 @@ func runQuarantineAttempt(cfg *config.Config, f *alert.Finding, path string, inf
 				notice = pause
 				return errFileResponseSuppressed
 			}
+			if ResponseDryRun(cfg) {
+				return errFileResponseDryRun
+			}
 		}
 		return apply(content)
 	})
 	// Only the inline caller can leave changed content for the batch.
 	unclaimed := errors.Is(err, errFileResponseSuppressed) || inline && errors.Is(err, errChangedSinceScan)
+	if errors.Is(err, errFileResponseDryRun) {
+		rememberResponsePreview(*f)
+	}
 	f.AutoFileResponseEvaluated = !unclaimed
 	if event != nil {
 		event.Store(f.AutoFileResponseEvaluated)
@@ -446,7 +462,6 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 	}
 	var actions []alert.Finding
 	seen := make(map[string]bool)
-	previewed := make(map[string]bool)
 	for _, f := range findings {
 		if f.AutoFileResponseEvaluated && f.FilePath != "" && (yaraMatchChecks[f.Check] || f.Check == "signature_match_realtime") {
 			seen[filepath.Clean(f.FilePath)] = true
@@ -465,8 +480,9 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 		}
 		// Most YARA matches are for review. Leave those unmarked, or they
 		// would keep another detector's response away from the file.
+		dry := ResponseDryRun(cfg)
 		yara := yaraMatchChecks[f.Check]
-		if yara && (!yaraMatchMayAct(cfg, f) || !yaraMatchConfirmed(f, path)) {
+		if yara && (!yaraMatchMayAct(cfg, f) || !dry && !yaraMatchConfirmed(f, path)) {
 			continue
 		}
 		key := filepath.Clean(path)
@@ -478,7 +494,7 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 			}
 			// A weak signature has no response to pause and must leave the
 			// file open to other detectors.
-			if realtime && (info == nil || !realtimeMatchAt(f, path, nil, info)) {
+			if realtime && (info == nil || !dry && !realtimeMatchAt(f, path, nil, info)) {
 				continue
 			}
 		}
@@ -493,9 +509,17 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 				continue
 			}
 		}
-		dry := ResponseDryRun(cfg)
 		findings[i].AutoFileResponseEvaluated = !dry
-		if seen[key] || info == nil || dry && previewed[key] {
+		if dry {
+			rememberResponsePreview(f)
+		}
+		if seen[key] || info == nil {
+			continue
+		}
+		// In dry run responseContent performs the content checks after
+		// admission. Even a package lookup or a restore digest can be slow.
+		if dry && !isCleanedHtaccessRestored(f) {
+			previewQuarantine(cfg, &findings[i], path, info, nil)
 			continue
 		}
 		if f.FileResponseIdentity != "" && f.FileResponseIdentity != fileResponseIdentity(info) {
@@ -506,18 +530,20 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 		if cleanedSinceScan(f, path, info, nil) {
 			continue
 		}
-		clean := !realtime && ShouldCleanInsteadOfQuarantine(path)
 		restored := f.Check == RemovedFileRestoredCheck
+		clean := !restored && !realtime && ShouldCleanInsteadOfQuarantine(path)
 		var removed RemovedFile
 		if restored {
-			// Repeat what CSM did to these bytes before: the path alone does
-			// not say whether the whole file was malicious.
-			removed, info = restoredFileResponseInfo(path, f.DedupKey, info)
-			if info == nil {
-				continue
+			// A restored .htaccess has its own preview admission and
+			// content check in the directive cleaner.
+			if !dry {
+				removed, info = restoredFileResponseInfo(path, f.DedupKey, info)
+				if info == nil {
+					continue
+				}
+				clean = removed.Action == "clean"
 			}
-			clean = removed.Action == "clean"
-			if clean && filepath.Base(path) == ".htaccess" {
+			if dry || clean && filepath.Base(path) == ".htaccess" {
 				// The restore and each directive have separate suppressions.
 				if cfg.AutoResponse.CleanHtaccess {
 					findings[i].AutoFileResponseEvaluated = false
@@ -532,7 +558,7 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 		// Multiple checks can report one file. Do not re-clean a repaired
 		// target or charge repeated failures for the same batch of evidence.
 		var readErr error
-		paused, attempted := runQuarantineAttempt(cfg, &findings[i], path, info, false, clean, func() (scanned judgedContent, err error) {
+		paused, attempted := runQuarantineAttempt(cfg, &findings[i], path, info, false, func() (scanned judgedContent, err error) {
 			scanned, readErr = responseContent(f, path, info, removed)
 			return scanned, readErr
 		}, func(scanned judgedContent) error {
@@ -541,11 +567,17 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 				return err
 			}
 			defer pin.close()
+			if ResponseDryRun(cfg) {
+				return errFileResponseDryRun
+			}
 			// Cleaning is one response attempt. A failed cleaner leaves the file
 			// and any backup for review; it must not escalate to removing the file.
 			var wholeFile CleanResult
 			if clean {
-				result := cleanInfectedFileAt(path, info, f.Site, pin, scanned.identity)
+				result := cleanInfectedFileAt(path, info, f.Site, pin, scanned.identity, cfg)
+				if result.suppressed {
+					return errFileResponseDryRun
+				}
 				// Malware that is the whole file is quarantined below: a
 				// clean would leave an empty stub in its place.
 				if !result.WholeFile {
@@ -607,8 +639,6 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 				}
 				actions = append(actions, autoCleanError(path, outcome, readErr.Error()))
 			}
-		} else {
-			previewed[key] = true
 		}
 		if paused != nil {
 			actions = append(actions, *paused)
@@ -705,10 +735,14 @@ func AutoFixPermissions(cfg *config.Config, findings []alert.Finding) (actions [
 			continue
 		}
 
+		dry := ResponseDryRun(cfg)
+		if dry && !responsePreviews.mayJudge(cfg, "respond.enforce_permissions", path, "", nil) {
+			continue
+		}
 		result, oldMode := SiteTarget{}.fixPermissionsIf(path, f.Check, func(resolved string) bool {
 			return !skipResponse(cfg, &findings[i], resolved, &actions)
 		}, func(resolved string, mode os.FileMode) bool {
-			if !ResponseDryRun(cfg) {
+			if !dry && !ResponseDryRun(cfg) {
 				return false
 			}
 			if !fileResponseReadOnly(resolved) {
@@ -716,7 +750,9 @@ func AutoFixPermissions(cfg *config.Config, findings []alert.Finding) (actions [
 			}
 			return true
 		})
-		if !result.Success {
+		// An already safe file is a successful verification, but dry run
+		// must leave even that finding open.
+		if !result.Success || dry || oldMode == 0 && ResponseDryRun(cfg) {
 			continue
 		}
 		if oldMode != 0 {
@@ -757,6 +793,9 @@ func AutoFixWPCron(cfg *config.Config, findings []alert.Finding) (actions []aler
 			continue
 		}
 		opts.preview = ResponseDryRun(cfg)
+		if opts.preview && !responsePreviews.mayJudge(cfg, "respond.fix_wp_cron", path, "", nil) {
+			continue
+		}
 		opts.mayChange = func() bool {
 			return !skipResponse(cfg, &findings[i], path, &actions) && (opts.preview || !ResponseDryRun(cfg))
 		}
@@ -933,6 +972,8 @@ func RealtimeQuarantineCategory(category string) bool {
 	return category == "dropper" || category == "webshell"
 }
 
+const minRealtimeMatchBytes = 512
+
 func realtimeMatchAt(f alert.Finding, path string, data []byte, expected os.FileInfo) bool {
 	// The rule already decided for a YARA match. Its finding text names no
 	// category, and text is not proof of where a rule came from.
@@ -952,7 +993,7 @@ func realtimeMatchAt(f alert.Finding, path string, data []byte, expected os.File
 		}
 	}
 
-	if len(data) < 512 {
+	if len(data) < minRealtimeMatchBytes {
 		return false
 	}
 
@@ -1155,16 +1196,20 @@ func InlineQuarantineGatedIdentified(cfg *config.Config, f *alert.Finding, path 
 	if f == nil || cfg == nil || !cfg.AutoResponse.Enabled || !cfg.AutoResponse.QuarantineFiles || cfg.ObserveMode() {
 		return "", false, nil
 	}
+	dry := ResponseDryRun(cfg)
 	// The batch cleans a WordPress file in place. Moving it takes the site down.
-	if yaraMatchChecks[f.Check] && (!yaraMatchMayAct(cfg, *f) || ShouldCleanInsteadOfQuarantine(path)) {
+	if yaraMatchChecks[f.Check] && (!yaraMatchMayAct(cfg, *f) || !dry && ShouldCleanInsteadOfQuarantine(path)) {
 		return "", false, nil
 	}
-	info, ok := inlineQuarantineInfo(*f, path, data, scanned)
+	info, ok := inlineQuarantineInfo(path, scanned)
 	// Without a digest to compare, a YARA match would only use up an attempt.
-	if !ok || yaraMatchChecks[f.Check] && (path != f.FilePath || !yaraSameTarget(*f, info) || f.ContentSHA256 == "" || !CanFingerprintContent(info.Size())) {
+	if !ok || !dry && !realtimeMatchAt(*f, path, data, info) || yaraMatchChecks[f.Check] && (path != f.FilePath || !yaraSameTarget(*f, info) || f.ContentSHA256 == "" || !CanFingerprintContent(info.Size())) {
 		return "", false, nil
 	}
-	return inlineQuarantineGatedWithInfoFD(cfg, f, path, info, -1, func() (judgedContent, error) {
+	return inlineQuarantineGatedWithInfoFD(cfg, f, path, info, -1, dry, func() (judgedContent, error) {
+		if dry && data != nil && !realtimeMatchAt(*f, path, data, info) {
+			return judgedContent{}, errChangedSinceScan
+		}
 		return signatureContent(*f, path, info, data)
 	})
 }
@@ -1195,7 +1240,7 @@ func InlineQuarantineConfirmedPHPGatedIdentifiedFD(cfg *config.Config, f *alert.
 	if !sameFileAndSize(info, scanned) || !CanFingerprintContent(info.Size()) && !SameFileVersion(info, scanned) {
 		return "", false, nil
 	}
-	return inlineQuarantineGatedWithInfoFD(cfg, f, path, info, sourceFD, func() (judgedContent, error) {
+	return inlineQuarantineGatedWithInfoFD(cfg, f, path, info, sourceFD, ResponseDryRun(cfg), func() (judgedContent, error) {
 		if err := requireEventHead(sourceFD, data); err != nil {
 			return judgedContent{}, err
 		}
@@ -1211,14 +1256,18 @@ func InlineQuarantineConfirmedPHPGatedIdentifiedFD(cfg *config.Config, f *alert.
 }
 
 // readContent runs after the admission and returns the content identity.
-func inlineQuarantineGatedWithInfoFD(cfg *config.Config, f *alert.Finding, path string, info os.FileInfo, sourceFD int, readContent func() (judgedContent, error)) (string, bool, *alert.Finding) {
+func inlineQuarantineGatedWithInfoFD(cfg *config.Config, f *alert.Finding, path string, info os.FileInfo, sourceFD int, dry bool, readContent func() (judgedContent, error)) (string, bool, *alert.Finding) {
 	if !yaraMatchChecks[f.Check] {
 		if suppressed, paused := readResponseRules(suppressionDir(cfg)).suppressed(f, path); suppressed {
 			return "", false, paused
 		}
 	}
+	if dry {
+		previewQuarantine(cfg, f, path, info, readContent)
+		return "", false, nil
+	}
 	var qPath string
-	paused, _ := runQuarantineAttempt(cfg, f, path, info, true, false, readContent, func(content judgedContent) error {
+	paused, _ := runQuarantineAttempt(cfg, f, path, info, true, readContent, func(content judgedContent) error {
 		var err error
 		qPath, err = quarantineInlineTargetFD(cfg, f, path, info, sourceFD, content)
 		return err
@@ -1244,8 +1293,8 @@ func InlineQuarantine(f alert.Finding, path string, data []byte) (string, bool) 
 // malware. A nil identity keeps the older path-based behaviour for callers that
 // began from a path in the first place, such as the batch dispatcher.
 func InlineQuarantineIdentified(f alert.Finding, path string, data []byte, scanned os.FileInfo) (string, bool) {
-	info, ok := inlineQuarantineInfo(f, path, data, scanned)
-	if !ok {
+	info, ok := inlineQuarantineInfo(path, scanned)
+	if !ok || !realtimeMatchAt(f, path, data, info) {
 		return "", false
 	}
 	content, err := signatureContent(f, path, info, data)
@@ -1259,7 +1308,7 @@ func InlineQuarantineIdentified(f alert.Finding, path string, data []byte, scann
 	return qPath, err == nil
 }
 
-func inlineQuarantineInfo(f alert.Finding, path string, data []byte, scanned os.FileInfo) (os.FileInfo, bool) {
+func inlineQuarantineInfo(path string, scanned os.FileInfo) (os.FileInfo, bool) {
 	info, err := osFS.Lstat(path)
 	if err != nil || info.Mode()&os.ModeSymlink != 0 {
 		return nil, false
@@ -1272,7 +1321,7 @@ func inlineQuarantineInfo(f alert.Finding, path string, data []byte, scanned os.
 			return nil, false
 		}
 	}
-	return info, realtimeMatchAt(f, path, data, info)
+	return info, true
 }
 
 // A batch reads its own window. Inline matches must still start with
@@ -1341,6 +1390,9 @@ func quarantineInlineTargetFD(cfg *config.Config, f *alert.Finding, path string,
 		return "", err
 	}
 	defer pin.close()
+	if cfg != nil && ResponseDryRun(cfg) {
+		return "", errFileResponseDryRun
+	}
 	if pin != nil {
 		move = func(path, qPath string, info os.FileInfo, meta QuarantineMeta) error {
 			return content.movePinned(pin, path, qPath, info, meta, nil)
@@ -1405,16 +1457,16 @@ func HtaccessRestoreVersion(path string, info os.FileInfo) (string, bool) {
 // runHtaccessVersionOnce is runAutoFileResponse for one version of a file. A
 // scan and the dispatcher can reach a version together; the second must not
 // charge the budget or store a backup for it again.
-func runHtaccessVersionOnce(cfg *config.Config, path string, info os.FileInfo, apply func() error) *alert.Finding {
+func runHtaccessVersionOnce(cfg *config.Config, path string, info os.FileInfo, apply func() error) (*alert.Finding, error) {
 	version := htaccessVersion{path, fileResponseIdentity(info)}
 	if _, busy := cleaningHtaccess.LoadOrStore(version, struct{}{}); busy {
-		return nil
+		return nil, nil
 	}
 	defer cleaningHtaccess.Delete(version)
 	// The other caller may have finished since info was taken.
 	current, err := osFS.Lstat(path)
 	if err != nil || !SameFileVersion(info, current) {
-		return nil
+		return nil, nil
 	}
 	return runAutoFileResponse(cfg, path, info, apply)
 }
@@ -1498,6 +1550,16 @@ func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, c
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
+		if dry {
+			if !responsePreviews.mayJudge(cfg, "respond.clean_file", path, "", info) {
+				continue
+			}
+			if restored {
+				if _, current := restoredFileResponseInfo(path, f.DedupKey, info); current == nil {
+					continue
+				}
+			}
+		}
 		// The account can swap the name or a parent after the report. Never
 		// follow a link, and never let a FIFO block the dispatcher.
 		file, err := openAccountConfig(path)
@@ -1523,12 +1585,12 @@ func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, c
 		if dry {
 			delete(seen, path)
 			previewed[path] = true
-			previewFileResponse(&findings[i], path, info, "respond.clean_file", directiveChecks(directives), nil)
+			previewFileResponse(&findings[i], path, info, directiveChecks(directives))
 			continue
 		}
 		seen[path] = true
 		findings[i].AutoFileResponseEvaluated = true
-		paused := runHtaccessVersionOnce(cfg, path, info, func() error {
+		paused, err := runHtaccessVersionOnce(cfg, path, info, func() error {
 			// An operator can cancel the restore while admission waits on disk.
 			if restored && !isCleanedHtaccessRestored(f) {
 				return refuseFileResponse(errors.New("restored file evidence changed before response"))
@@ -1554,6 +1616,9 @@ func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, c
 				}
 			}
 			result := SiteTarget{}.cleanHtaccessFile(path, info, allow)
+			if result.suppressed {
+				return errFileResponseSuppressed
+			}
 			if result.Success {
 				actions = append(actions, alert.Finding{
 					Severity:          alert.Critical,
@@ -1577,8 +1642,7 @@ func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, c
 			}
 			return nil
 		})
-		if ResponseDryRun(cfg) {
-			// The reload may have stopped this attempt.
+		if errors.Is(err, errFileResponseSuppressed) {
 			delete(seen, path)
 			findings[i].AutoFileResponseEvaluated = false
 		}

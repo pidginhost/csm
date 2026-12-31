@@ -133,13 +133,13 @@ For files, processes, permissions, WP-Cron and databases, the [action log](actio
 csm actions --limit 200
 ```
 
-- Each file, process, WordPress configuration or database target is recorded once a day while its finding stays open. The records start again after a restart of CSM.
+- Each file, process, WordPress configuration or database target is recorded at most once a day while its finding stays open. The records start again after a restart of CSM.
 - CSM remembers up to 4096 targets a day. Past that number it records no new ones and logs a warning. Live responses do not use this memory.
-- The finding stays open and unhandled. A preview uses none of the [file action limits](#automatic-file-response-limits).
-- For quarantine and PHP cleaning, CSM reads no more files an hour than those limits would let it act on. The others get their record at a later scan.
+- The finding stays open. Previews never spend the [file action limits](#automatic-file-response-limits) available to live responses.
+- File previews share separate hourly counts for the host and each account. CSM uses the same limits to bound file reads for quarantine, cleaning, permission checks on PHP files, WP-Cron and automatic virtual patches. Other files can be checked on later scans.
 - CSM reads the file and applies the same checks as a live response. A file the cleaner would leave alone, a read-only file or a muted finding gives no record. A process CSM would refuse to stop gives none either.
 - A record is no promise. A live response can still refuse or fail, for example when the file changes or a limit is reached.
-- With `clean_database` on, the notice listing the session addresses is still sent.
+- With `clean_database` on, the notice listing the session addresses is still sent. The cleanup preview names the option and omits the injected script address.
 
 `csm validate` names the switches that dry run holds.
 
@@ -164,11 +164,11 @@ Set `dry_run: false`, then run `systemctl reload csm`. The key can be reloaded w
 
 Review the `dry_run` records first. Once live, CSM acts on findings that are still open:
 
-- The next scan that reports a finding acts on it, within the hourly limits. A realtime finding waits until the file is written again or a scan reports it.
-- CSM acts on each database finding it previewed at the next database scan. If CSM restarted since the preview, that can take up to a day.
+- The next report of a previewed file, process or database finding can trigger a live response, even if it was already queued. CSM checks the current evidence and suppressions without repeating the original alert.
+- A realtime finding needs another report, such as a file write or a scan. If CSM restarted since a database preview, the response can take up to a day.
 - Existing WP-Cron jobs are updated at the next start of CSM.
 
-Setting `dry_run: true` again also stops responses that are waiting for a file limit or a slow database.
+Setting `dry_run: true` again stops pending changes even if the response is waiting for a file limit, checking a process or reading a database. If CSM already installed a new system cron job, it finishes the paired WordPress edit.
 
 When CSM goes live it purges the stored dry-run examples in the background. Status reports stale examples until the purge is complete. A daemon that starts live with examples left over purges them the same way. While dry run stays on, examples older than a week are dropped.
 
@@ -718,7 +718,7 @@ Manual full scans leave cleaner refusals for review and do not report them as fa
 - World-writable and group-writable PHP files are set to 644.
 - Setuid and setgid bits on a packaged file that its [package does not ship](detection-deep.md#system-packages) are removed.
 
-Automatic permission fixes dismiss the original finding after a successful fix, or after confirming the unsafe permission is already gone. A confirmation alone does not report a permission change.
+In live mode CSM dismisses the original finding after a successful fix or after confirming the unsafe permission is already gone. A confirmation alone does not report a permission change. Dry run always leaves the finding open.
 
 #### Added setuid and setgid bits
 

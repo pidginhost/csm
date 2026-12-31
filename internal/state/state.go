@@ -92,6 +92,8 @@ type Store struct {
 type Entry struct {
 	// observation changes only when Update records evidence, not when an email completes.
 	observation uint64
+	// The alert was sent, but this daemon only previewed its response.
+	responsePending bool
 
 	Hash        string    `json:"hash"`
 	FirstSeen   time.Time `json:"first_seen"`
@@ -561,6 +563,19 @@ func (s *Store) ForgetFileAlerts(path string) {
 	}
 }
 
+// TakeResponsePreview lets the next live report through once without
+// reopening the alert. A dismissal or a different report ends the preview.
+func (s *Store) TakeResponsePreview(f alert.Finding) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry := s.entries[findingKey(f)]
+	if entry == nil || !entry.responsePending {
+		return false
+	}
+	entry.responsePending = false
+	return !entry.IsBaseline && entry.Hash == findingHash(f)
+}
+
 func (s *Store) Update(findings []alert.Finding) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -588,11 +603,17 @@ func (s *Store) Update(findings []alert.Finding) {
 			s.entries[key] = entry
 		} else {
 			entry.observation++
+			if entry.Hash != hash {
+				entry.responsePending = false
+			}
 			entry.Hash = hash
 			entry.LastSeen = now
 			if entry.AlertSent.IsZero() {
 				entry.AlertSent = now
 			}
+		}
+		if f.AutoResponsePreviewed != nil && f.AutoResponsePreviewed.Load() {
+			entry.responsePending = true
 		}
 		if f.FilePath != "" {
 			entry.Path = filepath.Clean(f.FilePath)

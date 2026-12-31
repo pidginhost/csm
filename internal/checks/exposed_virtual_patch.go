@@ -279,6 +279,9 @@ func applyHtaccessDenyWithPolicy(dir string, pinned *safepath.Dir, block []byte,
 	}
 	reverted := priorPrePatchBackupExists(htaccess, block)
 
+	if canCommit != nil && !canCommit() {
+		return false, errFileResponseSuppressed
+	}
 	backup, created, err := backupHtaccessBeforePatch(htaccess, state, newContent)
 	if err != nil {
 		return false, err
@@ -893,7 +896,7 @@ func virtualPatchFindings(findings []alert.Finding, apply bool, auto *config.Con
 		deny := applyHtaccessDeny
 		if auto != nil {
 			allowed := func() bool {
-				if skipResponse(auto, &findings[i], path, &actions) {
+				if skipResponse(auto, &findings[i], path, &actions) || apply && ResponseDryRun(auto) {
 					// Cancellation leaves independent checks on this path eligible.
 					delete(seen, path)
 					return false
@@ -910,6 +913,9 @@ func virtualPatchFindings(findings []alert.Finding, apply bool, auto *config.Con
 		seen[path] = struct{}{}
 
 		if !apply {
+			if auto != nil && !responsePreviews.mayJudge(auto, "virtual_patch_exposed", path, "", nil) {
+				continue
+			}
 			res, diff := previewVirtualPatchExposedFile(path, planned, auto != nil)
 			switch {
 			case res.Error == virtualPatchAlreadyApplied:
@@ -977,5 +983,5 @@ func AutoVirtualPatchExposedFiles(cfg *config.Config, findings []alert.Finding) 
 	if cfg == nil || !cfg.AutoResponse.Enabled || cfg.VirtualPatchMode() != config.VirtualPatchAuto {
 		return nil
 	}
-	return virtualPatchFindings(findings, !cfg.AutoResponseDryRunEnabled(), cfg)
+	return virtualPatchFindings(findings, !ResponseDryRun(cfg), cfg)
 }

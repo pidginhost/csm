@@ -76,6 +76,8 @@ type RemediationResult struct {
 	Error       string `json:"error,omitempty"`
 	// Refused distinguishes an unchanged, ineligible target from an I/O failure.
 	Refused bool `json:"-"`
+	// A cancelled automatic response releases its reservation.
+	suppressed bool
 	// A concurrent edit can interrupt replacement after the file was touched.
 	// Keep the recovery warning without charging a host failure.
 	outside bool

@@ -55,6 +55,9 @@ func MigrateWPCronCrontabs(cfg *config.Config) (int, *alert.Finding) {
 				f := alert.Finding{Check: "perf_wp_cron", FilePath: filepath.Join(docroot, "wp-config.php")}
 				var rulesErr error
 				opts.preview = ResponseDryRun(cfg)
+				if opts.preview && !responsePreviews.mayJudge(cfg, "respond.fix_wp_cron", f.FilePath, owner, nil) {
+					continue
+				}
 				opts.mayChange = func() bool {
 					var suppressed bool
 					suppressed, rulesErr = state.SuppressedAt(suppressionDir(cfg), f)

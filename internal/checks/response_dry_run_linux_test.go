@@ -12,10 +12,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/alert"
@@ -32,13 +35,12 @@ const (
 // heldSettings are the two ways a host is in dry run.
 var heldSettings = map[string]*bool{"omitted": nil, "true": new(true)}
 
-// dryRunSink collects action records and forgets the previews and pending
-// database findings of earlier tests.
+// dryRunSink collects action records and forgets earlier previews.
 func dryRunSink(t *testing.T) *recordingSink {
 	t.Helper()
-	previews, pending := responsePreviews, previewedDatabase.keys
-	responsePreviews, previewedDatabase.keys = newResponsePreviewMemory(time.Now), map[string]bool{}
-	t.Cleanup(func() { responsePreviews, previewedDatabase.keys = previews, pending })
+	previews := responsePreviews
+	responsePreviews = newResponsePreviewMemory(time.Now)
+	t.Cleanup(func() { responsePreviews = previews })
 	return withActionSink(t)
 }
 
@@ -305,7 +307,7 @@ func TestLiveFileResponsesWriteNoPreview(t *testing.T) {
 // attempt waiting for its budget reservation.
 func TestReloadToDryRunStopsPendingFileResponses(t *testing.T) {
 	for name, setup := range fileDryRunCases() {
-		for _, when := range []string{"before", "during admission"} {
+		for _, when := range []string{"before", "during admission", "live again during refund"} {
 			t.Run(name+"/"+when, func(t *testing.T) {
 				d := setup(t)
 				goLive(d.cfg)
@@ -323,10 +325,14 @@ func TestReloadToDryRunStopsPendingFileResponses(t *testing.T) {
 					t.Cleanup(func() { writeFileResponseState = write })
 					writeFileResponseState = func(path string, mode os.FileMode, v any) error {
 						config.SetActive(&held)
+						if when == "live again during refund" && len(v.(*fileResponseState).Attempts) == 0 {
+							config.SetActive(&live)
+						}
 						return write(path, mode, v)
 					}
 				}
 				findings := []alert.Finding{d.finding}
+				TrackResponsePreviews(d.cfg, findings)
 				actions, fixed := d.respond(findings)
 				if len(actions) != 0 || len(fixed) != 0 || findings[0].AutoFileResponseEvaluated {
 					t.Errorf("actions = %+v, fixed = %v, evaluated = %t", actions, fixed, findings[0].AutoFileResponseEvaluated)
@@ -347,11 +353,148 @@ func TestReloadToDryRunStopsPendingFileResponses(t *testing.T) {
 
 				writeFileResponseState = write
 				config.SetActive(&live)
+				if name == "batch quarantine" {
+					st := storeForConfig(t, d.cfg)
+					st.Update(findings)
+					TrackResponsePreviews(d.cfg, findings)
+					if got := TakePreviewedResponses(d.cfg, st, findings, nil); len(got) != 1 {
+						t.Error("the next queued copy will miss its live response")
+					}
+				}
 				if actions, _ := d.respond(findings); len(actions) != 1 {
 					t.Errorf("after going live again: %+v, want one action", actions)
 				}
 			})
 		}
+	}
+}
+
+func TestReloadToDryRunBeforeReservation(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "")
+	f := responseFile(t, homes, "alice", "test.bin", []byte("test"))
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	config.SetActive(cfg)
+	withSiteWriteAccess(t, func() error {
+		config.SetActive(&config.Config{})
+		return nil
+	})
+	batch := []alert.Finding{f}
+	before := treeState(t, cfg.StatePath)
+	got := AutoQuarantineFiles(cfg, batch)
+	if len(got) != 0 || batch[0].AutoFileResponseEvaluated || !exists(f.FilePath) {
+		t.Fatalf("actions = %+v, evaluated = %t, file present = %t", got, batch[0].AutoFileResponseEvaluated, exists(f.FilePath))
+	}
+	if after := treeState(t, cfg.StatePath); !maps.Equal(before, after) {
+		t.Fatalf("state changed from %v to %v after reload", before, after)
+	}
+}
+
+func TestReloadToDryRunDuringPluginCheck(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "")
+	f := responseFile(t, homes, "alice", "wp-content/plugins/example/example.php", []byte(hiddenAdminPluginSource))
+	previous, listing := config.Active(), packageListing.Load()
+	t.Cleanup(func() {
+		config.SetActive(previous)
+		packageListing.Store(listing)
+	})
+	config.SetActive(cfg)
+	calls := 0
+	SetPackageListing(func(string) (bool, bool) {
+		calls++
+		if calls == 2 {
+			// The cleaner is checking whether the whole plugin can go.
+			config.SetActive(&config.Config{})
+		}
+		return false, false
+	})
+	sink := dryRunSink(t)
+	batch := []alert.Finding{f}
+	got := AutoQuarantineFiles(cfg, batch)
+	if calls != 2 || len(got) != 0 || batch[0].AutoFileResponseEvaluated || len(sink.records) != 0 {
+		t.Errorf("lookups = %d, actions = %+v, evaluated = %t, records = %d", calls, got, batch[0].AutoFileResponseEvaluated, len(sink.records))
+	}
+	if exists(quarantineDir) {
+		t.Error("the interrupted preview left a recovery copy")
+	}
+	assertResponseFile(t, f.FilePath, []byte(hiddenAdminPluginSource))
+	st, err := readFileResponseState(filepath.Join(cfg.StatePath, quarantineResponseBucket.state), time.Now())
+	if err != nil || len(st.Attempts) != 0 {
+		t.Errorf("reservation was not released: %+v, %v", st, err)
+	}
+}
+
+func TestReloadToDryRunWhileReadingQuarantineContent(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "")
+	f := responseFile(t, homes, "alice", "test.bin", []byte("test"))
+	info, err := os.Lstat(f.FilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	config.SetActive(cfg)
+	f.RealtimeFileResponse = new(atomic.Bool)
+	paused, attempted := runQuarantineAttempt(cfg, &f, f.FilePath, info, true, func() (judgedContent, error) {
+		config.SetActive(&config.Config{})
+		return judgedContent{}, nil
+	}, func(judgedContent) error {
+		t.Error("attempted quarantine after the reload")
+		return nil
+	})
+	if paused != nil || attempted || f.AutoFileResponseEvaluated || f.RealtimeFileResponse.Load() || fileResponseAttempts(t, cfg.StatePath) != 0 {
+		t.Errorf("pause = %+v, attempted = %t, evaluated = %t, claimed = %t, attempts = %d", paused, attempted, f.AutoFileResponseEvaluated, f.RealtimeFileResponse.Load(), fileResponseAttempts(t, cfg.StatePath))
+	}
+}
+
+func TestReloadToDryRunDuringConfigRewrite(t *testing.T) {
+	for _, name := range []string{"htaccess directive", "shield override"} {
+		t.Run(name, func(t *testing.T) {
+			d := fileDryRunCases()[name](t)
+			before, err := os.ReadFile(d.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prev := config.Active()
+			t.Cleanup(func() { config.SetActive(prev) })
+			config.SetActive(d.cfg)
+			withFixAfterPathResolved(t, func(string) { config.SetActive(&config.Config{}) })
+			sink := dryRunSink(t)
+			batch := []alert.Finding{d.finding}
+			actions, fixed := d.respond(batch)
+			if !ResponseDryRun(d.cfg) {
+				t.Fatal("did not reach the rewrite")
+			}
+			if len(actions) != 0 || len(fixed) != 0 || batch[0].AutoFileResponseEvaluated || len(sink.records) != 0 {
+				t.Errorf("actions = %+v, fixed = %v, evaluated = %t, records = %+v", actions, fixed, batch[0].AutoFileResponseEvaluated, sink.records)
+			}
+			assertResponseFile(t, d.path, before)
+			if ShieldOverridesRecorded(d.cfg.StatePath) || exists(htaccessBackupDirRoot) {
+				t.Error("the cancelled response saved settings or a backup")
+			}
+			for _, bucket := range []fileResponseBucket{quarantineResponseBucket, shieldResponseBucket} {
+				st, err := readFileResponseState(filepath.Join(d.cfg.StatePath, bucket.state), time.Now())
+				if err != nil || len(st.Attempts) != 0 {
+					t.Errorf("%s keeps %+v, %v", bucket.state, st, err)
+				}
+			}
+		})
+	}
+}
+
+func TestDryRunSkipsIneligibleConfigFiles(t *testing.T) {
+	for _, name := range []string{"htaccess directive", "shield override"} {
+		t.Run(name, func(t *testing.T) {
+			d := fileDryRunCases()[name](t)
+			d.cfg.AutoResponse.DryRun = nil
+			if err := os.Chmod(d.path, os.ModeSticky|0o600); err != nil {
+				t.Fatal(err)
+			}
+			sink := dryRunSink(t)
+			if acts, fixed := d.respond([]alert.Finding{d.finding}); len(sink.records) != 0 || len(acts)+len(fixed) != 0 {
+				t.Errorf("preview of ineligible file: records = %+v, actions = %+v, fixed = %v", sink.records, acts, fixed)
+			}
+		})
 	}
 }
 
@@ -442,7 +585,7 @@ func TestReloadToDryRunClearsTheMarkOfAPlannedQuarantine(t *testing.T) {
 	}
 	f.AutoFileResponseEvaluated = true
 	cfg.AutoResponse.DryRun = nil
-	_, attempted := runQuarantineAttempt(cfg, &f, f.FilePath, info, false, false, func() (judgedContent, error) {
+	_, attempted := runQuarantineAttempt(cfg, &f, f.FilePath, info, false, func() (judgedContent, error) {
 		return judgedContent{}, nil
 	}, func(judgedContent) error {
 		t.Error("dry run applied the response")
@@ -512,6 +655,185 @@ func TestDryRunJudgesNoMoreFilesThanLiveWould(t *testing.T) {
 		findings = append(findings, responseFile(t, homes, account, "source.bin", []byte("test evidence")))
 	}
 	scan(5, 6, 7, 8, 9)
+}
+
+func TestConcurrentDryRunJudgesSameFileOnce(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "  max_file_actions_per_account_per_hour: 2\n")
+	cfg.AutoResponse.DryRun = nil
+	sink := dryRunSink(t)
+	f := responseFile(t, homes, "alice", "wp-content/plugins/example/p.php", []byte("<?php\n@include('/tmp/payload.php');\necho 'site';\n"))
+	other := responseFile(t, homes, "alice", "next.bin", []byte("other evidence"))
+	listing := packageListing.Load()
+	t.Cleanup(func() { packageListing.Store(listing) })
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	SetPackageListing(func(string) (bool, bool) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		return true, true
+	})
+	run := func() { AutoQuarantineFiles(cfg, []alert.Finding{f}) }
+	done := make(chan struct{})
+	go func() { defer close(done); run() }()
+	select {
+	case <-started:
+	case <-done:
+		t.Fatal("first preview skipped the package check")
+	}
+	var copies sync.WaitGroup
+	for range 8 {
+		copies.Go(run)
+	}
+	copies.Wait()
+	close(release)
+	<-done
+	requirePreview(t, sink.records, cleanOp, f.FilePath)
+	if got := calls.Load(); got != 1 {
+		t.Errorf("same file judged %d times", got)
+	}
+	sink.records = nil
+	AutoQuarantineFiles(cfg, []alert.Finding{other})
+	requirePreview(t, sink.records, quarantineOp, other.FilePath)
+}
+
+func TestDryRunWeakSignatureDoesNotHideAnotherDetector(t *testing.T) {
+	d := fileDryRunCases()["batch quarantine"](t)
+	d.cfg.AutoResponse.DryRun = nil
+	d.cfg.AutoResponse.MaxFileActionsPerAccountPerHour = 1
+	sink := dryRunSink(t)
+	weak := d.finding
+	weak.Check, weak.Details = "signature_match_realtime", "Category: dropper"
+	d.respond([]alert.Finding{weak, d.finding})
+	rec := requirePreview(t, sink.records, d.op, d.path)
+	if rec.FindingID != alert.FindingID(d.finding) {
+		t.Errorf("recorded a weak signature: %+v", rec)
+	}
+}
+
+func TestDryRunKeepsFileContentOutOfActionLog(t *testing.T) {
+	for _, name := range []string{"plugin clean", "batch quarantine"} {
+		t.Run(name, func(t *testing.T) {
+			d := fileDryRunCases()[name](t)
+			d.cfg.AutoResponse.DryRun = nil
+			d.finding.Message = "detected @include('/tmp/payload.php')"
+			sink := dryRunSink(t)
+			d.respond([]alert.Finding{d.finding})
+			rec := requirePreview(t, sink.records, d.op, d.path)
+			if strings.Contains(rec.Reason, "payload.php") {
+				t.Error("file preview copied untrusted code into the action log")
+			}
+		})
+	}
+}
+
+func TestDryRunSkipsClaimedRealtimeEvent(t *testing.T) {
+	d := fileDryRunCases()["inline signature"](t)
+	d.cfg.AutoResponse.DryRun = nil
+	d.finding.RealtimeFileResponse.Store(true)
+	sink := dryRunSink(t)
+	d.respond([]alert.Finding{d.finding})
+	AutoQuarantineFiles(d.cfg, []alert.Finding{d.finding})
+	if len(sink.records) != 0 || !d.finding.RealtimeFileResponse.Load() {
+		t.Fatalf("preview of claimed event: %+v", sink.records)
+	}
+}
+
+// Counting records alone misses expensive reads before the preview limit.
+func TestDryRunStopsBeforeOpeningMoreFiles(t *testing.T) {
+	cases := fileDryRunCases()
+	cases["permissions"] = func(t *testing.T) fileDryRun {
+		cfg, f := looseFinding(t)
+		return fileDryRun{cfg, f.FilePath, "respond.enforce_permissions", f, func(fs []alert.Finding) ([]alert.Finding, []string) {
+			return AutoFixPermissions(cfg, fs)
+		}}
+	}
+	cases["wp cron"] = func(t *testing.T) fileDryRun {
+		path, root := wpCronTestEnv(t, sampleWPConfig)
+		withMockCmd(t, (&crontabRecorder{}).mock())
+		cfg := wpCronMigrateConfig()
+		cfg.AccountRoots = []string{root}
+		return fileDryRun{cfg, path, "respond.fix_wp_cron", wpCronFinding(path), func(fs []alert.Finding) ([]alert.Finding, []string) {
+			return AutoFixWPCron(cfg, fs)
+		}}
+	}
+	for name, setup := range cases {
+		for _, why := range []string{"hourly limit", "already recorded"} {
+			t.Run(name+"/"+why, func(t *testing.T) {
+				sink := dryRunSink(t)
+				if why == "hourly limit" {
+					seed := cases["batch quarantine"](t)
+					seed.cfg.AutoResponse.DryRun = nil
+					seed.respond([]alert.Finding{seed.finding})
+					requirePreview(t, sink.records, seed.op, seed.path)
+				}
+				d := setup(t)
+				sink.records = nil
+				d.cfg.AutoResponse.DryRun = nil
+				if why == "hourly limit" {
+					d.cfg.AutoResponse.MaxFileActionsPerHour = 1
+				} else {
+					d.respond([]alert.Finding{d.finding})
+					requirePreview(t, sink.records, d.op, d.path)
+				}
+				sink.records = nil
+				fd, err := unix.InotifyInit1(unix.IN_NONBLOCK | unix.IN_CLOEXEC)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = unix.Close(fd) }()
+				if _, err := unix.InotifyAddWatch(fd, d.path, unix.IN_OPEN); err != nil {
+					t.Fatal(err)
+				}
+				fs := []alert.Finding{d.finding}
+				actions, fixed := d.respond(fs)
+				if _, err := unix.Read(fd, make([]byte, 4096)); !errors.Is(err, unix.EAGAIN) {
+					t.Errorf("preview opened %s or watch failed: %v", d.path, err)
+				}
+				if len(actions) != 0 || len(fixed) != 0 || len(sink.records) != 0 || fs[0].AutoFileResponseEvaluated {
+					t.Errorf("actions = %+v, fixed = %v, records = %+v, evaluated = %t", actions, fixed, sink.records, fs[0].AutoFileResponseEvaluated)
+				}
+			})
+		}
+	}
+}
+
+func TestDryRunSkipsChangedInlinePHP(t *testing.T) {
+	d := fileDryRunCases()["inline confirmed php"](t)
+	d.cfg.AutoResponse.DryRun = nil
+	if err := os.WriteFile(d.path, []byte(strings.Repeat("x", len(confirmedShell))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sink := dryRunSink(t)
+	d.respond([]alert.Finding{d.finding})
+	if len(sink.records) != 0 {
+		t.Fatalf("previewed different bytes at the same path: %+v", sink.records)
+	}
+}
+
+func TestFullPreviewMemorySkipsPackageLookup(t *testing.T) {
+	d := fileDryRunCases()["plugin clean"](t)
+	d.cfg.AutoResponse.DryRun = nil
+	now, sink := withPreviewClock(t)
+	for i := range responsePreviewLimit {
+		preview(fmt.Sprintf("pid %d", i))
+	}
+	sink.records = nil
+	listing := packageListing.Load()
+	t.Cleanup(func() { packageListing.Store(listing) })
+	lookups := 0
+	SetPackageListing(func(string) (bool, bool) {
+		lookups++
+		return true, true
+	})
+	d.respond([]alert.Finding{d.finding})
+	if lookups != 0 || len(sink.records) != 0 {
+		t.Errorf("lookups = %d, records = %+v with full memory", lookups, sink.records)
+	}
+	*now = now.Add(responsePreviewRepeat)
+	d.respond([]alert.Finding{d.finding})
+	requirePreview(t, sink.records, cleanOp, d.path)
 }
 
 func TestDryRunSkipsChangedContent(t *testing.T) {
@@ -637,7 +959,9 @@ func TestDryRunPermissionsWithNothingToFix(t *testing.T) {
 				}
 			}
 			sink := dryRunSink(t)
-			AutoFixPermissions(cfg, []alert.Finding{f})
+			if actions, fixed := AutoFixPermissions(cfg, []alert.Finding{f}); len(actions) != 0 || len(fixed) != 0 {
+				t.Fatalf("dry run returned actions %+v and dismissal keys %v", actions, fixed)
+			}
 			if len(sink.records) != 0 {
 				t.Fatalf("records = %+v", sink.records)
 			}
@@ -655,6 +979,104 @@ func TestReloadToDryRunStopsPermissionFix(t *testing.T) {
 		t.Fatalf("actions = %+v, fixed = %v", actions, fixed)
 	}
 	requireMode(t, f.FilePath, 0o666)
+}
+
+func TestReloadToDryRunStopsPackagePermissionFix(t *testing.T) {
+	cfg := liveCfg()
+	cfg.StatePath = t.TempDir()
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	config.SetActive(cfg)
+	path := packagedProgram(t, 0o755|os.ModeSetuid)
+	packageOwning(t, "100755", path)
+	before := beforePrivilegeBitsChange
+	t.Cleanup(func() { beforePrivilegeBitsChange = before })
+	beforePrivilegeBitsChange = func() { config.SetActive(&config.Config{}) }
+	sink := captureActions(t)
+	results := RemoveAddedPrivilegeBits(t.Context(), almaHost, sudoFile(path), cfg)
+	if len(results) != 1 || results[0].Status != string(actionlog.DryRun) || fileMode(t, path)&os.ModeSetuid == 0 {
+		t.Errorf("results = %+v, mode = %v", results, fileMode(t, path))
+	}
+	if len(sink.records) != 1 || sink.records[0].Result != actionlog.DryRun || sink.records[0].Target != path || sink.records[0].Op != "respond.remove_privilege_bits" {
+		t.Errorf("records = %+v, want a package permission preview", sink.records)
+	}
+	stubPrivilegeBitsWorker(t, func([]PrivilegeBitsFile) ([]PrivilegeBitsResult, error) {
+		t.Error("launched a live worker after reload")
+		return nil, nil
+	})
+	if actions, fixed := AutoRemovePrivilegeBits(t.Context(), cfg, []alert.Finding{privilegeFinding(path)}); len(actions) != 0 || len(fixed) != 0 {
+		t.Errorf("actions = %+v, fixed = %v", actions, fixed)
+	}
+}
+
+func TestReloadToDryRunStopsAutomaticVirtualPatch(t *testing.T) {
+	for _, when := range []string{"before scan", "before commit"} {
+		t.Run(when, func(t *testing.T) {
+			dryRunSink(t)
+			cfg := &config.Config{StatePath: t.TempDir()}
+			cfg.AutoResponse.Enabled, cfg.AutoResponse.VirtualPatchExposedFiles = true, config.VirtualPatchAuto
+			cfg.AutoResponse.DryRun = new(false)
+			prev := config.Active()
+			t.Cleanup(func() { config.SetActive(prev) })
+			config.SetActive(cfg)
+			dir := filepath.Join(vpTestEnv(t), "site")
+			path := filepath.Join(dir, "info.php")
+			mustWrite(t, path, "sample")
+			if when == "before scan" {
+				config.SetActive(&config.Config{})
+			} else {
+				virtualPatchBeforeCommitForTest = func(string, string) { config.SetActive(&config.Config{}) }
+			}
+			actions := AutoVirtualPatchExposedFiles(cfg, []alert.Finding{vpFinding("web_exposed_phpinfo", path)})
+			if !config.Active().AutoResponseDryRunEnabled() || exists(filepath.Join(dir, ".htaccess")) {
+				t.Fatalf("automatic patch was not held, actions = %+v", actions)
+			}
+			if when == "before scan" && (len(actions) != 1 || !strings.Contains(actions[0].Message, "(preview)")) {
+				t.Errorf("expected a preview, got %+v", actions)
+			}
+			if when == "before commit" && len(actions) != 0 {
+				t.Errorf("cancelled patch returned %+v", actions)
+			}
+			if res := VirtualPatchExposedFile(path); !res.Success {
+				t.Errorf("manual patch failed: %+v", res)
+			}
+		})
+	}
+}
+
+func TestDryRunBoundsAutomaticVirtualPatch(t *testing.T) {
+	cfg := &config.Config{StatePath: t.TempDir()}
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.VirtualPatchExposedFiles = true, config.VirtualPatchAuto
+	cfg.AutoResponse.MaxFileActionsPerHour = 1
+	root := vpTestEnv(t)
+	dryRunSink(t)
+	var findings []alert.Finding
+	for _, name := range []string{"a", "b", "c"} {
+		path := filepath.Join(root, name, "info.php")
+		mustWrite(t, path, "sample")
+		findings = append(findings, vpFinding("web_exposed_phpinfo", path))
+	}
+	if got := AutoVirtualPatchExposedFiles(cfg, findings); len(got) != 1 || !strings.Contains(got[0].Message, "(preview)") {
+		t.Errorf("automatic previews = %d, want one", len(got))
+	}
+	if got := VirtualPatchExposedFindings(cfg, findings, false); len(got) != len(findings) {
+		t.Errorf("manual previews = %d, want %d", len(got), len(findings))
+	}
+}
+
+func TestDryRunPackagePermissionPreviewOnce(t *testing.T) {
+	path := packagedProgram(t, 0o755|os.ModeSetuid)
+	packageOwning(t, "100755", path)
+	sink := dryRunSink(t)
+	for range 2 {
+		results := RemoveAddedPrivilegeBits(t.Context(), almaHost, sudoFile(path), &config.Config{})
+		if len(results) != 1 || results[0].Status != string(actionlog.DryRun) {
+			t.Fatalf("want a package permission preview, got %+v", results)
+		}
+	}
+	if len(sink.records) != 1 || sink.records[0].Result != actionlog.DryRun || sink.records[0].Target != path {
+		t.Errorf("want one package permission preview, got %+v", sink.records)
+	}
 }
 
 func TestDryRunWPCron(t *testing.T) {
@@ -734,6 +1156,36 @@ func TestReloadToDryRunStopsWPCron(t *testing.T) {
 	}
 }
 
+func TestReloadToDryRunWhilePreparingWPCron(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cron installed=%t", existing), func(t *testing.T) {
+			path, root := wpCronTestEnv(t, sampleWPConfig)
+			rec := &crontabRecorder{}
+			withMockCmd(t, rec.mock())
+			cfg := wpCronMigrateConfig()
+			prev := config.Active()
+			t.Cleanup(func() { config.SetActive(prev) })
+			config.SetActive(cfg)
+			opts := WPCronFixOptions{PHPBin: "/usr/local/bin/php", IntervalMinutes: 15}
+			if existing {
+				rec.existing = wpCronJobMarker + root + "\n" + wpCronJobLine("alice", root, opts) + "\n"
+			}
+			opts.mayChange = func() bool {
+				allowed := !ResponseDryRun(cfg)
+				// Permission was granted after reading the crontab, then
+				// revoked while CSM prepared the change.
+				config.SetActive(&config.Config{})
+				return allowed
+			}
+			res := FixDisableWPCronInRoots(path, []string{root}, opts)
+			if !ResponseDryRun(cfg) || res.Success || rec.installCalls != 0 {
+				t.Errorf("result = %+v, installs = %d", res, rec.installCalls)
+			}
+			assertResponseFile(t, path, []byte(sampleWPConfig))
+		})
+	}
+}
+
 func TestDryRunWPCronMigration(t *testing.T) {
 	const docroot = "/home/alice/public_html"
 	legacy := "# CSM WP-Cron " + docroot + "\n*/5 * * * * cd '" + docroot + "' && '/usr/local/bin/php' -d max_execution_time=300 wp-cron.php >/dev/null 2>&1\n"
@@ -765,6 +1217,37 @@ func TestDryRunWPCronMigration(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A spool owner can put any account's name in a managed marker.
+func TestDryRunWPCronMigrationLimitsReadsByOwner(t *testing.T) {
+	spool := t.TempDir()
+	withWPCronSpoolDirs(t, spool)
+	var legacy string
+	for _, root := range []string{"/home/alice/site", "/home/bob/site", "/home/carol/site"} {
+		legacy += "# CSM WP-Cron " + root + "\n*/5 * * * * cd '" + root + "' && '/usr/local/bin/php' -d max_execution_time=300 wp-cron.php >/dev/null 2>&1\n"
+	}
+	if err := os.WriteFile(filepath.Join(spool, "alice"), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	crontabs := &migrateCrontabMock{crontabs: map[string]string{"alice": legacy}, installs: map[string]string{}}
+	mock := crontabs.mock()
+	read, reads := mock.runContextStdout, 0
+	mock.runContextStdout = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "crontab" {
+			reads++
+		}
+		return read(ctx, name, args...)
+	}
+	withMockCmd(t, mock)
+	cfg := wpCronMigrateConfig()
+	cfg.AutoResponse.DryRun = nil
+	cfg.AutoResponse.MaxFileActionsPerAccountPerHour = 1
+	sink := dryRunSink(t)
+	if n := mustMigrateWPCronCrontabs(t, cfg); n != 0 || reads != 1 || len(crontabs.installs) != 0 {
+		t.Fatalf("upgraded %d, reads %d, installs %v", n, reads, crontabs.installs)
+	}
+	requirePreview(t, sink.records, "respond.fix_wp_cron", "/home/alice/site/wp-config.php")
 }
 
 func TestReloadToDryRunStopsWPCronMigration(t *testing.T) {
@@ -1017,6 +1500,9 @@ func TestDryRunDatabase(t *testing.T) {
 					t.Fatalf("records = %+v, want %d", sink.records, wantRecords[name])
 				}
 				for _, rec := range sink.records {
+					if strings.Contains(rec.Reason, "payload.js") {
+						t.Error("database preview copied an untrusted script URL into the action log")
+					}
 					if rec.Op != "respond.database_cleanup" || rec.Result != actionlog.DryRun || rec.Target == "" || rec.Reason == "" || rec.FindingID != alert.FindingID(f) {
 						t.Errorf("record = %+v", rec)
 					}
@@ -1098,6 +1584,36 @@ func TestReloadToDryRunStopsDatabaseWrites(t *testing.T) {
 	}
 }
 
+func TestDatabasePreviewStaysReadOnlyDuringQuery(t *testing.T) {
+	cfg, seen := databaseHost(t)
+	goLive(cfg)
+	dryRunSink(t)
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	config.SetActive(&config.Config{})
+	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+		if strings.Contains(query, "SELECT option_value") {
+			config.SetActive(cfg)
+			return []string{`<script src="http://192.0.2.1/payload.js"></script>`}, nil
+		}
+		if !strings.HasPrefix(query, "SELECT ") {
+			seen.writes++
+		}
+		return nil, nil
+	})
+	batch := []alert.Finding{databaseFindings()["option"]}
+	TrackResponsePreviews(cfg, batch)
+	AutoRespondDBMalware(cfg, batch)
+	if seen.writes != 0 || !batch[0].AutoResponsePreviewed.Load() {
+		t.Fatalf("preview made %d writes, pending = %t", seen.writes, batch[0].AutoResponsePreviewed.Load())
+	}
+	TrackResponsePreviews(cfg, batch)
+	AutoRespondDBMalware(cfg, batch)
+	if seen.writes == 0 {
+		t.Fatal("the next live response did not clean the option")
+	}
+}
+
 // The finding is no longer new once the reload has stopped its response, so it
 // needs the same second turn as one that was only previewed.
 func TestDatabaseResponseStoppedByReloadIsKeptForLater(t *testing.T) {
@@ -1121,13 +1637,17 @@ func TestDatabaseResponseStoppedByReloadIsKeptForLater(t *testing.T) {
 		return nil, nil
 	})
 	withOptionExec(t, func(string, []any) (int64, error) { writes++; return 1, nil })
-	f := databaseFindings()["option"]
-	AutoRespondDBMalware(cfg, []alert.Finding{f})
+	st := storeForConfig(t, cfg)
+	batch := []alert.Finding{databaseFindings()["option"]}
+	TrackResponsePreviews(cfg, batch)
+	AutoRespondDBMalware(cfg, batch)
 	if writes != 0 {
 		t.Fatalf("%d writes after the reload", writes)
 	}
 	config.SetActive(nil)
-	if got := TakePreviewedDatabaseFindings(cfg, []alert.Finding{f}, nil); len(got) != 1 {
+	st.Update(batch)
+	TrackResponsePreviews(cfg, batch)
+	if got := TakePreviewedResponses(cfg, st, batch, nil); len(got) != 1 {
 		t.Fatalf("kept %+v for the next live run, want the finding", got)
 	}
 }

@@ -258,20 +258,24 @@ func AutoCleanShellLoaders(cfg *config.Config, findings []alert.Finding) []alert
 		if !eligible || seen[path] {
 			continue
 		}
+		if dry && !responsePreviews.mayJudge(cfg, "respond.clean_file", path, account, nil) {
+			continue
+		}
 		seen[path] = !dry
 		c, err := prepareLoaderCleanup(path, root, cron, cfg, f)
 		if err != nil {
 			continue
 		}
 		if dry {
-			previewFileResponse(&findings[i], path, c.target.Info, "respond.clean_file", fmt.Sprintf("%s: %d loader line(s)", f.Check, c.lines), nil)
+			previewFileResponse(&findings[i], path, c.target.Info, fmt.Sprintf("%s: %d loader line(s)", f.Check, c.lines))
 			c.target.Close()
 			continue
 		}
-		paused := runReservedFileResponse(cfg, path, c.target.Info, account, true, func() error {
+		// Loader cleanup can refund refusals because it knows when the
+		// original is untouched and no backup remains.
+		paused, err := runFileResponseAttempt(cfg, quarantineResponseBucket, path, c.target.Info, account, true, func() error {
 			// A rule may have been saved while admission waited on disk.
-			if skipResponse(cfg, &findings[i], path, &actions) {
-				findings[i].AutoFileResponseEvaluated = false
+			if skipResponse(cfg, &findings[i], path, &actions) || ResponseDryRun(cfg) {
 				return errFileResponseSuppressed
 			}
 			audit := newCleanAction(path)
@@ -301,8 +305,7 @@ func AutoCleanShellLoaders(cfg *config.Config, findings []alert.Finding) []alert
 			return nil
 		})
 		c.target.Close()
-		if ResponseDryRun(cfg) {
-			// The reload may have stopped this attempt.
+		if errors.Is(err, errFileResponseSuppressed) {
 			seen[path], findings[i].AutoFileResponseEvaluated = false, false
 		}
 		if paused != nil {

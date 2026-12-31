@@ -179,6 +179,11 @@ func FixDisableWPCronInRoots(path string, allowedRoots []string, opts WPCronFixO
 	if err != nil {
 		return RemediationResult{Error: fmt.Sprintf("system cron install failed: %v", err)}
 	}
+	// With no new job to pair the edit with, the config is still the
+	// first change. A reload can cancel it while we examine the crontab.
+	if !cronInstalled && opts.mayChange != nil && !opts.mayChange() {
+		return fixError(errFileResponseSuppressed)
+	}
 
 	if needsDefine {
 		target.original = data
@@ -535,6 +540,9 @@ func installUserWPCron(owner, docroot string, opts WPCronFixOptions) (bool, erro
 	}
 
 	expected := append([]byte(nil), buf.Bytes()...)
+	if opts.mayChange != nil && !opts.mayChange() {
+		return false, errFileResponseSuppressed
+	}
 	preRecordCrontabSelfWrite(owner, expected)
 	// Run hides a timeout, and WP-Cron must stay on until the job exists.
 	if _, err := cmdExec.RunContext(context.Background(), "crontab", "-u", owner, tmpPath); err != nil {

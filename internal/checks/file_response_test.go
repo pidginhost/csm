@@ -341,11 +341,13 @@ func TestAutoFileResponseSlowActionDoesNotBlockAnotherReservation(t *testing.T) 
 	finished := make(chan struct{}, 2)
 	go func() {
 		defer func() { finished <- struct{}{} }()
-		runAutoFileResponse(cfg, first.FilePath, firstInfo, func() error {
+		if _, runErr := runAutoFileResponse(cfg, first.FilePath, firstInfo, func() error {
 			close(firstEntered)
 			<-releaseFirst
 			return nil
-		})
+		}); runErr != nil {
+			t.Error(runErr)
+		}
 	}()
 	select {
 	case <-firstEntered:
@@ -354,10 +356,12 @@ func TestAutoFileResponseSlowActionDoesNotBlockAnotherReservation(t *testing.T) 
 	}
 	go func() {
 		defer func() { finished <- struct{}{} }()
-		runAutoFileResponse(cfg, second.FilePath, secondInfo, func() error {
+		if _, runErr := runAutoFileResponse(cfg, second.FilePath, secondInfo, func() error {
 			close(secondEntered)
 			return nil
-		})
+		}); runErr != nil {
+			t.Error(runErr)
+		}
 	}()
 
 	// Both actions must start before the first can finish. Disk latency
@@ -402,21 +406,26 @@ func TestAutoFileResponsePendingAttemptHoldsFailureCapacity(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		runAutoFileResponse(cfg, first.FilePath, firstInfo, func() error {
+		if _, runErr := runAutoFileResponse(cfg, first.FilePath, firstInfo, func() error {
 			close(firstEntered)
 			<-releaseFirst
 			return nil
-		})
+		}); runErr != nil {
+			t.Error(runErr)
+		}
 	}()
 	<-firstEntered
 
 	secondApplied := false
-	paused := runAutoFileResponse(cfg, second.FilePath, secondInfo, func() error {
+	paused, err := runAutoFileResponse(cfg, second.FilePath, secondInfo, func() error {
 		secondApplied = true
 		return nil
 	})
 	close(releaseFirst)
 	<-finished
+	if err != nil {
+		t.Fatal(err)
+	}
 	if secondApplied {
 		t.Fatal("a concurrent pending attempt exceeded the failure ceiling")
 	}

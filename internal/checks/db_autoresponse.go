@@ -56,14 +56,18 @@ func (p *dbWritePolicy) mayWrite() bool {
 	if p == nil {
 		return true
 	}
-	if !p.stopped && ResponseDryRun(p.cfg) {
-		p.stopped = true
-		rememberDatabasePreview(p.finding)
+	if p.stopped {
+		return false
 	}
-	if !p.stopped {
+	if !ResponseDryRun(p.cfg) {
 		p.stopped, p.paused = readResponseRules(suppressionDir(p.cfg)).suppressed(&p.finding, "")
+		if !ResponseDryRun(p.cfg) {
+			return !p.stopped
+		}
 	}
-	return !p.stopped
+	p.stopped = true
+	rememberResponsePreview(p.finding)
+	return false
 }
 
 func (p *dbWritePolicy) appendPause(actions []alert.Finding) []alert.Finding {
@@ -78,12 +82,16 @@ func previewsDatabase(cfg *config.Config, f alert.Finding, remediate bool) bool 
 	if !remediate || !ResponseDryRun(cfg) {
 		return false
 	}
-	rememberDatabasePreview(f)
+	rememberResponsePreview(f)
 	return true
 }
 
 func recordDatabasePreview(f alert.Finding, target, reason string) {
 	RecordPreview(actionlog.Record{Op: "respond.database_cleanup", Target: target, Reason: reason, FindingID: alert.FindingID(f)})
+}
+
+func databaseResponseCheck(check string) bool {
+	return check == "db_options_injection" || check == "db_siteurl_hijack" || maliciousDBObjectKind(check) != ""
 }
 
 // AutoRespondDBMalwareWithPolicy reports session addresses whether or not it
@@ -97,10 +105,22 @@ func AutoRespondDBMalwareWithPolicy(cfg *config.Config, findings []alert.Finding
 	var actions []alert.Finding
 
 	for _, f := range findings {
-		handled := f.Check == "db_options_injection" || f.Check == "db_siteurl_hijack" || maliciousDBObjectKind(f.Check) != ""
+		if !databaseResponseCheck(f.Check) {
+			continue
+		}
 		remediate := canRemediate == nil || canRemediate(f)
-		if handled && previewsDatabase(cfg, f, remediate) {
+		if remediate && ResponseDryRun(cfg) {
+			// A second reload during a query must not turn a preview
+			// started with a stale live config into a write.
+			if !cfg.AutoResponseDryRunEnabled() {
+				preview := *cfg
+				preview.AutoResponse.DryRun = new(true)
+				cfg = &preview
+			}
 			remediate = !skipResponse(cfg, &f, "", &actions)
+			if remediate {
+				rememberResponsePreview(f)
+			}
 		}
 		switch f.Check {
 		case "db_options_injection":
@@ -312,7 +332,7 @@ func cleanMaliciousOption(cfg *config.Config, f alert.Finding, site dbFindingSit
 		previewSessionRevoke(f, site, suspiciousIPs)
 		if _, refusal := cleanOptionValue(optionName, fullValue); refusal == "" {
 			recordDatabasePreview(f, fmt.Sprintf("option %s in %s.%soptions", optionName, dbName, site.tablePrefix),
-				f.Check+": would remove the script from "+maliciousURL)
+				f.Check+": would remove the injected script")
 		}
 	}
 	if !remediate || preview {

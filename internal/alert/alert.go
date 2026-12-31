@@ -170,6 +170,9 @@ type Finding struct {
 	// already considered the finding in this process, so alert delivery does
 	// not signal the process again, including after a refused attempt.
 	AutoProcessResponseEvaluated bool `json:"-"`
+	// Dispatch and the responders receive different copies. A dry run
+	// leaves the next live response due even after the alert is delivered.
+	AutoResponsePreviewed *atomic.Bool `json:"-"`
 	// WriterChain lists, writer first, the processes that wrote back a file
 	// CSM had removed, named when the write was seen. Process-local: a
 	// finding replayed after a restart never signals a stale PID.

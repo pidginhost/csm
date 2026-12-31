@@ -20,6 +20,133 @@ import (
 	"github.com/pidginhost/csm/internal/processhandle"
 )
 
+// Alert deduplication must not hide a second copy that was already queued
+// when the operator switched to live response.
+func TestQueuedFileAndProcessFromDryRunGetOneLiveResponse(t *testing.T) {
+	cfg, hook := emailRepeatSetup(t)
+	_, restore := openTestBoltStore(t, cfg.StatePath)
+	defer restore()
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.KillProcesses, cfg.AutoResponse.QuarantineFiles = true, true, true
+	cfg.AutoResponse.DryRun = nil
+	d := openRepeatDaemon(t, cfg)
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	config.SetActive(cfg)
+	homes := t.TempDir()
+	t.Cleanup(checks.SetAccountHomeRootsForTest([]string{homes}))
+	t.Cleanup(checks.SetQuarantineDirForTest(t.TempDir()))
+	path := filepath.Join(homes, "alice", "sample.bin")
+	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("test evidence"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ev, exited := startWorker(t)
+	pid, err := strconv.Atoi(ev.PID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := alert.Finding{Severity: alert.Critical, Check: "backdoor_binary", Message: "queued file", FilePath: path, Timestamp: time.Now()}
+	p := alert.Finding{Severity: alert.Critical, Check: "suspicious_process", Message: "queued worker", PID: pid, Timestamp: time.Now()}
+	// Only the first report could confirm the program's name. State
+	// keeps this report, but response sees the first unmuted one.
+	muted := p
+	muted.Program = ev.Exe
+	rules := checkWideSuppression(p.Check)
+	rules[0].PathPattern = muted.Program
+	if err := d.store.SaveSuppressions(rules); err != nil {
+		t.Fatal(err)
+	}
+	queued := []alert.Finding{f, p}
+	d.dispatchBatch([]alert.Finding{f, muted, p})
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("file unavailable during dry run: %v", err)
+	}
+	select {
+	case <-exited:
+		t.Fatal("dry run stopped the process")
+	default:
+	}
+	if len(d.store.FilterNew(queued)) != 0 {
+		t.Fatal("the queued reports should already be known")
+	}
+	live := *cfg
+	live.AutoResponse.DryRun = new(false)
+	config.SetActive(&live)
+	d.dispatchBatch(queued)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("queued file was not quarantined after reload: %v", err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(2 * time.Second):
+		t.Error("queued process was not stopped after reload")
+	}
+	// Removing a file deliberately clears its alert. The process finding
+	// stays known, even though its response has just run.
+	d.dispatchBatch([]alert.Finding{p})
+	for _, marker := range []string{"backdoor_binary - queued file", "suspicious_process - queued worker", "AUTO-KILL:", "AUTO-QUARANTINE:"} {
+		if got := hook.count(marker); got != 1 {
+			t.Errorf("%q delivered %d times, want one", marker, got)
+		}
+	}
+}
+
+// Realtime PHP reports travel through a second alert filter before the
+// worker can verify the file and send back a scheduled verdict.
+func TestQueuedPHPFromDryRunGetsOneLiveResponse(t *testing.T) {
+	cfg, hook := emailRepeatSetup(t)
+	_, restore := openTestBoltStore(t, cfg.StatePath)
+	defer restore()
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+	cfg.AutoResponse.DryRun = nil
+	d := openRepeatDaemon(t, cfg)
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	config.SetActive(cfg)
+	homes := t.TempDir()
+	t.Cleanup(checks.SetAccountHomeRootsForTest([]string{homes}))
+	t.Cleanup(checks.SetQuarantineDirForTest(t.TempDir()))
+	path := filepath.Join(homes, "alice", "sample.php")
+	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload := "<?php\n$u = 'https://pastebin.com/raw/abc';\nev" + "al(base64_decode($x));\n"
+	if err := os.WriteFile(path, []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := alert.Finding{Severity: alert.Critical, Check: "obfuscated_php_realtime", Message: "queued PHP", FilePath: path}
+	checkFile := func(cfg *config.Config) {
+		t.Helper()
+		if got := len(d.phpEscalations); got != 1 {
+			t.Fatalf("queued %d PHP checks, want one (dry run %t)", got, checks.ResponseDryRun(cfg))
+		}
+		verified := checks.EscalateRealtimePHP(cfg, []alert.Finding{<-d.phpEscalations})
+		if len(verified) != 1 || verified[0].Severity != alert.Critical {
+			t.Fatalf("expected a critical verdict, got %+v", verified)
+		}
+		d.dispatchBatch(verified)
+	}
+	d.dispatchBatch([]alert.Finding{f})
+	checkFile(cfg)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("file unavailable during dry run: %v", err)
+	}
+	live := *cfg
+	live.AutoResponse.DryRun = new(false)
+	config.SetActive(&live)
+	d.dispatchBatch([]alert.Finding{f})
+	d.dispatchBatch([]alert.Finding{f})
+	checkFile(&live)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("file was not quarantined after reload: %v", err)
+	}
+	if got := hook.count("obfuscated_php_realtime - queued PHP"); got != 1 {
+		t.Errorf("delivered the original alert %d times, want one", got)
+	}
+}
+
 // A repeat of a seen finding reaches no responder, so a database finding that
 // dry run only previewed would never be acted on.
 func TestDatabaseFindingFromDryRunIsHandedOverOnceLive(t *testing.T) {
@@ -50,6 +177,12 @@ func TestDatabaseFindingFromDryRunIsHandedOverOnceLive(t *testing.T) {
 	scan(f)
 
 	cfg.AutoResponse.DryRun = new(false)
+	cfg.AutoResponse.CleanDatabase = false
+	scan(f)
+	if len(live) != 0 {
+		t.Fatalf("disabled database responder got %+v", live)
+	}
+	cfg.AutoResponse.CleanDatabase = true
 	scan(alert.Finding{Severity: alert.High, Check: "db_options_injection", Message: "another site", Details: "Database: other\nOption: widget"})
 	if len(live) != 1 || live[0].Message != "another site" {
 		t.Fatalf("live responder got %+v, want only the finding of this batch", live)
@@ -161,6 +294,35 @@ func TestAFAlgDryRunSparesProcess(t *testing.T) {
 				t.Fatalf("records = %+v, want the live kill", sink.records)
 			}
 		})
+	}
+}
+
+func TestAFAlgDryRunReloadBeforeSignal(t *testing.T) {
+	old, prev := signalAFAlgProcess, config.Active()
+	t.Cleanup(func() {
+		signalAFAlgProcess = old
+		config.SetActive(prev)
+	})
+	sink := captureActionRecords(t)
+	cfg := &config.Config{StatePath: t.TempDir()}
+	cfg.AutoResponse.CopyFailKillProcess = true
+	cfg.AutoResponse.DryRun = new(false)
+	config.SetActive(cfg)
+	ev := checks.AFAlgEvent{PID: "4242", Exe: filepath.Join(t.TempDir(), "worker"), UID: currentUID(), Timestamp: eventTimestamp(time.Second)}
+	fakeAFAlgProc(t, 4242, ev.Exe, 1000, 100)
+	signalAFAlgProcess = func(_ context.Context, _ int, _ syscall.Signal, verify func() error) error {
+		held := *cfg
+		held.AutoResponse.DryRun = nil
+		config.SetActive(&held)
+		if err := verify(); err != nil {
+			return err
+		}
+		t.Fatal("pidfd verification allowed a signal after reload")
+		return nil
+	}
+	reactToAFAlgEvent(cfg, ev, make(chan alert.Finding, 1))
+	if len(sink.records) != 1 || sink.records[0].Result != actionlog.DryRun || sink.records[0].ActorDetail != ev.Exe {
+		t.Fatalf("want one preview after reload, got %+v", sink.records)
 	}
 }
 

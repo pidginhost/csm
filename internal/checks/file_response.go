@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -59,6 +60,9 @@ var errFileResponseRefused = errors.New("file response refused")
 // A suppression saved during admission cancels the reservation before any
 // change to the file. Other safety refusals still count against the limit.
 var errFileResponseSuppressed = errors.New("file response suppressed")
+
+// Both cases refund admission. Only a dry run needs a turn when live.
+var errFileResponseDryRun = fmt.Errorf("%w during dry run", errFileResponseSuppressed)
 
 // fileResponseRefusal classifies an error as a refusal for errors.Is while
 // keeping the refusing check's message. Manual remediation shares these
@@ -137,28 +141,17 @@ func fileResponseReadOnly(path string) bool {
 	return errors.Is(siteWriteAccess(dir), unix.EROFS)
 }
 
-func runAutoFileResponse(cfg *config.Config, path string, info os.FileInfo, apply func() error) *alert.Finding {
+func runAutoFileResponse(cfg *config.Config, path string, info os.FileInfo, apply func() error) (*alert.Finding, error) {
 	_, account, _ := accountRootOf(path)
-	return runReservedFileResponse(cfg, path, info, account, false, apply)
-}
-
-// Loader cleanup can establish that a refusal left the file untouched.
-// Release only its own reservation, under the same lock as admission.
-func runReservedFileResponse(cfg *config.Config, path string, info os.FileInfo, account string, refundRefusal bool, apply func() error) *alert.Finding {
-	return runBucketedFileResponse(cfg, quarantineResponseBucket, path, info, account, refundRefusal, apply)
-}
-
-func runBucketedFileResponse(cfg *config.Config, bucket fileResponseBucket, path string, info os.FileInfo, account string, refundRefusal bool, apply func() error) *alert.Finding {
-	paused, _ := runFileResponseAttempt(cfg, bucket, path, info, account, refundRefusal, apply)
-	return paused
+	return runFileResponseAttempt(cfg, quarantineResponseBucket, path, info, account, false, apply)
 }
 
 // A bounded process-shared lock protects reservation and outcome updates. The
 // file action runs outside the lock, so a slow copy does not stall other slots.
-// Quarantine needs the outcome to decide whether to claim a realtime event.
+// Callers need the actual outcome. The policy can change again during refund.
 func runFileResponseAttempt(cfg *config.Config, bucket fileResponseBucket, path string, info os.FileInfo, account string, refundRefusal bool, apply func() error) (*alert.Finding, error) {
 	if ResponseDryRun(cfg) {
-		return nil, errFileResponseSuppressed
+		return nil, errFileResponseDryRun
 	}
 	now := fileResponseNow()
 	notice := func(reason, account, detail string) *alert.Finding {
@@ -175,6 +168,9 @@ func runFileResponseAttempt(cfg *config.Config, bucket fileResponseBucket, path 
 		csmlog.Warn("automatic file response refused", "path", EscapeSiteText(path), "err", "read-only directory")
 		return notice("read_only", "", "Automatic file response refused a file because the CSM service has no write access to its directory. Nothing was changed or copied. Detection continues; give the service write access there or review the finding by hand."), nil
 	}
+	if ResponseDryRun(cfg) {
+		return nil, errFileResponseDryRun
+	}
 	hostLimit, accountLimit, failureLimit := fileResponseLimits(cfg)
 	if hostLimit < 1 || accountLimit < 1 || failureLimit < 1 || hostLimit > config.MaxFileResponseLimit || accountLimit > config.MaxFileResponseLimit || failureLimit > config.MaxFileResponseLimit {
 		return notice("state", "", "Automatic file response is paused because its safety limits are invalid. Correct the configuration; detection continues."), nil
@@ -187,7 +183,7 @@ func runFileResponseAttempt(cfg *config.Config, bucket fileResponseBucket, path 
 	lockPath := filepath.Join(cfg.StatePath, bucket.lock)
 	statePath := filepath.Join(cfg.StatePath, bucket.state)
 	attemptID := rand.Text()
-	admitted := false
+	admitted, held := false, false
 	reserved := func() *alert.Finding {
 		lock, err := acquireFileResponseLock(lockPath)
 		if err != nil {
@@ -195,6 +191,11 @@ func runFileResponseAttempt(cfg *config.Config, bucket fileResponseBucket, path 
 		}
 		defer lock.Close()
 		state, err := readFileResponseState(statePath, now)
+		// The lock and the ledger read can both outlast a reload.
+		if ResponseDryRun(cfg) {
+			held = true
+			return nil
+		}
 		if err != nil {
 			csmlog.Warn("automatic file response state unreadable", "err", err)
 			return notice("state", "", "Automatic file response is paused because its safety state cannot be read. Repair the state storage; detection continues.")
@@ -225,6 +226,9 @@ func runFileResponseAttempt(cfg *config.Config, bucket fileResponseBucket, path 
 		return nil
 	}()
 	if !admitted {
+		if held || ResponseDryRun(cfg) {
+			return nil, errFileResponseDryRun
+		}
 		return reserved, nil
 	}
 	defer activeFileResponses.Delete(attemptID)
@@ -236,7 +240,7 @@ func runFileResponseAttempt(cfg *config.Config, bucket fileResponseBucket, path 
 		err = refuseFileResponse(errChangedSinceScan)
 	}
 	if ResponseDryRun(cfg) {
-		err = errFileResponseSuppressed
+		err = errFileResponseDryRun
 	} else if err == nil {
 		err = apply()
 	}
