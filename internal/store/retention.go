@@ -217,6 +217,11 @@ func CompactState(statePath string, preview bool, due func(size, free int64) boo
 	if err != nil {
 		return 0, 0, "", errors.Join(err, file.Close())
 	}
+	// This runs at every start: read the whole file only to compact it.
+	free, known, err := snapshotFreeBytes(file, info.Size())
+	if err != nil || known && !due(info.Size(), free) {
+		return 0, 0, "", errors.Join(err, file.Close())
+	}
 	if err = checkSnapshot(file, info.Size()); err != nil && !errors.Is(err, errLeakedPages) {
 		return 0, 0, "", errors.Join(err, file.Close())
 	}
@@ -229,8 +234,10 @@ func CompactState(statePath string, preview bool, due func(size, free int64) boo
 		return 0, 0, "", err
 	}
 	defer func() { err = errors.Join(err, src.Close()) }()
-	if ok, checkErr := compactDue(src, info.Size(), due); checkErr != nil || !ok {
-		return 0, 0, "", checkErr
+	if !known {
+		if ok, checkErr := compactDue(src, info.Size(), due); checkErr != nil || !ok {
+			return 0, 0, "", checkErr
+		}
 	}
 	return compactLocked(dir, src, info, filepath.Join(statePath, file.Name()), preview)
 }

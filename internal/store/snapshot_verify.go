@@ -194,6 +194,20 @@ func latestSnapshotMeta(r io.ReaderAt, size int64) (snapshotMeta, error) {
 	return m, nil
 }
 
+// snapshotFreeBytes reads only the free list. known is false if the database
+// was saved without one.
+func snapshotFreeBytes(r io.ReaderAt, size int64) (free int64, known bool, err error) {
+	m, err := latestSnapshotMeta(r, size)
+	if err != nil || m.freelist == ^uint64(0) {
+		return 0, false, err
+	}
+	v := snapshotVerifier{reader: r, meta: m, used: make(map[uint64]bool)}
+	if err = v.freePages(); err != nil {
+		return 0, false, err
+	}
+	return v.free * m.pageSize, true, nil
+}
+
 func checkSnapshot(r io.ReaderAt, size int64) error {
 	m, err := latestSnapshotMeta(r, size)
 	if err != nil {
@@ -227,6 +241,7 @@ type snapshotVerifier struct {
 	reader io.ReaderAt
 	meta   snapshotMeta
 	used   map[uint64]bool
+	free   int64 // pages on the free list
 }
 
 // claim rejects both cycles and a live page overlapping another allocation
@@ -298,6 +313,7 @@ func (v *snapshotVerifier) freePages() error {
 			return err
 		}
 	}
+	v.free = int64(count) // bounded by the page above
 	return nil
 }
 

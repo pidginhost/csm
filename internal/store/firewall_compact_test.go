@@ -343,3 +343,47 @@ func TestOfflineMaintenancePreservesPendingDamage(t *testing.T) {
 		}
 	}
 }
+
+// Every start asks whether csm.db is due. The answer must not cost a read of
+// the whole file: it can be gigabytes on a slow disk. A damaged page away
+// from the free list shows whether the rest was read.
+func TestCompactStateReadsTheWholeFileOnlyWhenDue(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root int64
+	if err = db.bolt.View(func(tx *bolt.Tx) error {
+		root = int64(tx.Cursor().Bucket().Root()) * int64(db.bolt.Info().PageSize)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var size, free int64
+	if _, _, _, err = CompactState(dir, false, func(s, f int64) bool { size, free = s, f; return false }); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSize, sizeErr := reopened.Size()
+	wantFree, freeErr := reopened.FreeBytes()
+	if err = errors.Join(sizeErr, freeErr, reopened.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if size != wantSize || free != wantFree || free == 0 {
+		t.Fatalf("asked with size %d and free %d, bbolt says %d and %d", size, free, wantSize, wantFree)
+	}
+	corruptPageAt(t, filepath.Join(dir, "csm.db"), root)
+	if _, _, path, err := CompactState(dir, false, func(int64, int64) bool { return false }); err != nil || path != "" {
+		t.Fatalf("read past the free list: %q, %v", path, err)
+	}
+	if _, _, path, err := CompactState(dir, false, func(int64, int64) bool { return true }); err == nil {
+		t.Fatalf("compacted a damaged database to %q", path)
+	}
+}
