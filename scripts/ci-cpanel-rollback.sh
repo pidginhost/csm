@@ -55,9 +55,14 @@ done
 
 # The snapshot holds the licence file of the day it was taken, which expires
 # within days; fetch the current one before any test relies on cPanel.
-if ! timeout "$timeout" ssh "${ssh_opts[@]}" phuser@"$ip" \
-    'sudo /usr/local/cpanel/bin/whmapi1 --output=json run_cpkeyclt' |
-    jq -es 'length == 1 and .[0].metadata.result == 1' >/dev/null; then
-    echo "ERROR: cPanel licence on test server ${server} did not refresh" >&2
+licence_rc=0
+reply=$(timeout "$timeout" ssh "${ssh_opts[@]}" phuser@"$ip" \
+    'sudo /usr/local/cpanel/bin/whmapi1 --output=json run_cpkeyclt') || licence_rc=$?
+if [[ "$licence_rc" != 0 ]] ||
+    ! jq -es 'length == 1 and .[0].metadata.result == 1' <<<"$reply" >/dev/null 2>&1; then
+    # Print only the reason: the rest of the reply may hold licence data.
+    reason=$(jq -rs '.[0].metadata.reason // "" | tostring | gsub("[[:cntrl:]]+"; " ") | .[:500]' \
+        <<<"$reply" 2>/dev/null) || reason=""
+    echo "ERROR: cPanel licence on test server ${server} did not refresh: ${reason:-cPanel gave no reason} (exit status ${licence_rc})" >&2
     exit 1
 fi

@@ -14,7 +14,8 @@ import (
 // fakeRollbackTools installs phctl and ssh stand-ins. ssh answers the
 // readiness probe from the pre-rollback system for the first FAKE_OLD_POLLS
 // calls (a long uptime), then from the restored one (a short uptime), and runs
-// the licence refresh with FAKE_LICENCE_RC as its exit code.
+// the licence refresh with FAKE_LICENCE_RC as its exit code and, when set,
+// FAKE_LICENCE_REPLY as its whole reply.
 func fakeRollbackTools(t *testing.T) (bin, log string) {
 	t.Helper()
 	bin = t.TempDir()
@@ -43,7 +44,11 @@ if [[ "$remote" == *"/proc/uptime"* ]]; then
 fi
 [[ "$remote" == "sudo /usr/local/cpanel/bin/whmapi1 --output=json run_cpkeyclt" ]] || exit 99
 echo "ssh licence" >> "` + log + `"
-printf '{"metadata":{"command":"run_cpkeyclt","result":%s}}\n' "${FAKE_LICENCE_RESULT:-1}"
+if [[ -n "${FAKE_LICENCE_REPLY+set}" ]]; then
+    printf '%s\n' "$FAKE_LICENCE_REPLY"
+else
+    printf '{"metadata":{"command":"run_cpkeyclt","result":%s}}\n' "${FAKE_LICENCE_RESULT:-1}"
+fi
 exit "${FAKE_LICENCE_RC:-0}"
 `
 	// systemctl is-active succeeds when ANY of the requested units is active.
@@ -216,6 +221,63 @@ func TestCPanelRollback(t *testing.T) {
 						t.Fatalf("unexpected call %q in %q", line, lines)
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestCPanelRollbackLicenceReason(t *testing.T) {
+	const prefix = "ERROR: cPanel licence on test server 91 did not refresh: "
+	for _, tc := range []struct {
+		name, reply, rc, want string
+	}{
+		{
+			name:  "cPanel gives a reason",
+			reply: `{"metadata":{"result":0,"reason":"The license has been activated too many times on different machines."},"data":{"licence":"private"}}`,
+			rc:    "0",
+			want:  "The license has been activated too many times on different machines. (exit status 0)",
+		},
+		{
+			// A line of its own could pass for job output or a log section.
+			name:  "reason stays on one line",
+			reply: `{"metadata":{"result":0,"reason":"first\r\nsecond\u001b[0Kthird"}}`,
+			rc:    "0",
+			want:  "first second [0Kthird (exit status 0)",
+		},
+		{
+			name:  "long reason is cut",
+			reply: `{"metadata":{"result":0,"reason":"` + strings.Repeat("a", 600) + `"}}`,
+			rc:    "0",
+			want:  strings.Repeat("a", 500) + " (exit status 0)",
+		},
+		{name: "no reason", reply: `{"metadata":{"result":0}}`, rc: "0", want: "cPanel gave no reason (exit status 0)"},
+		{name: "reply is not JSON", reply: "private text", rc: "0", want: "cPanel gave no reason (exit status 0)"},
+		{name: "no reply", reply: "", rc: "255", want: "cPanel gave no reason (exit status 255)"},
+		{
+			name:  "failed call with a good reply",
+			reply: `{"metadata":{"result":1,"reason":"OK"}}`,
+			rc:    "1",
+			want:  "OK (exit status 1)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			bin, _ := fakeRollbackTools(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "bash", "ci-cpanel-rollback.sh", "91", "fixture-base", "192.0.2.10")
+			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"CPANEL_ROLLBACK_TIMEOUT=3", "CPANEL_ROLLBACK_INTERVAL=0.1",
+				"FAKE_LICENCE_REPLY="+tc.reply, "FAKE_LICENCE_RC="+tc.rc)
+			output, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("refused licence was accepted: %s", output)
+			}
+			if !strings.Contains(string(output), prefix+tc.want+"\n") {
+				t.Fatalf("output %q does not contain %q", output, prefix+tc.want)
+			}
+			if strings.Contains(string(output), "private") {
+				t.Fatalf("output shows more than the reason: %s", output)
 			}
 		})
 	}
