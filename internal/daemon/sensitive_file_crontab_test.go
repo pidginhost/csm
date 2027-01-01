@@ -26,6 +26,13 @@ func (m *changingSensitiveWatches) snapshot() sensitiveWatchset {
 	return seen
 }
 
+func (h *renameFixture) refreshWatches(watched sensitiveWatchset, paths ...string) {
+	h.Helper()
+	if err := h.s.refreshPaths(watched, paths, true, true); err != nil {
+		h.Fatal(err)
+	}
+}
+
 func (m *changingSensitiveWatches) Put(key, value any) error {
 	if err := m.testSensitiveWatches.Put(key, value); err != nil {
 		return err
@@ -737,17 +744,19 @@ func TestSensitiveFileCrontabExchangeWatch(t *testing.T) {
 // Two renames of passwd wait in the queue across a refresh. By then its first
 // number belongs to the crontab, which moves on once more.
 func TestSensitiveFileQueuedRenamesOfReusedInode(t *testing.T) {
+	for _, timing := range []string{"before snapshot", "during refresh", "both watches retired"} {
+		t.Run(timing, func(t *testing.T) { queuedRenamesOfReusedInode(t, timing) })
+	}
+}
+
+func queuedRenamesOfReusedInode(t *testing.T, timing string) {
 	const cron = "cron.d/alice"
 	h := newRenameFixture(t, "passwd", cron)
 	path, tab := h.path("passwd"), h.path(cron)
 	uid := h.setNonRootOwner(tab)
 	watches := h.crontabWatchesFor(tab, uid)
-	refresh := func() {
-		if err := h.s.refreshPaths(watches.snapshot(), []string{path, tab}, true, true); err != nil {
-			t.Fatal(err)
-		}
-	}
-	refresh()
+	h.refreshWatches(watches.snapshot(), path, tab)
+	before := watches.snapshot()
 	first := h.id(path)
 	freed := h.path("freed")
 	if err := os.Link(path, freed); err != nil {
@@ -762,18 +771,152 @@ func TestSensitiveFileQueuedRenamesOfReusedInode(t *testing.T) {
 	if err := os.Rename(freed, tab); err != nil {
 		t.Fatal(err)
 	}
-	refresh()
+	if timing != "during refresh" {
+		before = watches.snapshot()
+	}
+	h.refreshWatches(before, path, tab)
 	if h.s.paths[first] != tab {
 		t.Fatalf("the crontab does not have the first number: %v", h.s.paths)
+	}
+	if timing == "both watches retired" {
+		delete(watches.testSensitiveWatches, bpfprog.SensitiveFileFileid{Dev: first.Dev, Ino: first.Ino})
 	}
 	h.replace(cron, "owner edit", uid, otherPID) // no event
 	h.receive(events...)
 	h.flush()
-	refresh()
+	h.refreshWatches(watches.snapshot(), path, tab)
 	h.expect("undone change", "passwd CRITICAL other", "alice HIGH unknown")
 	if id := h.id(path); h.s.paths[id] != path {
 		t.Errorf("passwd lost its watch: %v", h.s.paths)
 	}
+}
+
+func TestSensitiveFileCrontabRenameAfterReuse(t *testing.T) {
+	const cron = "cron.d/alice"
+	for _, timing := range []string{"before watch", "before landing", "after landing", "after another rename", "after owner edit", "queued together"} {
+		t.Run(timing, func(t *testing.T) {
+			h := newRenameFixture(t, "passwd", cron)
+			path, tab := h.path("passwd"), h.path(cron)
+			watches, owner := h.crontabWatches(tab)
+			// Keep both numbers across the refresh. The kernel last saw
+			// each of them on a version of passwd.
+			old, next := h.id(path), h.id(tab)
+			previous := watchValue(path, nil)
+			if err := os.Rename(tab, tab+".new"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(path, tab); err != nil {
+				t.Fatal(err)
+			}
+			h.write("passwd", "root:x:0:0\n")
+			h.refreshWatches(sensitiveWatchset{old: previous, next: previous}, path, tab)
+			h.expect("initial refresh")
+			h.write(cron+".new", "new job")
+			ev := SensitiveFileEvent{PID: otherPID, Root: true, Dev: old.Dev, Ino: next.Ino, Replaced: old.Ino}
+			want := []string{"alice HIGH other"}
+			if timing == "after landing" || timing == "after another rename" {
+				ev.UID, ev.Root = owner+1, false
+				want = []string{"alice CRITICAL other"}
+			}
+			if timing == "before watch" {
+				h.receive(ev)
+			}
+			key := bpfprog.SensitiveFileFileid{Dev: next.Dev, Ino: next.Ino}
+			watches.testSensitiveWatches[key] = watchValue(tab, nil)
+			if timing == "before landing" {
+				h.receive(ev)
+			}
+			if err := os.Link(tab, h.path("saved")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(tab+".new", tab); err != nil {
+				t.Fatal(err)
+			}
+			switch timing {
+			case "after landing":
+				h.receive(ev)
+			case "after another rename":
+				h.receive(ev, h.replace(cron, "root:x:0:0\n", 0, panelPID))
+			case "after owner edit":
+				delete(watches.testSensitiveWatches, key)
+				h.replace(cron, "root:x:0:0\n", owner, otherPID)
+				h.receive(ev)
+				h.refreshWatches(watches.snapshot(), path, tab)
+			case "queued together":
+				first := ev
+				first.UID, first.Root, first.PID = owner+1, false, panelPID
+				last := first
+				last.Replaced, last.Ino = first.Ino, h.id(path).Ino
+				h.receive(first)
+				h.flush()
+				h.receive(last, ev)
+				want = append(want, "passwd CRITICAL panel")
+			}
+			h.flush()
+			h.refresh("passwd", cron)
+			h.expect("replacement", want...)
+			if got := watches.snapshot(); len(got) != 2 || got[h.id(tab)] != watchValue(tab, nil) || got[h.id(path)] != watchValue(path, nil) ||
+				len(h.s.paths) != 2 || h.s.paths[h.id(tab)] != tab || h.s.paths[h.id(path)] != path {
+				t.Fatalf("wrong watches after rename: %v, %v", got, h.s.paths)
+			}
+		})
+	}
+}
+
+func TestSensitiveFileQueuedWriteBeforeCrontabReuse(t *testing.T) {
+	const cron = "cron.d/alice"
+	h := newRenameFixture(t, "passwd", cron)
+	path, tab := h.path("passwd"), h.path(cron)
+	watches, owner := h.crontabWatches(tab)
+	h.refreshWatches(nil, path, tab)
+	id := h.id(h.write("passwd", "changed"))
+	write := SensitiveFileEvent{PID: otherPID, UID: owner, Dev: id.Dev, Ino: id.Ino, Mask: 2}
+	h.write("passwd", "root:x:0:0\n")
+	if err := os.Rename(path, tab); err != nil {
+		t.Fatal(err)
+	}
+	h.write("passwd", "root:x:0:0\n")
+	h.refreshWatches(watches.snapshot(), path, tab)
+	h.expect("refresh")
+	h.receive(write)
+	h.flush()
+	h.expect("queued write", "passwd CRITICAL other")
+	write.UID++
+	h.receive(write)
+	h.flush()
+	h.expect("current write", "alice CRITICAL other")
+}
+
+func TestSensitiveFileQueuedWriteToSharedCrontab(t *testing.T) {
+	for _, change := range []string{"replacement", "other link removed", "refreshed"} {
+		t.Run(change, func(t *testing.T) { queuedWriteToSharedCrontab(t, change) })
+	}
+}
+
+func queuedWriteToSharedCrontab(t *testing.T, change string) {
+	const cron = "cron.d/alice"
+	h := newRenameFixture(t, cron)
+	tab := h.path(cron)
+	watches, owner := h.crontabWatches(tab)
+	if err := os.Link(tab, h.path("shared")); err != nil {
+		t.Fatal(err)
+	}
+	h.refreshWatches(nil, tab)
+	id := h.id(tab)
+	if watch, ok := watches.snapshot()[id]; !ok || watch.Owner != 0 {
+		t.Fatalf("expected a shared watch, got %v", watches.snapshot())
+	}
+	if change == "replacement" {
+		h.replace(cron, "root:x:0:0\n", owner, otherPID)
+	} else if err := os.Remove(h.path("shared")); err != nil {
+		t.Fatal(err)
+	}
+	if change == "refreshed" {
+		h.refreshWatches(watches.snapshot(), tab)
+	}
+	h.receive(SensitiveFileEvent{PID: otherPID, UID: owner, Dev: id.Dev, Ino: id.Ino, Mask: 2})
+	h.flush()
+	h.expect("write on shared inode", "alice CRITICAL other")
 }
 
 // The kernel can still have the watch of another file on the number that the
@@ -782,8 +925,9 @@ func TestSensitiveFileIgnoresQueuedOwnerWrite(t *testing.T) {
 	const cron = "cron.d/alice"
 	h := newRenameFixture(t, cron)
 	uid := h.setNonRootOwner(h.path(cron))
-	h.crontabWatchesFor(h.path(cron), uid)
+	watches := h.crontabWatchesFor(h.path(cron), uid)
 	id := h.id(h.path(cron))
+	watches.testSensitiveWatches[bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}] = watchValue(h.path("passwd"), nil)
 	write := SensitiveFileEvent{PID: otherPID, UID: uid, Dev: id.Dev, Ino: id.Ino, Mask: 2}
 	h.receive(write)
 	h.flush()
@@ -792,6 +936,10 @@ func TestSensitiveFileIgnoresQueuedOwnerWrite(t *testing.T) {
 	h.receive(write)
 	h.flush()
 	h.expect("another user's write", "alice CRITICAL other")
+	write.UID = 0
+	h.receive(write)
+	h.flush()
+	h.expect("root's write", "alice HIGH other")
 }
 
 func TestSensitiveFileWatchRechecksReplacedCrontab(t *testing.T) {

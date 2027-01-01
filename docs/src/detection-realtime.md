@@ -242,6 +242,7 @@ Both backends key on the path, not the inode. Most tools replace a config file b
 
 - A rename-over is reported as a change on the existing file.
 - The BPF watcher reports non-root users' edits to their own crontabs at the next refresh without naming a process. If the owner replaces the file, that refresh compares the final state, including any later edits by others, and resumes live monitoring.
+- When a user edits their crontab while another process changes a system file, the BPF alert for the system file names that process.
 - The refresh compares all files in the user crontab spool, including temporary files. For symbolic links, the BPF watcher monitors writes to the target.
 - Only a path no previous refresh had seen is reported as newly appeared.
 - A refresh finds no change when a regular file keeps the same bytes, permissions and ownership. The live hook still reports writes to root persistence files, including CSM-managed systemd drop-ins.
