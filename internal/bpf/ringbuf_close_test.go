@@ -42,17 +42,25 @@ func (f *transientRingReader) Close() error {
 	return nil
 }
 
+func (*transientRingReader) Flush() error { return errors.ErrUnsupported }
+
 func TestReaderRecoversAfterTransientReadError(t *testing.T) {
 	f := &transientRingReader{closed: make(chan struct{})}
 	r := &Reader[int]{
 		rb:     f,
+		kernel: newKernelQueue(&measuredRing{}, func() (kernelCounts, error) { return kernelCounts{Submitted: 1}, nil }),
 		decode: func(data []byte) (int, error) { return int(data[0]), nil },
 		out:    queuehealth.NewChannel[int](1, time.Minute),
 		errs:   make(chan error, 1),
 	}
+	caughtUp := r.CaughtUp()
+	if caughtUp() {
+		t.Fatal("a failed flush counted an undelivered record")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go r.Run(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); r.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
 
 	select {
 	case err := <-r.Errors():
@@ -70,6 +78,11 @@ func TestReaderRecoversAfterTransientReadError(t *testing.T) {
 		event.Process(func(int) {})
 	case <-time.After(time.Second):
 		t.Fatal("reader stopped instead of recovering")
+	}
+	cancel()
+	<-done
+	if !caughtUp() {
+		t.Fatal("a failed flush prevented catch-up after recovery")
 	}
 }
 
@@ -91,6 +104,8 @@ func (f *fakeRingReader) Close() error {
 	f.once.Do(func() { close(f.closed) })
 	return nil
 }
+
+func (*fakeRingReader) Flush() error { return errors.ErrUnsupported }
 
 // The ctx watcher and an external Close() both drive shutdown; the underlying
 // reader must be closed exactly once (a double close races cilium's teardown),

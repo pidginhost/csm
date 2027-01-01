@@ -46,3 +46,35 @@ func TestSensitiveVersionBelongsToReadFile(t *testing.T) {
 		t.Fatal("the read cannot acknowledge the replacement")
 	}
 }
+
+func TestSensitiveRecheckFollowsOnlySharedTargets(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "etc/systemd/system")
+	unit := filepath.Join(dir, "job.service")
+	alias := filepath.Join(dir, "boot.target.wants/alias.service")
+	other := filepath.Join(dir, "other.service")
+	vendor := filepath.Join(root, "vendor/job.service")
+	putFile(t, vendor, "one")
+	putFile(t, other, "two")
+	replaceWatchLink(t, unit, vendor)
+	replaceWatchLink(t, alias, vendor)
+	paths := []string{unit, alias, other}
+	versions := make(map[string]string)
+	prev, _ := NextSensitiveDigestsWithVersions(nil, paths, versions)
+	otherVersion := versions[other]
+	putFile(t, other, "unrelated")
+	putFile(t, vendor, "updated")
+	changed := map[string]struct{}{unit: {}}
+	next, data := RecheckSensitiveDigests(prev, paths, changed, versions)
+	if len(next) != 2 || len(data) != 2 || string(data[unit]) != "updated" || string(data[alias]) != "updated" ||
+		next[alias].WatchedTarget != unit || versions[other] == "" || versions[other] != otherVersion {
+		t.Fatalf("recheck did not isolate the changed target: %+v, %v", next, versions)
+	}
+	// This link now points at another watched unit. Only the link
+	// belongs in the comparison and its old content version must go.
+	replaceWatchLink(t, alias, other)
+	next, data = RecheckSensitiveDigests(prev, paths, map[string]struct{}{alias: {}}, versions)
+	if len(next) != 1 || len(data) != 0 || next[alias].WatchedTarget != other || versions[alias] != "" || versions[other] != otherVersion {
+		t.Fatalf("recheck read through a watched link: %+v, %v", next, versions)
+	}
+}

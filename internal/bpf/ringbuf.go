@@ -21,6 +21,7 @@ import (
 // so the close/shutdown logic can be exercised without a privileged BPF map.
 type ringReader interface {
 	Read() (ringbuf.Record, error)
+	Flush() error
 	Close() error
 }
 
@@ -43,6 +44,10 @@ type Reader[T any] struct {
 	onDrop    func(T)
 	closeOnce sync.Once
 	closeErr  error
+
+	// Protected by kernel.mu. Flush notifications can coalesce, so
+	// only one request may be in the poller at a time.
+	requested, flushed uint64
 }
 
 // NewReader takes an event ring, its loss/submission counter map and a decoder.
@@ -154,6 +159,10 @@ func (r *Reader[T]) Run(ctx context.Context) {
 			if errors.Is(err, ringbuf.ErrClosed) {
 				return
 			}
+			if errors.Is(err, ringbuf.ErrFlushed) {
+				r.finishFlush()
+				continue
+			}
 			csmlog.Warn("bpf ringbuf read error", "err", err)
 			if !errorReported && r.errs != nil {
 				select {
@@ -202,15 +211,62 @@ func (r *Reader[T]) Run(ctx context.Context) {
 	}
 }
 
-// CaughtUp returns a function that reports whether every record submitted
-// before the call to CaughtUp has reached Events or was dropped. It reports
-// true when the kernel's counter cannot be read.
+// CaughtUp reports when records submitted before this call have reached
+// Events or been dropped. An unavailable counter must not stall a refresh.
 func (r *Reader[T]) CaughtUp() func() bool {
-	if r.kernel == nil {
-		return func() bool { return true }
+	ready := func() bool { return true }
+	q := r.kernel
+	if q == nil {
+		return ready
 	}
-	counts, err := r.kernel.counters()
-	return func() bool { return err != nil || r.consumed.Load() >= counts.Submitted }
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.finished {
+		return ready
+	}
+	consumed := r.consumed.Load()
+	counts, err := q.counters()
+	if err != nil || consumed >= counts.Submitted {
+		return ready
+	}
+	// The ring is read in reservation order, but producers can submit
+	// out of order. An earlier reservation can satisfy the count while
+	// the submitted record still waits behind it. Ask the reader for
+	// the end of the pending records whenever there is a backlog.
+	if r.requested == r.flushed {
+		r.requested++
+		r.flushRing()
+	} else {
+		r.requested = r.flushed + 2
+	}
+	target := r.requested
+	return func() bool {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		return q.finished || r.flushed >= target && r.consumed.Load() >= counts.Submitted
+	}
+}
+
+func (r *Reader[T]) finishFlush() {
+	r.kernel.mu.Lock()
+	defer r.kernel.mu.Unlock()
+	r.flushed++
+	if r.flushed < r.requested {
+		r.flushRing()
+	}
+}
+
+// Called with kernel.mu held. If the poller cannot be woken, the counter
+// still covers records in the decoder and output queue.
+func (r *Reader[T]) flushRing() {
+	if !r.kernel.closed {
+		err := r.rb.Flush()
+		if err == nil {
+			return
+		}
+		csmlog.Warn("bpf ringbuf flush failed", "err", err)
+	}
+	r.flushed = r.requested
 }
 
 // Close releases the underlying reader. Run will return with ringbuf.ErrClosed.

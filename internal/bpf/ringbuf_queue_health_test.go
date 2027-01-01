@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ type queuedRingReader struct {
 	closed    chan struct{}
 	idleOnce  sync.Once
 	closeOnce sync.Once
+	flush     atomic.Bool
 }
 
 func (r *queuedRingReader) Read() (ringbuf.Record, error) {
@@ -28,9 +30,17 @@ func (r *queuedRingReader) Read() (ringbuf.Record, error) {
 		r.position++
 		return record, nil
 	}
+	if r.flush.Swap(false) {
+		return ringbuf.Record{}, ringbuf.ErrFlushed
+	}
 	r.idleOnce.Do(func() { close(r.exhausted) })
 	<-r.closed
 	return ringbuf.Record{}, ringbuf.ErrClosed
+}
+
+func (r *queuedRingReader) Flush() error {
+	r.flush.Store(true)
+	return nil
 }
 
 func (r *queuedRingReader) Close() error {
@@ -237,7 +247,12 @@ func TestReaderCaughtUp(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); r.Run(context.Background()) }()
-	<-rb.exhausted
+	t.Cleanup(func() { _ = rb.Close(); <-done })
+	select {
+	case <-rb.exhausted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reader did not consume the scripted records")
+	}
 	// One event is in the queue, one was dropped and one did not decode.
 	if !caughtUp() || len(r.Events()) != 1 {
 		t.Fatalf("not caught up with all records handled, %d queued", len(r.Events()))
@@ -253,6 +268,79 @@ func TestReaderCaughtUp(t *testing.T) {
 	if !r.CaughtUp()() {
 		t.Fatal("an unreadable counter must not stop the caller")
 	}
-	rb.Close()
-	<-done
+}
+
+// Two producers can reserve in one order and submit in the other. The
+// second record is already submitted when the refresh starts. Consuming
+// the first one reaches that count without delivering the second one.
+func TestReaderCaughtUpWithEarlierReservation(t *testing.T) {
+	rb := &queuedRingReader{
+		records:   []ringbuf.Record{{RawSample: []byte{1}, Remaining: 16}, {RawSample: []byte{2}}},
+		exhausted: make(chan struct{}), closed: make(chan struct{}),
+	}
+	decoding, release := make(chan struct{}), make(chan struct{})
+	submitted := uint64(1)
+	q := newKernelQueue(&measuredRing{bytes: 32}, func() (kernelCounts, error) {
+		return kernelCounts{Submitted: submitted}, nil
+	})
+	r := &Reader[int]{
+		rb: rb, kernel: q, out: queuehealth.NewChannel[int](2, time.Minute), errs: make(chan error, 1),
+		decode: func(data []byte) (int, error) {
+			if data[0] == 2 {
+				close(decoding)
+				<-release
+			}
+			return int(data[0]), nil
+		},
+	}
+	caughtUp := r.CaughtUp()
+	submitted++
+	stop := r.Start(context.Background())
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(func() { unblock(); stop() })
+	select {
+	case <-decoding:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reader never reached the second record")
+	}
+	next := r.CaughtUp()
+	if caughtUp() || next() || len(r.Events()) != 1 {
+		t.Fatal("an earlier reservation counted for a record still in the decoder")
+	}
+	unblock()
+	select {
+	case <-rb.exhausted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reader never drained the ring")
+	}
+	if !caughtUp() || !next() || len(r.Events()) != 2 || len(r.Errors()) != 0 {
+		t.Fatal("reader did not deliver both records cleanly")
+	}
+	stop()
+	states := r.QueueStatuses(time.Now())
+	if states["kernel"].DroppedTotal != 0 || states["output"].DroppedTotal != 2 {
+		t.Fatalf("abandoned output was not counted exactly once: %+v", states)
+	}
+}
+
+func TestReaderCaughtUpAfterShutdown(t *testing.T) {
+	rb := &queuedRingReader{exhausted: make(chan struct{}), closed: make(chan struct{})}
+	released := false
+	q := newKernelQueue(&measuredRing{}, func() (kernelCounts, error) {
+		if released {
+			t.Fatal("read counters after the map was released")
+		}
+		return kernelCounts{Submitted: 1}, nil
+	})
+	r := &Reader[int]{rb: rb, kernel: q, out: queuehealth.NewChannel[int](1, time.Minute)}
+	caughtUp := r.CaughtUp()
+	stop := r.Start(context.Background())
+	stop()
+	released = true
+	if !r.CaughtUp()() || !caughtUp() {
+		t.Fatal("waiting for a record already counted as abandoned at shutdown")
+	}
+	if got := r.QueueStatuses(time.Now())["kernel"].DroppedTotal; got != 1 {
+		t.Fatalf("unread kernel records = %d, want 1", got)
+	}
 }

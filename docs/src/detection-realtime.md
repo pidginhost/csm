@@ -244,7 +244,7 @@ Both backends key on the path, not the inode. Most tools replace a config file b
 - The BPF watcher reports non-root users' edits to their own crontabs at the next refresh without naming a process. If the owner replaces the file, that refresh compares the final state, including any later edits by others, and resumes live monitoring.
 - When a user edits their crontab while another process changes a system file, the BPF alert for the system file names that process.
 - The refresh compares all files in the user crontab spool, including temporary files. For a crontab with multiple hard links, the BPF watcher reports changes by any writer.
-- For symbolic links, the BPF watcher monitors the target. Queued writes and replacements keep the watched name if the link changes.
+- For symbolic links, the BPF watcher monitors the target. If the link changes, queued writes and replacements keep the original watched name even when a crontab reuses the old target's inode.
 - Only a path no previous refresh had seen is reported as newly appeared.
 - A refresh finds no change when a regular file keeps the same bytes, permissions and ownership. The live hook still reports writes to root persistence files, including CSM-managed systemd drop-ins.
 - Symlink targets are tracked, so retargeting a watched path remains visible even when both targets contain the same bytes.
@@ -2001,15 +2001,17 @@ These rules add to the [Sensitive System File Watcher](#sensitive-system-file-wa
 
 #### Hook findings and refresh findings
 
-CSM processes queued writes before a refresh. If a live finding has been delivered and the file still matches that finding, the refresh stays quiet. Before a refresh reports, it also processes the changes that arrived while it read the files and reads those files again, so the finding names the process. A write during a refresh can still raise two findings. If the file is replaced during the refresh, CSM keeps the original writer's details separate from the replacement's contents. The refresh also:
+CSM processes queued writes before a refresh. If the file still matches a delivered live finding, the refresh stays quiet. Before reporting, CSM checks for events that arrived while it read the files. It reads the affected files and their aliases again so the alert names the process. Later changes to unrelated units wait for the next batch.
 
-- reports a later rename-over separately
-- retries a refresh finding if the alert queue was full
-- always evaluates the bytes it read for its digest, not a later read
+A write during a refresh can still raise two findings. If another process replaces the file, CSM keeps the original writer's details separate from the replacement's contents.
+
+- CSM reports a later replacement separately.
+- If the alert queue was full, CSM retries the finding at the next refresh.
+- CSM evaluates the same bytes it used to calculate the digest.
 
 When several replacements affect the same path, CSM reports the most severe change with the process that made it. For example, a non-root process that undoes a control panel account update raises a Critical alert. A scheduled check covers only the content it read. Separate permission changes remain visible even when the bytes stay the same.
 
-CSM also reports a replacement that undoes its own restore. When watched files trade places or replacements overlap a refresh, CSM tracks the writer and severity separately for each path. A delayed process report can raise the severity of an earlier alert for the same version.
+CSM also reports a replacement that undoes its own restore. When watched files trade places or replacements overlap a refresh, CSM tracks the writer and severity separately for each path. A delayed process report can raise the severity of an earlier alert for the same version. For example, another process can complete a replacement that a control panel tried and failed to make.
 
 #### A file written in many steps
 
