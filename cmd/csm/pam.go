@@ -368,6 +368,15 @@ func pamUninstall(w io.Writer, keepModule bool) error {
 		return fmt.Errorf("csm pam uninstall: only supported on Linux hosts (got %s)", runtime.GOOS)
 	}
 	for _, path := range append(append([]string(nil), pamServiceFiles...), pamSharedAuthStacks...) {
+		if filepath.Base(path) == "common-auth" {
+			removed, err := pamRemoveProfile(path)
+			if err != nil {
+				return fmt.Errorf("removing the CSM profile from %s: %w", path, err)
+			}
+			if removed {
+				fmt.Fprintf(w, "removed the failed-login hook from %s\n", path)
+			}
+		}
 		removed, err := pamRemoveLines(path)
 		if err != nil {
 			return fmt.Errorf("editing %s: %w", path, err)
