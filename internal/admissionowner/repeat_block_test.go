@@ -521,3 +521,67 @@ func TestOwnerJudgesTheEffectiveQueuedRequest(t *testing.T) {
 		})
 	}
 }
+
+// Two observations share the finding link. The later one replaces a
+// waiting request, so the first check's lease time no longer applies.
+func TestOwnerJudgesReplacementWithTheSameFinding(t *testing.T) {
+	const ip, peer = "192.0.2.10", "192.0.2.11"
+	for _, mode := range []string{"live", "forecast"} {
+		t.Run(mode, func(t *testing.T) {
+			p := withTestRegistry(t)
+			f := newOwnerFixture(t)
+			blocks := newFakeBlocks()
+			blocks.limit = 4
+			policy := validPolicy(1)
+			policy.DryRun = mode == "forecast"
+			o, _, mono := policyOwner(t, f, blocks, policy)
+			start := f.host.now()
+			id := queuedRequest(t, o, p, f.host, ip, "first", func(r *admission.CandidateRequest) {
+				r.PreviewTTL = time.Hour
+			})
+			blocks.set(func(b *fakeBlocks) { b.refuse[ip] = firewall.BlockRefusedPending })
+			turn(t, o)
+			checkBlockWaits(t, o, 1, 1)
+			f.host.advance(10 * time.Minute)
+			mono.advance(10 * time.Minute)
+			if err := o.do(o.tick); err != nil {
+				t.Fatal(err)
+			}
+			if got := queuedRequest(t, o, p, f.host, ip, "second", func(r *admission.CandidateRequest) {
+				r.PreviewTTL = 2 * time.Hour
+			}); got != id {
+				t.Fatalf("replacement changed candidate from %s to %s", id, got)
+			}
+			other, _ := queuedAt(t, o, p, f.host, admission.SeverityHigh, peer)
+			blocks.set(func(b *fakeBlocks) {
+				delete(b.refuse, ip)
+				b.held = map[string]time.Time{ip: start.Add(2 * time.Hour)}
+			})
+			turn(t, o)
+			c := candidate(t, o, id)
+			if c.State != admission.StateQueued || c.Reason != admission.ReasonPendingRecovery || c.Attempts != 0 || !c.FirstQueued.Equal(start) {
+				t.Fatalf("short block answered the replacement: %+v", c)
+			}
+			want := admission.StateVerified
+			if policy.DryRun {
+				want = admission.StateDryRun
+			}
+			if got := candidate(t, o, other); got.State != want {
+				t.Fatalf("other candidate = %s, want %s", got.State, want)
+			}
+			blocks.set(func(b *fakeBlocks) { b.held[ip] = start.Add(130*time.Minute - 30*time.Second) })
+			f.host.advance(time.Minute)
+			mono.advance(time.Minute)
+			turn(t, o)
+			c = candidate(t, o, id)
+			if policy.DryRun {
+				if c.State != admission.StateDryRun || forecastOf(t, o).picks[admission.PredictExistingActual] != 1 {
+					t.Fatalf("forecast at repeat boundary = %+v", c)
+				}
+			} else if c.Reason != admission.ReasonExistingEffect || c.Attempts != 0 {
+				t.Fatalf("live at repeat boundary = %+v", c)
+			}
+			checkBlockWaits(t, o, 0, 0)
+		})
+	}
+}

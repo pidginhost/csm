@@ -2766,7 +2766,11 @@ A first attempt uses the selected lifetime or the configured response lifetime, 
 - A policy whose `auto_response.block_expiry` is not positive is refused.
 - Retries keep that expiry unless customer standing shortens it.
 
-A queued preview that receives an executable request takes that request's entry, check, finding and lifetime. Before reservation, a longer executable local block replaces those fields. The owner counts the replacement's lifetime from the observation behind it while keeping the original queue age. A tie keeps the earlier choice. A request without a selected lifetime uses the configured expiry.
+A queued preview that receives an executable request takes that request's entry, check, finding and lifetime. Before reservation, a longer executable local block replaces those fields. A tie keeps the earlier choice. A request without a selected lifetime uses the configured expiry.
+
+When checking an existing block, the first request counts from queueing. A replacement keeps the original queue age but counts from its primary observation, no earlier than queueing and no later than acceptance. The ledger keeps that time in memory. Repeat reports leave it alone.
+
+After a restart the ledger rebuilds these times from the queued evidence. If several observations share the same check and finding, the stored record cannot distinguish which one set the lifetime. The latest match up to the saved clock reading can make a request wait longer, but prevents a shorter block from answering it.
 
 #### Coalescing and entry bindings
 

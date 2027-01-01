@@ -193,6 +193,8 @@ type queueTx struct {
 	shared  bool
 	// executed is the handle's execute readings (AdmissionLedger.executed).
 	executed map[admission.ActionID]admission.EpisodeClock
+	// requested belongs to the handle and loses entries only on commit.
+	requested map[admission.CandidateID]time.Time
 	// long is the handle's long-block rule (AdmissionLedger.long).
 	long admission.LongPolicy
 	// netblock and c2Listed are the handle's netblock rule and C2 lookup
@@ -216,6 +218,7 @@ func (l *AdmissionLedger) openQueue(tx *bolt.Tx, now time.Time) (*queueTx, error
 	}
 	q.held, q.heldDelta, q.started, q.degraded, q.set, q.imports, q.waiting = l.held, l.heldDelta, l.live, l.degraded, l.set, l.imports, l.waiting
 	q.executed, q.refused, q.long, q.standing, q.collateral = l.executed, &l.refused, l.long, l.standing, l.collateral
+	q.requested = l.requested
 	q.netblock, q.c2Listed = l.netblock, l.c2Listed
 	return q, nil
 }
@@ -351,6 +354,7 @@ func (q *queueTx) release(id admission.CandidateID, e admission.QueueEntry, even
 	if err := q.tx.Bucket([]byte(admissionQueueBucket)).Delete([]byte(id)); err != nil {
 		return err
 	}
+	q.tx.OnCommit(func() { delete(q.requested, id) })
 	if q.view != nil {
 		q.view.Remove(string(id))
 	}
@@ -1401,31 +1405,52 @@ func (l *AdmissionLedger) ClearEngineWait(id admission.CandidateID) (admission.C
 	})
 }
 
-// RequestedAt is when the request that set queued block c's lifetime was
-// made, on the admission clock. A longer request replaces an earlier one
-// but keeps its queue age, so the observation behind it dates it. A later
-// report of the same finding moves nothing.
-func (l *AdmissionLedger) RequestedAt(c admission.Candidate) (time.Time, error) {
-	var at time.Time
-	err := l.db.bolt.View(func(tx *bolt.Tx) error {
+// A restart loses the choice between observations sharing a finding.
+// Use the latest possible match so a shorter block cannot answer a
+// longer request. The stored clock bounds even a skewed observation.
+func (l *AdmissionLedger) restoreBlockRequests(tx *bolt.Tx) error {
+	l.requested = make(map[admission.CandidateID]time.Time)
+	return tx.Bucket([]byte(admissionQueueBucket)).ForEach(func(key, _ []byte) error {
+		id := admission.CandidateID(key)
+		c, err := loadCandidate(tx, id)
+		if err != nil {
+			return err
+		}
+		if !c.Key.Kind.Block() || c.Attempts != 0 || c.Preview || c.Transitions == 1 {
+			return nil
+		}
+		var at time.Time
 		for _, root := range c.Roots {
 			e, err := loadStoredEvidence(tx, root)
 			if err != nil {
-				return err
+				return corruptRecord(err)
 			}
-			if e.Check() != c.Check || e.FindingID() != c.FindingID {
-				continue
+			if e.Check() == c.Check && e.FindingID() == c.FindingID && e.ObservedAt().After(at) {
+				at = e.ObservedAt()
 			}
-			if seen := e.ObservedAt(); at.IsZero() || seen.Before(at) {
-				at = seen
-			}
+		}
+		if at.After(c.FirstQueued) {
+			l.requested[id] = minTime(at, l.now)
 		}
 		return nil
 	})
+}
+
+// RequestedAt dates the lifetime of a queued block on the admission
+// clock. A replacement keeps its queue age, and an observation from
+// before queueing cannot take time off the requested lifetime.
+func (l *AdmissionLedger) RequestedAt(c admission.Candidate) (time.Time, error) {
+	id, err := c.ID()
+	if err != nil {
+		return time.Time{}, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	at := l.requested[id]
 	if at.Before(c.FirstQueued) {
 		at = c.FirstQueued
 	}
-	return at, err
+	return at, nil
 }
 
 // scheduleLimits lowers the caller's lane bounds to what the ceiling can

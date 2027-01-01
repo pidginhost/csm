@@ -398,6 +398,12 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 	if err = putCandidate(tx, cur); err != nil {
 		return admission.Candidate{}, false, err
 	}
+	if upgrade || longer {
+		// Reports can share a finding ID. Only the primary that chose
+		// this lifetime can date it, and only if the write commits.
+		at := minTime(primary.ObservedAt(), now)
+		tx.OnCommit(func() { l.requested[id] = at })
+	}
 	// Mark the old assessment due inside this transaction. The sweep must
 	// see merged support before any candidate chooses a displacement victim.
 	if entry.Assessed() {
