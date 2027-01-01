@@ -432,7 +432,10 @@ func TestPHPTailOpeningAcrossChunks(t *testing.T) {
 
 // Every byte before the tail is read once, whatever a tenant writes there.
 func TestPHPTailOpeningCostIsBounded(t *testing.T) {
-	size, limit := phpTailLexBytes, 10*time.Second
+	// With race detection CI needs about 9 seconds for the slowest shape. A
+	// reader that keeps the chunks it has read takes about 10 seconds for any
+	// shape on a machine twice as fast, so a limit of 20 could miss it.
+	size, limit := phpTailLexBytes, 15*time.Second
 	if testing.CoverMode() != "" {
 		size, limit = size/16, time.Minute
 	}

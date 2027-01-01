@@ -334,6 +334,41 @@ FAILED bad
 	}
 }
 
+func TestFailuresReportsInterruptedPartsSeparately(t *testing.T) {
+	const cut = `{"Action":"start","Package":"pkg"}
+{"Action":"run","Package":"pkg","Test":"TestCut"}
+{"Action":"output","Package":"pkg","Test":"TestCut","Output":"last detail\n"}
+`
+	for name, stream := range map[string]string{
+		"first":  cut + events("pkg", "pass"),
+		"second": events("pkg", "pass") + cut,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out strings.Builder
+			if err := printFailures(strings.NewReader(stream), &out); err != nil {
+				t.Fatal(err)
+			}
+			if got := out.String(); got != "last detail\nINCOMPLETE pkg TestCut\n" {
+				t.Fatalf("interrupted test output = %q", got)
+			}
+		})
+	}
+	var out strings.Builder
+	if err := printFailures(strings.NewReader(cut+`{"Action":"fail","Package":"pkg"}`+"\n"+events("pkg", "pass")), &out); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "last detail\nINCOMPLETE pkg TestCut\nFAILED pkg\n" {
+		t.Fatalf("killed package output = %q", got)
+	}
+	out.Reset()
+	if err := printFailures(strings.NewReader(cut+`{"Action":"output","Package":"pkg","Output":"package detail\n"}`+"\n"), &out); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "package detail\nINCOMPLETE pkg\nlast detail\nINCOMPLETE pkg TestCut\n" {
+		t.Fatalf("interrupted package output = %q", got)
+	}
+}
+
 type errorReader struct{}
 
 func (errorReader) Read([]byte) (int, error) { return 0, io.ErrClosedPipe }
@@ -420,6 +455,65 @@ func TestCountEventsRequiresCompleteUniqueTests(t *testing.T) {
 		t.Run(label, func(t *testing.T) {
 			if result, err := countEvents(strings.NewReader(stream)); err == nil && result.failed == 0 {
 				t.Fatalf("invalid events passed with %+v", result)
+			}
+		})
+	}
+}
+
+// The production job runs internal/checks in two processes, each with its own
+// share of the tests.
+func TestCountEventsAddsThePartsOfAPackage(t *testing.T) {
+	first := events("pkg", "pass", "skip")
+	second := strings.NewReplacer("TestA", "TestC", "TestB", "TestD").Replace(events("pkg", "pass", "pass"))
+	got, err := countEvents(strings.NewReader(first + events("other", "pass") + second))
+	if err != nil || got != (counts{passed: 4, skipped: 1}) {
+		t.Fatalf("counts = %+v, error = %v", got, err)
+	}
+	for label, stream := range map[string]string{
+		"test in both parts":  first + events("pkg", "pass"),
+		"empty first part":    events("pkg") + second,
+		"empty second part":   first + events("pkg"),
+		"skipped first part":  strings.Replace(events("pkg"), `"pass"`, `"skip"`, 1) + second,
+		"overlapping parts":   strings.SplitN(first, "\n", 2)[0] + "\n" + second,
+		"second part cut":     first + second[:strings.LastIndex(strings.TrimSpace(second), "\n")+1],
+		"result without part": first + `{"Action":"pass","Package":"pkg"}` + "\n",
+	} {
+		if result, err := countEvents(strings.NewReader(stream)); err == nil {
+			t.Errorf("%s: passed with %+v", label, result)
+		}
+	}
+	failedPart := strings.NewReplacer("TestA", "TestC").Replace(events("pkg", "fail"))
+	if got, err := countEvents(strings.NewReader(failedPart + first)); err != nil || got.failed != 1 {
+		t.Errorf("failed first part: counts = %+v, error = %v", got, err)
+	}
+}
+
+func TestSummaryRequiresBothPartsEvenWithMatchingSize(t *testing.T) {
+	const root = "production-results/portable/"
+	first := events("pkg", "pass")
+	second := strings.ReplaceAll(first, "TestA", "TestB")
+	reportsFor := func(stream string) map[string]string {
+		reports := passingReports()
+		reports[root+"inventory.json"] = `[{"Package":"pkg","Name":"TestA","Parts":2},{"Package":"pkg","Name":"TestB","Parts":2}]`
+		reports[root+"tests.jsonl"] = stream
+		reports[root+"tests.jsonl.size"] = fmt.Sprintln(len(stream))
+		return reports
+	}
+	if _, text, line, err := summarize(t, reportsFor(first+second)); err != nil || text == "" || line == "" {
+		t.Fatalf("valid split was rejected: %v", err)
+	}
+	for name, stream := range map[string]string{
+		"first absent":     second,
+		"second absent":    first,
+		"first cut":        first[:strings.LastIndex(strings.TrimSpace(first), "\n")+1] + second,
+		"second cut":       first + second[:strings.LastIndex(strings.TrimSpace(second), "\n")+1],
+		"empty part":       first + second + events("pkg"),
+		"missing boundary": events("pkg", "pass", "pass"),
+		"extra run":        first + second + strings.ReplaceAll(first, "TestA", "TestC"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, text, line, err := summarize(t, reportsFor(stream)); err == nil || text != "" || line != "" {
+				t.Fatal("incomplete parts produced a public summary")
 			}
 		})
 	}

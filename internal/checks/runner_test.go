@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checkpolicy"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/sourcewalk"
 	"github.com/pidginhost/csm/internal/state"
 )
 
@@ -1279,7 +1281,7 @@ func TestRunnerPurgeMapCoversEmittedCheckNames(t *testing.T) {
 	var missing []hit
 	seen := map[string]struct{}{}
 
-	err := filepath.Walk(pkgDir, func(path string, info os.FileInfo, err error) error {
+	err := filepath.WalkDir(pkgDir, sourcewalk.IgnoreVanished(pkgDir, func(path string, info fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -1306,7 +1308,7 @@ func TestRunnerPurgeMapCoversEmittedCheckNames(t *testing.T) {
 			}
 		}
 		return nil
-	})
+	}))
 	if err != nil {
 		t.Fatalf("walk %s: %v", pkgDir, err)
 	}

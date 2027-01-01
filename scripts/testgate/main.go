@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/doc"
 	"go/parser"
 	"go/token"
 	"io"
@@ -25,6 +26,7 @@ type testID struct {
 	Package string
 	Name    string
 	Source  string `json:",omitempty"`
+	Parts   int    `json:",omitempty"`
 }
 
 type listedPackage struct {
@@ -39,7 +41,7 @@ func inventory(tags, pattern string, packages []string) ([]testID, error) {
 	if err != nil {
 		return nil, err
 	}
-	args := append([]string{"list", "-json", "-tags", tags}, packages...)
+	args := append([]string{"list", "-json", "-race", "-tags", tags}, packages...)
 	cmd := exec.Command("go", args...)
 	cmd.Stderr = os.Stderr
 	data, err := cmd.Output()
@@ -57,21 +59,30 @@ func inventory(tags, pattern string, packages []string) ([]testID, error) {
 			return nil, err
 		}
 		for _, name := range append(pkg.TestGoFiles, pkg.XTestGoFiles...) {
-			parsed, err := parser.ParseFile(token.NewFileSet(), filepath.Join(pkg.Dir, name), nil, 0)
+			parsed, err := parser.ParseFile(token.NewFileSet(), filepath.Join(pkg.Dir, name), nil, parser.ParseComments|parser.SkipObjectResolution)
 			if err != nil {
 				return nil, err
 			}
+			add := func(test string) {
+				if selected.MatchString(test) {
+					tests = append(tests, testID{Package: pkg.ImportPath, Name: test, Source: name})
+				}
+			}
 			for _, declaration := range parsed.Decls {
 				fn, ok := declaration.(*ast.FuncDecl)
-				if !ok || fn.Recv != nil || fn.Name.Name == "TestMain" || !strings.HasPrefix(fn.Name.Name, "Test") {
+				if !ok || fn.Recv != nil || fn.Name.Name == "TestMain" {
 					continue
 				}
-				suffix := []rune(strings.TrimPrefix(fn.Name.Name, "Test"))
-				if len(suffix) > 0 && unicode.IsLower(suffix[0]) {
-					continue
+				for _, prefix := range []string{"Test", "Fuzz"} {
+					if suffix, found := strings.CutPrefix(fn.Name.Name, prefix); found && (suffix == "" || !unicode.IsLower([]rune(suffix)[0])) {
+						add(fn.Name.Name)
+					}
 				}
-				if selected.MatchString(fn.Name.Name) {
-					tests = append(tests, testID{Package: pkg.ImportPath, Name: fn.Name.Name, Source: name})
+			}
+			// Like go test, run only examples with an output directive.
+			for _, example := range doc.Examples(parsed) {
+				if example.Output != "" || example.EmptyOutput {
+					add("Example" + example.Name)
 				}
 			}
 		}
@@ -88,7 +99,7 @@ func inventory(tags, pattern string, packages []string) ([]testID, error) {
 	return tests, nil
 }
 
-func (test testID) key() testID { test.Source = ""; return test }
+func (test testID) key() testID { return testID{Package: test.Package, Name: test.Name} }
 
 func additionalTests(selected, baseline, required []testID) ([]testID, error) {
 	old := make(map[testID]bool)
@@ -122,37 +133,31 @@ func verify(selected, required []testID, events io.Reader) error {
 	if len(selected) == 0 {
 		return errors.New("empty inventory")
 	}
-	results := make(map[testID]string)
-	packages := make(map[string]bool)
-	decoder := json.NewDecoder(events)
-	for {
-		var event struct{ Package, Test, Action string }
-		if err := decoder.Decode(&event); err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return fmt.Errorf("test output: %w", err)
+	packages := make(packageRuns)
+	total, err := packages.read(events)
+	if err != nil {
+		return fmt.Errorf("test output: %w", err)
+	}
+	if total.failed != 0 {
+		return errors.New("test failure")
+	}
+	result := func(test testID) string {
+		if run := packages[test.Package]; run != nil {
+			return run.tests[test.Name]
 		}
-		if event.Action == "fail" {
-			return fmt.Errorf("test failure: %s %s", event.Package, event.Test)
-		}
-		if event.Action != "pass" && event.Action != "skip" {
-			continue
-		}
-		if event.Test == "" {
-			packages[event.Package] = event.Action == "pass"
-		} else {
-			results[testID{Package: event.Package, Name: event.Test}] = event.Action
-		}
+		return ""
 	}
 	for _, test := range selected {
-		if !packages[test.Package] || results[test.key()] == "" {
+		if result(test) == "" {
 			return fmt.Errorf("selected test was not completed: %+v", test)
+		}
+		if got := packages[test.Package].parts; test.Parts != 0 && got != test.Parts {
+			return fmt.Errorf("expected %d package runs for %s, got %d", test.Parts, test.Package, got)
 		}
 	}
 	for _, test := range required {
-		if !packages[test.Package] || results[test.key()] != "pass" {
-			return fmt.Errorf("required test did not pass: %+v (%s)", test, results[test.key()])
+		if got := result(test); got != passed {
+			return fmt.Errorf("required test did not pass: %+v (%s)", test, got)
 		}
 	}
 	return nil
@@ -163,6 +168,7 @@ func run() error {
 	patternFile := flag.String("pattern-file", "", "write an exact test-name expression")
 	tags := flag.String("tags", "yara,journal,bpf", "build tags")
 	pattern := flag.String("run", ".", "selected top-level test expression")
+	splitPackage := flag.String("split-package", "", "record two expected runs of this package in the inventory")
 	output := flag.String("inventory", "", "inventory JSON path")
 	events := flag.String("events", "", "verify an existing go test JSON stream")
 	requiredPath := flag.String("required", "", "required test JSON path")
@@ -209,6 +215,15 @@ func run() error {
 			selected, err = additionalTests(selected, baseline, required)
 			if err != nil {
 				return err
+			}
+		}
+		// If both events at the join are lost, the tests otherwise look
+		// like a single complete run.
+		if *splitPackage != "" {
+			for i := range selected {
+				if selected[i].Package == *splitPackage {
+					selected[i].Parts = 2
+				}
 			}
 		}
 		if *patternFile != "" {

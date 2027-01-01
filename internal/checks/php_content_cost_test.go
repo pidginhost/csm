@@ -20,7 +20,10 @@ func phpContentFloodSize() int {
 // A tenant can repeat any of these shapes through the whole analysis window.
 // Reading the rest of the file again for each one takes minutes there.
 func TestPHPContentAnalysisCostIsBounded(t *testing.T) {
-	limit := 10 * time.Second
+	// With race detection CI needs about 10 seconds for the slowest shape.
+	// Before the cost was bounded, over half of them took 20 to over 100
+	// seconds on a machine five times faster.
+	limit := 20 * time.Second
 	if testing.CoverMode() != "" {
 		limit = time.Minute
 	}
@@ -54,7 +57,9 @@ func TestPHPContentAnalysisCostIsBounded(t *testing.T) {
 		src := gates + strings.Repeat(shape, phpContentFloodSize()/len(shape))
 		start := time.Now()
 		PHPContentIndicators([]byte(src))
-		if took := time.Since(start); took > limit {
+		took := time.Since(start)
+		t.Logf("%q: %v", shape, took)
+		if took > limit {
 			t.Errorf("%q: %v for %d bytes", shape, took, len(src))
 		}
 	}
