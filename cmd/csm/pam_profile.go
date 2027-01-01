@@ -214,6 +214,7 @@ func pamUpdateProfile(path string, data, base, expected, installed []byte, enabl
 	keepRollback := false
 	defer func() {
 		if !keepRollback {
+			// #nosec G703 -- a fixed stack path with a timestamp suffix.
 			_ = os.Remove(rollback)
 		}
 	}()
@@ -235,6 +236,7 @@ func pamUpdateProfile(path string, data, base, expected, installed []byte, enabl
 		if err == nil {
 			return nil
 		}
+		// #nosec G703 -- a fixed stack path and its own recovery copy.
 		if restoreErr := os.Rename(rollback, path); restoreErr != nil {
 			keepRollback = true
 			err = errors.Join(err, fmt.Errorf("restore %s from %s: %w", path, rollback, restoreErr))
