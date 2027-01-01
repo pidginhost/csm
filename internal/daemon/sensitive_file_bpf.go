@@ -249,6 +249,13 @@ func selectWatchTarget(hooked map[fileid]string, id fileid, path string, direct 
 	}
 }
 
+// An exchange leaves the other file under the crontab's name, and that one does
+// not belong to the crontab's owner.
+func holdsOwnersCrontab(path string) bool {
+	var st syscall.Stat_t
+	return syscall.Lstat(path, &st) == nil && singleRegularFile(&st) && st.Uid != 0 && st.Uid == crontabOwnerUID(path)
+}
+
 func deferredCrontab(path string) bool {
 	return crontabTemp(path) || crontabOwnerUID(path) != 0
 }
@@ -1295,7 +1302,12 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 		// Both directions of an exchange can arrive before either
 		// file moves. Keep both names until we can confirm the swap.
 		if peer {
-			if sensitivePathMatchesFileID(other, id) || sensitivePathMatchesFileID(other, known) || s.replaced[other].next == known {
+			swapped := sensitivePathMatchesFileID(other, id) || sensitivePathMatchesFileID(other, known)
+			// The owner's next crontab can take a number this rename freed.
+			if swapped && holdsOwnersCrontab(other) && !sensitivePathMatchesFileID(path, known) {
+				swapped = false
+			}
+			if swapped || s.replaced[other].next == known {
 				s.replaced[path] = p
 				return path
 			}

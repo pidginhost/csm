@@ -521,6 +521,71 @@ func TestSensitiveFileReusesSilentCrontabInode(t *testing.T) {
 	}
 }
 
+// The owner's next crontab can take the number that the rename of another file
+// has just freed. That looks like an exchange of the two files.
+func TestSensitiveFileCrontabTakesReplacedInode(t *testing.T) {
+	const cron = "cron.d/alice"
+	for name, twice := range map[string]bool{"old number of the other file": false, "its number after the rename": true} {
+		t.Run(name, func(t *testing.T) {
+			h := newRenameFixture(t, cron, "passwd")
+			path, tab := h.path("passwd"), h.path(cron)
+			watches, uid := h.crontabWatches(tab)
+			if uid = uint32(os.Getuid()); uid == 0 {
+				uid = 1001
+			}
+			crontabOwnerUID = func(p string) uint32 {
+				if p == tab {
+					return uid
+				}
+				return 0
+			}
+			keep := func(src, name string) string {
+				if err := os.Link(src, h.path(name)); err != nil {
+					t.Fatal(err)
+				}
+				return h.path(name)
+			}
+			move := func(src, dst string) {
+				if err := os.Rename(src, dst); err != nil {
+					t.Fatal(err)
+				}
+			}
+			old, reused := h.id(path), h.id(tab)
+			passwd, crontab := keep(path, "passwd.old"), keep(tab, "crontab.old")
+			h.replace(cron, "owner edit", uid, otherPID) // no event
+			move(crontab, path)
+			events := []SensitiveFileEvent{{PID: otherPID, Root: true, Dev: old.Dev, Ino: reused.Ino, Replaced: old.Ino}}
+			free := old
+			if twice {
+				crontab = keep(path, "crontab.old")
+				events = append(events, h.replace("passwd", "second edit", 0, otherPID))
+				passwd, free = crontab, reused
+			}
+			if os.Getuid() == 0 {
+				if err := os.Chown(passwd, int(uid), -1); err != nil {
+					t.Fatal(err)
+				}
+			}
+			move(passwd, tab)
+			value := watchValue(path, nil)
+			for _, id := range []fileid{old, reused, h.id(path)} {
+				watches.testSensitiveWatches[bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}] = value
+			}
+
+			h.receive(events...)
+			h.receive(SensitiveFileEvent{PID: otherPID, UID: uid, Dev: free.Dev, Ino: free.Ino, Mask: 2})
+			h.flush()
+			h.expect("the owner's write")
+			if _, ok := watches.snapshot()[free]; ok {
+				t.Error("the crontab's file still has the other file's watch")
+			}
+			if id := h.id(path); h.s.paths[id] != path || watches.snapshot()[id] != value {
+				t.Errorf("the other file lost its watch: %v", h.s.paths)
+			}
+		})
+	}
+}
+
 func TestSensitiveFileWatchRechecksReplacedCrontab(t *testing.T) {
 	const cron = "cron.d/alice"
 	for _, change := range []string{"removed", "different owner", "link"} {
