@@ -34,7 +34,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
-- Release test summaries now require complete results from every part of the production test suite.
 - After an interrupted export, CSM reclaims temporary database copies at startup and leaves similarly named files alone.
 - Compaction now leaves the state database and any previous preview untouched when it finds damage.
 - A clean stop preserves the latest firewall changes for older versions, and CSM warns if the lists or clock fall behind.
