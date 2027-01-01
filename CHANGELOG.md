@@ -92,6 +92,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM keeps security plugins active when it cannot confirm that PHP Shield will load them on every PHP version.
 - GeoIP updates and lookups now require root and systemd, with database parsing under an unprivileged account.
 - CSM reports users' own crontab edits at the next refresh and identifies who changed other sensitive files at the same time.
+- Sensitive file alerts keep the original file name and writer when links change or two files trade places.
 
 ## [4.26.0] - 2026-12-30
 

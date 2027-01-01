@@ -724,7 +724,7 @@ func TestSensitiveFileCrontabExchangeWatch(t *testing.T) {
 			h := newRenameFixture(t, "passwd", cron)
 			path, tab := h.path("passwd"), h.write(cron, "job")
 			watches, uid := h.crontabWatches(tab)
-			ev := h.exchangeEvents(path, tab, panelPID)[1]
+			ev := h.exchangeEvents(path, tab, panelPID)[1].sentFor(tab)
 			for _, ino := range []uint64{ev.Ino, ev.Replaced} {
 				watches.testSensitiveWatches[bpfprog.SensitiveFileFileid{Dev: ev.Dev, Ino: ino}] = watchValue(tab, nil)
 			}
@@ -743,9 +743,72 @@ func TestSensitiveFileCrontabExchangeWatch(t *testing.T) {
 			if watches.snapshot()[id] != watchValue(path, nil) {
 				t.Fatalf("system watch: %v", watches.snapshot())
 			}
-			h.receive(SensitiveFileEvent{PID: otherPID, UID: uid, Dev: id.Dev, Ino: id.Ino, Mask: 2})
+			h.receive(SensitiveFileEvent{PID: otherPID, UID: uid, Dev: id.Dev, Ino: id.Ino, Mask: 2}.sentFor(path))
 			h.expect("write after exchange", "passwd CRITICAL other")
 		})
+	}
+}
+
+// Across directories the first hook copies the target directory to both
+// slots. The reverse hook then sees a different directory and sends nothing.
+func TestSensitiveFileExchangeAcrossDirectories(t *testing.T) {
+	const job = "cron.d/job"
+	for _, name := range []string{"passwd", job} {
+		t.Run(name, func(t *testing.T) {
+			h := newRenameFixture(t, "passwd", job)
+			a, b := h.path("passwd"), h.path(job)
+			watches, _ := h.crontabWatches(h.path("cron.d/alice"))
+			h.refreshWatches(nil, a, b)
+			swap := h.exchangeEvents(a, b, panelPID)[0].sentFor(a)
+			watches.testSensitiveWatches[bpfprog.SensitiveFileFileid{Dev: swap.Dev, Ino: swap.Ino}] = watchValue(a, nil)
+			h.receive(swap)
+			if err := unix.Renameat2(unix.AT_FDCWD, a, unix.AT_FDCWD, b, unix.RENAME_EXCHANGE); err != nil {
+				t.Fatal(err)
+			}
+			if name == job {
+				h.flush()
+			}
+			id := h.id(h.path(name))
+			watch := watches.snapshot()[id]
+			h.receive(SensitiveFileEvent{PID: otherPID, UID: 1002, Dev: id.Dev, Ino: id.Ino, Mask: 2, Dir: watch.Dir, Owner: watch.Owner})
+			h.flush()
+			h.expect("write after exchange", filepath.Base(name)+" CRITICAL other")
+			if watch != watchValue(h.path(name), nil) {
+				t.Fatalf("wrong watch after exchange: %+v", watch)
+			}
+		})
+	}
+}
+
+// A number once used by a crontab returns to the system file after two
+// intermediate versions. All three events carry the system file's watch.
+func TestSensitiveFileQueuedRenamesBackToReusedNumber(t *testing.T) {
+	const cron = "cron.d/alice"
+	h := newRenameFixture(t, "passwd", cron)
+	path, tab := h.path("passwd"), h.path(cron)
+	_, owner := h.crontabWatches(tab)
+	if err := os.Rename(tab, path); err != nil {
+		t.Fatal(err)
+	}
+	h.write(cron, "root:x:0:0\n")
+	h.refreshWatches(nil, path, tab)
+	h.expect("initial refresh")
+	id := h.id(path)
+	if err := os.Link(path, h.path("saved")); err != nil {
+		t.Fatal(err)
+	}
+	first := h.replace("passwd", "first", owner, otherPID).sentFor(path)
+	second := h.replace("passwd", "second", 0, panelPID).sentFor(path)
+	if err := os.Rename(h.path("saved"), path); err != nil {
+		t.Fatal(err)
+	}
+	last := SensitiveFileEvent{PID: panelPID, Root: true, Dev: id.Dev, Ino: id.Ino, Replaced: second.Ino}.sentFor(path)
+	h.receive(first, second, last)
+	h.flush()
+	h.refresh("passwd", cron)
+	h.expect("replacements", "passwd CRITICAL other")
+	if len(h.s.paths) != 2 || h.s.paths[id] != path || h.s.paths[h.id(tab)] != tab {
+		t.Fatalf("wrong watches after replacements: %v", h.s.paths)
 	}
 }
 
@@ -872,23 +935,29 @@ func TestSensitiveFileCrontabRenameAfterReuse(t *testing.T) {
 }
 
 func TestSensitiveFileQueuedWriteBeforeCrontabReuse(t *testing.T) {
+	for _, name := range []string{"passwd", "cron.d/root"} {
+		t.Run(name, func(t *testing.T) { queuedWriteBeforeCrontabReuse(t, name) })
+	}
+}
+
+func queuedWriteBeforeCrontabReuse(t *testing.T, name string) {
 	const cron = "cron.d/alice"
-	h := newRenameFixture(t, "passwd", cron)
-	path, tab := h.path("passwd"), h.path(cron)
+	h := newRenameFixture(t, name, cron)
+	path, tab := h.path(name), h.path(cron)
 	watches, owner := h.crontabWatches(tab)
 	h.refreshWatches(nil, path, tab)
-	id := h.id(h.write("passwd", "changed"))
+	id := h.id(h.write(name, "changed"))
 	write := SensitiveFileEvent{PID: otherPID, UID: owner, Dev: id.Dev, Ino: id.Ino, Mask: 2}.sentFor(path)
-	h.write("passwd", "root:x:0:0\n")
+	h.write(name, "root:x:0:0\n")
 	if err := os.Rename(path, tab); err != nil {
 		t.Fatal(err)
 	}
-	h.write("passwd", "root:x:0:0\n")
+	h.write(name, "root:x:0:0\n")
 	h.refreshWatches(watches.snapshot(), path, tab)
 	h.expect("refresh")
 	h.receive(write)
 	h.flush()
-	h.expect("queued write", "passwd CRITICAL other")
+	h.expect("queued write", filepath.Base(path)+" CRITICAL other")
 	write.UID++
 	h.receive(write.sentFor(tab))
 	h.flush()
@@ -922,7 +991,7 @@ func queuedWriteToSharedCrontab(t *testing.T, change string) {
 	if change == "refreshed" {
 		h.refreshWatches(watches.snapshot(), tab)
 	}
-	h.receive(SensitiveFileEvent{PID: otherPID, UID: owner, Dev: id.Dev, Ino: id.Ino, Mask: 2})
+	h.receive(SensitiveFileEvent{PID: otherPID, UID: owner, Dev: id.Dev, Ino: id.Ino, Mask: 2, Dir: h.id(filepath.Dir(tab)).Ino})
 	h.flush()
 	h.expect("write on shared inode", "alice CRITICAL other")
 }
@@ -962,6 +1031,56 @@ func TestSensitiveFileEventOfRemovedDirectory(t *testing.T) {
 	if got := h.s.eventPath(write); got != path {
 		t.Fatalf("event path %q, want %q", got, path)
 	}
+}
+
+func TestSensitiveFileQueuedEventsOfRetargetedLink(t *testing.T) {
+	const cron = "cron.d/alice"
+	h := newRenameFixture(t, cron)
+	link, target := h.path("passwd"), h.write("cron.d/target", "root:x:0:0\n")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	tab := h.path(cron)
+	watches, owner := h.crontabWatches(tab)
+	if err := h.s.refreshPaths(nil, []string{link, tab}, true, false); err != nil {
+		t.Fatal(err)
+	}
+	h.s.digests = h.s.refreshDigests(h.s.initialPaths, false)
+	if err := os.Symlink(h.write("other", "root:x:0:0\n"), link+".new"); err != nil {
+		t.Fatal(err)
+	}
+	id := h.id(target)
+	write := SensitiveFileEvent{PID: panelPID, UID: owner, Dev: id.Dev, Ino: id.Ino, Mask: 2}.sentFor(target)
+	rename := h.replace("cron.d/target", "changed", owner, otherPID).sentFor(target)
+	if err := os.Rename(link+".new", link); err != nil {
+		t.Fatal(err)
+	}
+	h.refreshWatches(watches.snapshot(), link, tab)
+	h.expect("link change", "passwd HIGH unknown")
+	h.receive(write, rename)
+	h.flush()
+	h.refreshWatches(watches.snapshot(), link, tab)
+	h.expect("queued events", "passwd CRITICAL panel", "passwd CRITICAL other")
+	if len(h.s.paths) != 2 || h.s.paths[h.id(link)] != link || h.s.paths[h.id(tab)] != tab {
+		t.Fatalf("wrong watches after retargeting: %v", h.s.paths)
+	}
+}
+
+func TestSensitiveFileRenameOfSharedCrontab(t *testing.T) {
+	const cron = "cron.d/alice"
+	h := newRenameFixture(t, cron)
+	tab := h.path(cron)
+	watches, owner := h.crontabWatches(tab)
+	if err := os.Link(tab, h.path("shared")); err != nil {
+		t.Fatal(err)
+	}
+	h.refreshWatches(nil, tab)
+	watch := watches.snapshot()[h.id(tab)]
+	ev := h.replace(cron, "new job", owner, otherPID)
+	ev.Dir, ev.Owner = watch.Dir, watch.Owner
+	h.receive(ev)
+	h.refresh(cron)
+	h.expect("shared crontab", "alice CRITICAL other")
 }
 
 // A look at the moment of a replacement finds the old file without a name.
