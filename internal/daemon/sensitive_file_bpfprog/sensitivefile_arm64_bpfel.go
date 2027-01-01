@@ -41,7 +41,8 @@ type SensitiveFileSensitiveEvent struct {
 		Pid         uint32
 		Root        uint32
 	}
-	Comm [16]uint8
+	Comm  [16]uint8
+	Watch SensitiveFileWatchedFile
 }
 
 type SensitiveFileWatchedFile struct {

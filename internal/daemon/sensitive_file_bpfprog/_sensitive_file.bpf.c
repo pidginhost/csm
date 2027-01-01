@@ -48,6 +48,7 @@ struct sensitive_event {
     __u64 start_boot_ns; // of the process behind a rename, as in struct ancestor
     struct ancestor ancestors[SENSITIVE_ANCESTORS]; // of a rename, parent first
     __u8  comm[16];
+    struct watched_file watch; // of the inode written or replaced
 };
 
 // watched is a hash keyed by (dev, ino). Userspace populates this at startup
@@ -109,7 +110,8 @@ static __always_inline void record_processes(struct sensitive_event *e) {
 }
 
 // report returns whether the event reached the ring.
-static __always_inline int report(struct fileid *key, __u32 mask, __u64 replaced) {
+static __always_inline int report(struct fileid *key, __u32 mask, __u64 replaced,
+                                  struct watched_file *watch) {
     struct sensitive_event *e = csm_ringbuf_reserve(&events, sizeof(*e));
     if (!e) {
         return 0;
@@ -121,6 +123,8 @@ static __always_inline int report(struct fileid *key, __u32 mask, __u64 replaced
     e->dev  = key->dev;
     e->ino  = key->ino;
     e->replaced = replaced;
+    e->watch.dir = watch->dir;
+    e->watch.owner = watch->owner;
     e->root = 0;
     e->start_boot_ns = 0;
     __builtin_memset(e->ancestors, 0, sizeof(e->ancestors));
@@ -161,7 +165,7 @@ int BPF_PROG(csm_file_perm, struct file *file, int mask, int ret) {
     // the next one.
     struct watched_file *found = bpf_map_lookup_elem(&watched, &key);
     if (found && !by_crontab_owner(found)) {
-        report(&key, (__u32)mask, 0);
+        report(&key, (__u32)mask, 0, found);
     }
     return 0; // detection-only
 }
@@ -201,7 +205,7 @@ int BPF_PROG(csm_file_rename, struct inode *old_dir, struct dentry *old_dentry,
     __u64 replaced = key.ino;
     key.ino = BPF_CORE_READ(source, i_ino);
     // Userspace can only name the new inode if it learns of the rename.
-    if (report(&key, 0, replaced)) {
+    if (report(&key, 0, replaced, &watch)) {
         bpf_map_update_elem(&watched, &key, &watch, BPF_ANY);
     }
     return 0; // detection-only

@@ -78,6 +78,13 @@ func (h *renameFixture) setNonRootOwner(path string) uint32 {
 	return uid
 }
 
+// sentFor adds what the kernel copies from the watch of path.
+func (ev SensitiveFileEvent) sentFor(path string) SensitiveFileEvent {
+	watch := watchValue(path, nil)
+	ev.Dir, ev.Owner = watch.Dir, watch.Owner
+	return ev
+}
+
 func (h *renameFixture) markCrontabTemp(path string) {
 	old := crontabTemp
 	h.Cleanup(func() { crontabTemp = old })
@@ -766,7 +773,7 @@ func queuedRenamesOfReusedInode(t *testing.T, timing string) {
 	for _, content := range []string{"changed", "root:x:0:0\n"} {
 		ev := h.replace("passwd", content, 1002, otherPID)
 		watches.testSensitiveWatches[bpfprog.SensitiveFileFileid{Dev: ev.Dev, Ino: ev.Ino}] = watchValue(path, nil)
-		events = append(events, ev)
+		events = append(events, ev.sentFor(path))
 	}
 	if err := os.Rename(freed, tab); err != nil {
 		t.Fatal(err)
@@ -812,7 +819,7 @@ func TestSensitiveFileCrontabRenameAfterReuse(t *testing.T) {
 			h.refreshWatches(sensitiveWatchset{old: previous, next: previous}, path, tab)
 			h.expect("initial refresh")
 			h.write(cron+".new", "new job")
-			ev := SensitiveFileEvent{PID: otherPID, Root: true, Dev: old.Dev, Ino: next.Ino, Replaced: old.Ino}
+			ev := SensitiveFileEvent{PID: otherPID, Root: true, Dev: old.Dev, Ino: next.Ino, Replaced: old.Ino}.sentFor(tab)
 			want := []string{"alice HIGH other"}
 			if timing == "after landing" || timing == "after another rename" {
 				ev.UID, ev.Root = owner+1, false
@@ -843,7 +850,7 @@ func TestSensitiveFileCrontabRenameAfterReuse(t *testing.T) {
 				h.receive(ev)
 				h.refreshWatches(watches.snapshot(), path, tab)
 			case "queued together":
-				first := ev
+				first := ev.sentFor(path)
 				first.UID, first.Root, first.PID = owner+1, false, panelPID
 				last := first
 				last.Replaced, last.Ino = first.Ino, h.id(path).Ino
@@ -870,7 +877,7 @@ func TestSensitiveFileQueuedWriteBeforeCrontabReuse(t *testing.T) {
 	watches, owner := h.crontabWatches(tab)
 	h.refreshWatches(nil, path, tab)
 	id := h.id(h.write("passwd", "changed"))
-	write := SensitiveFileEvent{PID: otherPID, UID: owner, Dev: id.Dev, Ino: id.Ino, Mask: 2}
+	write := SensitiveFileEvent{PID: otherPID, UID: owner, Dev: id.Dev, Ino: id.Ino, Mask: 2}.sentFor(path)
 	h.write("passwd", "root:x:0:0\n")
 	if err := os.Rename(path, tab); err != nil {
 		t.Fatal(err)
@@ -882,7 +889,7 @@ func TestSensitiveFileQueuedWriteBeforeCrontabReuse(t *testing.T) {
 	h.flush()
 	h.expect("queued write", "passwd CRITICAL other")
 	write.UID++
-	h.receive(write)
+	h.receive(write.sentFor(tab))
 	h.flush()
 	h.expect("current write", "alice CRITICAL other")
 }
@@ -928,7 +935,7 @@ func TestSensitiveFileIgnoresQueuedOwnerWrite(t *testing.T) {
 	watches := h.crontabWatchesFor(h.path(cron), uid)
 	id := h.id(h.path(cron))
 	watches.testSensitiveWatches[bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}] = watchValue(h.path("passwd"), nil)
-	write := SensitiveFileEvent{PID: otherPID, UID: uid, Dev: id.Dev, Ino: id.Ino, Mask: 2}
+	write := SensitiveFileEvent{PID: otherPID, UID: uid, Dev: id.Dev, Ino: id.Ino, Mask: 2}.sentFor(h.path("passwd"))
 	h.receive(write)
 	h.flush()
 	h.expect("the owner's write")
@@ -940,6 +947,20 @@ func TestSensitiveFileIgnoresQueuedOwnerWrite(t *testing.T) {
 	h.receive(write)
 	h.flush()
 	h.expect("root's write", "alice HIGH other")
+}
+
+// An event stays with its file when nothing is left to compare it with.
+func TestSensitiveFileEventOfRemovedDirectory(t *testing.T) {
+	h := newRenameFixture(t, "cron.d/job")
+	path := h.path("cron.d/job")
+	id := h.id(path)
+	write := SensitiveFileEvent{PID: otherPID, UID: 1002, Dev: id.Dev, Ino: id.Ino, Mask: 2}.sentFor(path)
+	if err := os.RemoveAll(filepath.Dir(path)); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.s.eventPath(write); got != path {
+		t.Fatalf("event path %q, want %q", got, path)
+	}
 }
 
 // A look at the moment of a replacement finds the old file without a name.
