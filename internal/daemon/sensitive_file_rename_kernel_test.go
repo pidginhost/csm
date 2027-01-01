@@ -375,14 +375,14 @@ func TestKernelSensitiveFileOwnCrontabFlood(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = objs.Close() }()
-	links, err := attachSensitiveFile(objs)
-	if err != nil {
-		t.Fatal(err)
+	links, attachErr := attachSensitiveFile(objs)
+	if attachErr != nil {
+		t.Fatal(attachErr)
 	}
 	defer closeAll(links)
-	reader, err := bpf.NewReader(objs.Events, objs.QueueStats, decodeSensitiveFileEvent)
-	if err != nil {
-		t.Fatal(err)
+	reader, readerErr := bpf.NewReader(objs.Events, objs.QueueStats, decodeSensitiveFileEvent)
+	if readerErr != nil {
+		t.Fatal(readerErr)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stop := reader.Start(ctx)
