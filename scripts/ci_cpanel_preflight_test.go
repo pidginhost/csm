@@ -40,17 +40,19 @@ esac
 		valid                               bool
 		skipped                             bool
 	}{
-		{name: "ordinary branch", valid: true},
+		{name: "ordinary branch", valid: true, skipped: true},
 		{name: "release without test server", tag: "v9.0.0"},
 		{name: "release with test server", tag: "v9.0.0", server: "91", snapshot: base, valid: true},
 		// Every restore counts against the licence, so a branch must ask for it.
 		{name: "requested on a branch", server: "91", snapshot: base, request: "1", valid: true},
 		{name: "not requested on a branch", server: "91", snapshot: base, valid: true, skipped: true},
 		{name: "request value is not 1", server: "91", snapshot: base, request: "0", valid: true, skipped: true},
+		{name: "padded request", server: "91", snapshot: base, request: "1 ", valid: true, skipped: true},
 		{name: "unrequested server is not contacted", server: "91", snapshot: base, phctlFail: true, valid: true, skipped: true},
 		{name: "unrequested server still needs a snapshot", server: "91"},
 		{name: "request without a test server", request: "1"},
 		{name: "a tag cannot opt out", tag: "v9.0.0", server: "91", snapshot: base, request: "0", valid: true},
+		{name: "a tag cannot opt out without a waiver", tag: "v9.0.0", request: "0"},
 		{name: "server needs a snapshot", tag: "v9.0.0", server: "91"},
 		{name: "snapshot needs a server", tag: "v9.0.0", snapshot: base, waiver: "no licensed cPanel server available"},
 		{name: "server is an ID", tag: "v9.0.0", server: "cpanel-test", snapshot: base},
@@ -71,6 +73,7 @@ esac
 		// Releasing without cPanel coverage must be a recorded decision,
 		// never a silent warning.
 		{name: "acknowledged absence", tag: "v9.0.0", waiver: "no licensed cPanel server available", valid: true},
+		{name: "branch request does not override a tag waiver", tag: "v9.0.0", request: "1", waiver: "no licensed cPanel server available", valid: true},
 		{name: "acknowledged absence needs a reason", tag: "v9.0.0", waiver: "1"},
 		{name: "whitespace is not a reason", tag: "v9.0.0", waiver: "             "},
 		{name: "padded flag is not a reason", tag: "v9.0.0", waiver: "      1      "},
@@ -107,7 +110,9 @@ esac
 			if tc.valid && tc.server != "" && !tc.skipped {
 				want = "192.0.2.10"
 			}
-			if strings.TrimSpace(string(target)) != want {
+			// Bash command substitution strips only trailing newlines. Even
+			// one stray space would select the rollback path.
+			if strings.TrimRight(string(target), "\n") != want {
 				t.Fatalf("target=%q, want %q", target, want)
 			}
 			if tc.skipped && !strings.Contains(output, "INTEGRATION_CPANEL=1") {

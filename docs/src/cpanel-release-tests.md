@@ -18,11 +18,11 @@ Two protected GitLab variables point at it:
 - `INTEGRATION_CPANEL_SERVER` is the server ID.
 - `INTEGRATION_CPANEL_SNAPSHOT` is the name of the clean snapshot.
 
-Preflight requires both variables together. The CI account must see the requested server ID, its destroy protection and its public IPv4 address in canonical form. The named disk snapshot must be complete.
+Preflight requires both variables together, even when skipping cPanel. Cleanup still uses the server ID to protect the licensed host. When cPanel runs, preflight also checks the server ID, destroy protection, public IPv4 address and completed disk snapshot against the cloud inventory.
 
 The rollback timeout defaults to 600 seconds. Set `CPANEL_ROLLBACK_TIMEOUT` to a positive decimal integer in seconds. An invalid value stops the job before it requests the rollback.
 
-At the start of a run the job:
+When cPanel is included, the job:
 
 1. Rolls the server back to the snapshot.
 2. Waits until its uptime is shorter than the time since the rollback request and Exim, Dovecot and cPanel are active. The old system keeps answering for a few seconds after a rollback is queued; its uptime predates the request, so it is never mistaken for the restored one.
@@ -32,17 +32,17 @@ The `cpanel-test-server` resource group keeps two integration jobs from using th
 
 ## Running the cPanel tests on main
 
-cPanel locks a licence after too many reboots, and each run restores and boots the server. So only version tags always include the cPanel tests. AlmaLinux and Ubuntu are tested on every run.
+cPanel can lock a licence after too many reboots. Only runs that include cPanel restore and boot the licensed server. Every run tests AlmaLinux and Ubuntu.
 
 To include cPanel on `main`, open the manual `integration` job, add the variable `INTEGRATION_CPANEL` with the value `1`, and run it. Do this before a release, or after a change to the WHM plugin, mail integration, packaging or upgrades. Otherwise a cPanel-only defect shows up first on the release tag.
 
-A run without the cPanel tests says so in its log and records `cpanel_coverage: "absent"`.
+The earlier `release-preflight` job cannot see variables entered on the manual job. The integration job checks again. If you skip cPanel, it logs the skip and records `cpanel_coverage: "absent"` without copying a release waiver into the report.
 
-If the licence is locked, the job fails with "cPanel licence did not refresh". Ask cPanel customer service to unlock it. cPanel may want access to the server before it unlocks the same licence again.
+If the licence is locked, the job reports that the cPanel licence did not refresh. Ask cPanel customer service to unlock it. cPanel may want access to the server before it unlocks the same licence again.
 
 ## Releasing without cPanel coverage
 
-To release when the test server is unavailable, set the protected variable `CSM_RELEASE_WITHOUT_CPANEL` to a sentence stating why, for example `cPanel test server is down for maintenance`.
+Version tags ignore `INTEGRATION_CPANEL`. To release when the test server is unavailable, unset both server and snapshot variables and set the protected variable `CSM_RELEASE_WITHOUT_CPANEL` to a sentence stating why, for example `cPanel test server is down for maintenance`.
 
 The reason must:
 
