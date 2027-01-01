@@ -226,7 +226,7 @@ func TestSensitiveRootWritesAcrossRefresh(t *testing.T) {
 		alerts <- alert.Finding{}
 	}
 	before := s.digests[path]
-	s.publishWatchset(next, s.refreshDigests(present, true))
+	s.publishAndCompare(next, present)
 	if s.digests[path] != before {
 		t.Fatal("refresh adopted an undelivered change")
 	}
@@ -267,7 +267,7 @@ func TestSensitiveRootNewPathWithPendingWrite(t *testing.T) {
 	paths := []string{path}
 	alerts <- alert.Finding{}
 	next, present := sensitiveTargets(paths)
-	s.publishWatchset(next, s.refreshDigests(present, true))
+	s.publishAndCompare(next, present)
 	ev := rootWriteEvent(t, next)
 	s.settleWrites(waitingWrites(t, ev), sensitiveWrites{})
 	// The alert queue frees up after the live retry, before the next diff.
@@ -387,6 +387,13 @@ func TestSensitiveWriteByAnotherUserIsReportedBesideTheRefresh(t *testing.T) {
 }
 
 // waitingWrites is an event queue that holds the given events.
+// publishAndCompare finishes a refresh in the order refreshPaths does.
+func (s *sensitiveFileBPF) publishAndCompare(next map[fileid]string, present []string) {
+	s.resolveReplacements(true)
+	s.publishWatchset(next)
+	s.digests = s.compareDigests(present, true)
+}
+
 func waitingWrites(t *testing.T, events ...SensitiveFileEvent) <-chan queuehealth.Work[SensitiveFileEvent] {
 	t.Helper()
 	queue := queuehealth.NewChannel[SensitiveFileEvent](len(events)+1, time.Minute)

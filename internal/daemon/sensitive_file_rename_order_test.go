@@ -140,7 +140,7 @@ func TestSensitiveRenameIncompleteInventoryTracksReplacement(t *testing.T) {
 	if !h.s.incomplete || len(next) != 1 || next[h.id(path)] != path {
 		t.Fatalf("lost watch on replacement: %v", next)
 	}
-	h.s.publishWatchset(next, h.s.refreshDigests(present, true))
+	h.s.publishAndCompare(next, present)
 	h.receive(ev)
 	h.s.incomplete = false
 	h.refresh("cron.d/job")
@@ -161,7 +161,7 @@ func TestSensitiveRenameIncompleteInventoryTracksExchange(t *testing.T) {
 	if len(next) != 2 || next[h.id(a)] != a || next[h.id(b)] != b {
 		t.Fatalf("lost watch on exchange: %v", next)
 	}
-	h.s.publishWatchset(next, h.s.refreshDigests(nil, true))
+	h.s.publishAndCompare(next, nil)
 	h.receive(SensitiveFileEvent{UID: 1001, PID: otherPID, Dev: x.Dev, Ino: x.Ino, Replaced: y.Ino},
 		SensitiveFileEvent{UID: 1001, PID: otherPID, Dev: y.Dev, Ino: y.Ino, Replaced: x.Ino})
 	h.s.incomplete = false
@@ -267,7 +267,7 @@ func TestSensitiveRenameRestoreAcrossRefresh(t *testing.T) {
 				h.receive(restore)
 			}
 			next, present := h.s.watchTargets([]string{path}, true)
-			h.s.publishWatchset(next, h.s.refreshDigests(present, true))
+			h.s.publishAndCompare(next, present)
 			if split {
 				h.expect("quiet refresh")
 			} else {

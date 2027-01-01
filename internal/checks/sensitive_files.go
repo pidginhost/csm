@@ -350,9 +350,45 @@ func NextSensitiveDigests(prev map[string]SensitiveFileState, paths []string) (m
 // NextSensitiveDigestsWithVersions also records the file identities used for
 // content and size checks. A stat at delivery could describe a later replacement.
 func NextSensitiveDigestsWithVersions(prev map[string]SensitiveFileState, paths []string, versions map[string]string) (map[string]SensitiveFileState, map[string][]byte) {
+	return readSensitiveDigests(prev, paths, versions, RootWatchLinks(paths))
+}
+
+// SensitiveEventDigests compares a batch between inventories. A watched
+// unit still owns its content when only its enabling link has an event.
+func SensitiveEventDigests(prev map[string]SensitiveFileState, paths []string) (map[string]SensitiveFileState, map[string][]byte) {
+	return readSensitiveDigests(prev, paths, nil, rootWatchLinks(paths, prev))
+}
+
+// RecheckSensitiveDigests rereads only the files with events and aliases
+// of the same vendor unit. Resolving links needs the full inventory, but
+// reading unrelated files could pick up a change ahead of its event.
+func RecheckSensitiveDigests(prev map[string]SensitiveFileState, paths []string, changed map[string]struct{}, versions map[string]string) (map[string]SensitiveFileState, map[string][]byte) {
+	var links map[string]RootWatchLink
+	targets := make(map[string]bool)
+	for path := range changed {
+		if !IsRootPersistence(path) {
+			continue
+		}
+		if links == nil {
+			links = RootWatchLinks(paths)
+		}
+		if target := links[path].resolved; target != "" {
+			targets[target] = true
+		}
+	}
+	again := make([]string, 0, len(changed))
+	for _, path := range paths {
+		if _, ok := changed[path]; ok || targets[links[path].resolved] {
+			again = append(again, path)
+			delete(versions, path)
+		}
+	}
+	return readSensitiveDigests(prev, again, versions, links)
+}
+
+func readSensitiveDigests(prev map[string]SensitiveFileState, paths []string, versions map[string]string, links map[string]RootWatchLink) (map[string]SensitiveFileState, map[string][]byte) {
 	next := make(map[string]SensitiveFileState, len(paths))
 	contents := make(map[string][]byte, len(paths))
-	links := RootWatchLinks(paths)
 	for _, path := range paths {
 		if link, ok := links[path]; ok && link.Watched != "" {
 			next[path] = SensitiveFileState{PathIdentity: link.Identity, WatchedTarget: link.Watched}
