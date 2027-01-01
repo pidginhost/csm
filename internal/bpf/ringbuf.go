@@ -179,11 +179,11 @@ func (r *Reader[T]) Run(ctx context.Context) {
 		}
 		retryDelay = 10 * time.Millisecond
 		errorReported = false
-		r.consumed.Add(1)
 		ev, err := r.decode(rec.RawSample)
 		if err != nil {
 			csmlog.Warn("bpf ringbuf decode error", "err", err, "len", len(rec.RawSample))
 			r.out.Lose(1)
+			r.consumed.Add(1)
 			continue
 		}
 		if r.out.TrySend(ev) {
@@ -197,7 +197,20 @@ func (r *Reader[T]) Run(ctx context.Context) {
 				r.onDrop(ev)
 			}
 		}
+		// Last, for CaughtUp: the event is in Events or dropped by now.
+		r.consumed.Add(1)
 	}
+}
+
+// CaughtUp returns a function that reports whether every record submitted
+// before the call to CaughtUp has reached Events or was dropped. It reports
+// true when the kernel's counter cannot be read.
+func (r *Reader[T]) CaughtUp() func() bool {
+	if r.kernel == nil {
+		return func() bool { return true }
+	}
+	counts, err := r.kernel.counters()
+	return func() bool { return err != nil || r.consumed.Load() >= counts.Submitted }
 }
 
 // Close releases the underlying reader. Run will return with ringbuf.ErrClosed.

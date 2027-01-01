@@ -829,7 +829,7 @@ func TestSensitiveFileWriteToAReplacedInode(t *testing.T) {
 			if refreshed {
 				h.refresh("passwd")
 				h.expect("after the refresh", "passwd WARNING panel")
-				h.s.publishWatchset(map[fileid]string{{Dev: renamed.Dev, Ino: renamed.Ino}: h.path("passwd")}, h.s.digests)
+				h.s.publishWatchset(map[fileid]string{{Dev: renamed.Dev, Ino: renamed.Ino}: h.path("passwd")})
 			}
 			h.receive(SensitiveFileEvent{PID: otherPID, Comm: "tool", Dev: renamed.Dev, Ino: renamed.Replaced, Mask: 2})
 			// By the time the writer pauses, the new file can be in place.

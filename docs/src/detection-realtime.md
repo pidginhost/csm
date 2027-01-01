@@ -2001,7 +2001,7 @@ These rules add to the [Sensitive System File Watcher](#sensitive-system-file-wa
 
 #### Hook findings and refresh findings
 
-CSM processes queued writes before a refresh. If a live finding has been delivered and the file still matches that finding, the refresh stays quiet. A write during a refresh can raise two findings. If the file is replaced during the refresh, CSM keeps the original writer's details separate from the replacement's contents. The refresh also:
+CSM processes queued writes before a refresh. If a live finding has been delivered and the file still matches that finding, the refresh stays quiet. Before a refresh reports, it also processes the changes that arrived while it read the files and reads those files again, so the finding names the process. A write during a refresh can still raise two findings. If the file is replaced during the refresh, CSM keeps the original writer's details separate from the replacement's contents. The refresh also:
 
 - reports a later rename-over separately
 - retries a refresh finding if the alert queue was full

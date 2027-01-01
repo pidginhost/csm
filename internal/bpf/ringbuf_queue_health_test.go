@@ -216,3 +216,43 @@ func TestReaderHandsDroppedEventsToOwner(t *testing.T) {
 		t.Fatalf("recovered drops left queue health: %+v, dropped=%d", got, r.DroppedCount())
 	}
 }
+
+func TestReaderCaughtUp(t *testing.T) {
+	rb := &queuedRingReader{exhausted: make(chan struct{}), closed: make(chan struct{})}
+	rb.records = []ringbuf.Record{{RawSample: []byte{1}}, {RawSample: []byte{2}}, {}}
+	counts, countErr := kernelCounts{Submitted: 3}, error(nil)
+	r := &Reader[int]{
+		rb: rb, out: queuehealth.NewChannel[int](1, time.Minute),
+		kernel: &kernelQueue{counters: func() (kernelCounts, error) { return counts, countErr }},
+		decode: func(data []byte) (int, error) {
+			if len(data) == 0 {
+				return 0, errors.New("invalid record")
+			}
+			return int(data[0]), nil
+		},
+	}
+	caughtUp := r.CaughtUp()
+	if caughtUp() {
+		t.Fatal("caught up before the reader started")
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); r.Run(context.Background()) }()
+	<-rb.exhausted
+	// One event is in the queue, one was dropped and one did not decode.
+	if !caughtUp() || len(r.Events()) != 1 {
+		t.Fatalf("not caught up with all records handled, %d queued", len(r.Events()))
+	}
+	counts.Submitted++
+	if !caughtUp() {
+		t.Fatal("a later record counts as well")
+	}
+	if r.CaughtUp()() {
+		t.Fatal("a record still in the ring does not count")
+	}
+	countErr = errors.New("no counter")
+	if !r.CaughtUp()() {
+		t.Fatal("an unreadable counter must not stop the caller")
+	}
+	rb.Close()
+	<-done
+}
