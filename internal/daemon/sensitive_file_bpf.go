@@ -230,7 +230,7 @@ func regularTargets(paths []string) (hooked map[fileid]string, present []string,
 // A crontab name describes only a regular file with no other hard links.
 // The hook also follows writes to the target of a symbolic link.
 func singleRegularFile(st *syscall.Stat_t) bool {
-	return st.Mode&syscall.S_IFMT == syscall.S_IFREG && st.Nlink == 1
+	return st.Mode&syscall.S_IFMT == syscall.S_IFREG && st.Nlink <= 1
 }
 
 func directCrontab(path string) bool {

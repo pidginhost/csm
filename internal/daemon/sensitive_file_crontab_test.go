@@ -942,6 +942,26 @@ func TestSensitiveFileIgnoresQueuedOwnerWrite(t *testing.T) {
 	h.expect("root's write", "alice HIGH other")
 }
 
+// A look at the moment of a replacement finds the old file without a name.
+// That is no hard link, and the watch must still belong to the owner.
+func TestSensitiveFileCrontabOwnerDuringReplacement(t *testing.T) {
+	h := newRenameFixture(t, "cron.d/alice")
+	path := h.path("cron.d/alice")
+	_, uid := h.crontabWatches(path)
+	for links, want := range map[uint64]uint64{0: uint64(uid), 1: uint64(uid), 2: 0} {
+		st := syscall.Stat_t{Mode: syscall.S_IFREG | 0o600}
+		if links != 0 {
+			st.Nlink++
+		}
+		if links > 1 {
+			st.Nlink++
+		}
+		if got := watchValue(path, &st).Owner; got != want {
+			t.Errorf("%d links: owner %d, want %d", links, got, want)
+		}
+	}
+}
+
 func TestSensitiveFileWatchRechecksReplacedCrontab(t *testing.T) {
 	const cron = "cron.d/alice"
 	for _, change := range []string{"removed", "different owner", "link"} {
