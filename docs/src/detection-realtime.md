@@ -168,7 +168,7 @@ When realtime cannot finish a directory, it raises one High `placed_dir_incomple
 
 An unresolved path is, for example, a path deeper or longer than realtime protection follows, or a directory the `legacy` backend could not open.
 
-BPF follows names up to the root of the underlying filesystem, so a short mount path can stand for a much longer one. If that path leaves no room for any entry in a watch root, CSM reports the root as not covered at startup.
+Both backends open each entry by its full path. BPF also follows names up to the root of the underlying filesystem, so a short mount path can stand for a much longer one. If either path leaves no room for even a one-character name, CSM reports the root as uncovered at startup.
 
 A kernel queue overflow in the `legacy` backend raises `fanotify_kernel_overflow`.
 
@@ -1988,9 +1988,11 @@ With `legacy`, a replacement made before that lookup can be analyzed, but a repl
 
 The event keeps the placing process's PID for restore detection. `legacy` cannot prove that process placed a replacement found during lookup.
 
-When several mounts show the same placed file at watched locations, BPF checks each location separately. This includes mounts that show only one directory, such as the ones systemd makes for the service's writable paths. Admission uses that location's name, and a child mount hiding one view does not prevent checks through another view.
+When several mounts show the same placed file at watched locations, both backends check each location separately. This includes mounts that show only one directory, such as the ones systemd makes for the service's writable paths. Admission uses that location's name, and a child mount hiding one view does not prevent checks through another view.
 
-CSM reads the mount layout at startup. Restart CSM after you add a mount or rename the source directory of a bind mount.
+If two mounts show the same file at the same path, `legacy` checks it once per event even if the hard link count changes between lookups.
+
+CSM reads the mount layout at startup. Restart CSM after you add, move or remove a mount or rename the source directory of a bind mount.
 
 ### Placement queue recovery
 

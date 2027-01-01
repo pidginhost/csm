@@ -480,6 +480,12 @@ func TestPlacementPicksReachableMounts(t *testing.T) {
 		{path: "/home/blog", device: dev, discovered: true},
 	}
 	mounts := placementMounts(all, roots)
+	if want := []mountEntry{all[3], all[4]}; !slices.Equal(mounts, want) {
+		t.Fatalf("picked %+v, want the visible home and blog mounts", mounts)
+	}
+	if got := placementVisibleMount(all, roots[1]); got != 3 {
+		t.Fatalf("site selected mount %d, want the visible home mount", got)
+	}
 	for _, tc := range []struct {
 		names []string
 		want  []string
@@ -539,10 +545,31 @@ func TestPlacementReportsRootsBeyondTheKernelWalk(t *testing.T) {
 			}
 			if found := unresolvedPlacementFindings(t, alerts); len(found) != len(want) {
 				t.Errorf("findings %+v, want %d", found, len(want))
-			} else if len(found) == 1 && !strings.Contains(found[0].Details, "deep") {
+			} else if len(found) == 1 && !strings.Contains(found[0].Details, "deeper or longer") {
 				t.Errorf("finding does not give the reason: %+v", found[0])
 			}
 		})
+	}
+}
+
+// Both backends verify the entry by opening its absolute path. A short bind
+// source cannot help if even "/x" and its terminator no longer fit there.
+func TestPlacementReportsRootWithoutRoomForAnEntry(t *testing.T) {
+	dev := unix.Mkdev(8, 2)
+	point := strings.Repeat("/"+strings.Repeat("a", 255), 15)
+	all := []mountEntry{{Dev: dev, Root: "/site", MountPoint: point}}
+	last := point + "/" + strings.Repeat("b", 252)
+	roots := []watchRootMark{{path: last, device: dev}, {path: last + "b", device: dev}}
+	for _, reaches := range []func(mountEntry, string) bool{nil, placementWalkReaches} {
+		alerts := make(chan alert.Finding, 8)
+		fm := placementTestMonitor(alerts)
+		got := fm.reportUncoveredPlacementRoots(all, all, roots, reaches)
+		if !slices.Equal(got, []string{roots[1].path}) {
+			t.Errorf("BPF=%v: got %d uncovered roots, want only the one without room for a child", reaches != nil, len(got))
+		}
+		if found := unresolvedPlacementFindings(t, alerts); len(found) != 1 || !strings.Contains(found[0].Details, "open") {
+			t.Errorf("BPF=%v: missing finding for the absolute path limit", reaches != nil)
+		}
 	}
 }
 

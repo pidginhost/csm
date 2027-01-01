@@ -276,6 +276,28 @@ func TestFIDWithNoMarkableRootLacksSupport(t *testing.T) {
 	}
 }
 
+// A root on a skipped filesystem already has a warning. A path limit must
+// not add a second finding or list the same root twice in status.
+func TestFIDSkippedLongRootReportedOnce(t *testing.T) {
+	alerts := make(chan alert.Finding, 8)
+	fm := placementTestMonitor(alerts)
+	root := strings.Repeat("/"+strings.Repeat("x", 255), 15) + "/" + strings.Repeat("y", 253)
+	all := []mountEntry{
+		{Dev: 1, Root: "/", MountPoint: "/"},
+		{Dev: 2, Root: "/", MountPoint: "/home"},
+	}
+	fm.watchRoots = []watchRootMark{{path: root, device: 1}, {path: "/home", device: 2}}
+	p := newPlacementFID(fm, -1, map[unix.Fsid][]fidMount{{}: {{path: "/home", dev: 2}}})
+	t.Cleanup(func() { bpf.SetUncovered("placement", nil) })
+	p.reportCoverage(all, all[:1])
+	if got := bpf.Uncovered()["placement"]; len(got) != 1 || got[0] != root {
+		t.Errorf("got %d uncovered roots, want only the skipped root", len(got))
+	}
+	if found := unresolvedPlacementFindings(t, alerts); len(found) != 1 || found[0].Severity != alert.Warning {
+		t.Errorf("got %d findings, want only the skipped filesystem warning", len(found))
+	}
+}
+
 // A bind of a configured site over itself below /home shares /home's
 // filesystem and spells the same path; one fanotify record must route it once.
 func TestFIDDeduplicatesSamePathAcrossNestedBindMounts(t *testing.T) {
@@ -353,5 +375,72 @@ func TestFIDDeduplicatesSamePathAcrossNestedBindMounts(t *testing.T) {
 	}
 	if queued := queuedPlacements(t, fm); len(queued) != 1 || queued[0].path != placed {
 		t.Fatalf("queued %+v, want only the replacement at %s", queued, placed)
+	}
+}
+
+// FAN_CREATE covers both ordinary creates and hard links. Another name
+// can appear or disappear between the two stats of the same inode.
+func TestFIDLinkCountChangesBetweenMountLookups(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		remove, settled bool
+	}{
+		{"link added", false, false},
+		{"link removed", true, false},
+		{"close-write before link", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			site := t.TempDir()
+			placed, alias := filepath.Join(site, "placed.php"), filepath.Join(site, "alias")
+			if err := os.WriteFile(placed, []byte("test"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.remove {
+				if err := os.Link(placed, alias); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := placementOf(t, placed, 77)
+			want.Kind = placementLink
+			fm := placementTestMonitor(make(chan alert.Finding, 16))
+			fm.watchRoots = []watchRootMark{{path: site, device: want.Dev}}
+			p := newTestPlacementFID(t, fm)
+			body := dfidNameBody(8, make([]byte, 8), "placed.php")
+			record := fidEventRecord(unix.FAN_CREATE, fidInfoRecord(unix.FAN_EVENT_INFO_TYPE_DFID_NAME, body))
+			p.mounts = map[unix.Fsid][]fidMount{{Val: [2]int32{7, 9}}: {{path: filepath.Dir(site)}, {path: site}}}
+			lookups := 0
+			p.openDir = func(_ int, _ unix.FileHandle, flags int) (int, error) {
+				lookups++
+				if lookups == 2 {
+					if tc.settled {
+						fm.noteClosedWrite(want.Dev, want.Ino, placed)
+					}
+					if tc.remove {
+						if err := os.Remove(alias); err != nil {
+							t.Fatal(err)
+						}
+					} else if err := os.Link(placed, alias); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return unix.Open(site, flags, 0)
+			}
+			p.dispatch(record, want.At)
+			if lookups != 2 {
+				t.Fatalf("got %d mount lookups, want two", lookups)
+			}
+			got := routedPlacements(p)
+			if tc.settled {
+				if len(got) != 0 {
+					t.Errorf("settled entry routed again: %+v", got)
+				}
+			} else if len(got) != 1 || got[0] != want {
+				t.Errorf("got %+v, want one immediate hard link %+v", got, want)
+			}
+			p.expire(want.At.Add(fidCreateSettle))
+			if delayed := routedPlacements(p); len(delayed) != 0 {
+				t.Errorf("same entry also routed after settling: %+v", delayed)
+			}
+		})
 	}
 }

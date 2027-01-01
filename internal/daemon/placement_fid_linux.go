@@ -187,13 +187,15 @@ func (s *createSettler) removeLocked(e *list.Element) *pendingCreate {
 	return p
 }
 
-// settle drops a create whose own close-write analyses the file.
-func (s *createSettler) settle(key createKey, now time.Time) {
+// settle removes a create and reports whether it was still waiting.
+func (s *createSettler) settle(key createKey, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if e, ok := s.pending[key]; ok {
 		s.removeLocked(e).ticket.Finish(now)
+		return true
 	}
+	return false
 }
 
 // expire returns the creates whose window ended without a close-write.
@@ -295,8 +297,8 @@ func startPlacementFID(_ context.Context, fm *FileMonitor) (*placementFID, error
 // filesystem this kernel cannot mark (one Warning), and any root left out of
 // the marked mounts (a High each).
 func (p *placementFID) reportCoverage(all, skipped []mountEntry) {
-	unmarkable := p.fm.reportUnmarkablePlacementRoots(all, skipped, p.roots)
-	uncovered := p.fm.reportUncoveredPlacementRoots(all, append(p.markedMounts(all), skipped...), p.roots, nil)
+	unmarkable, roots := p.fm.reportUnmarkablePlacementRoots(all, skipped, p.roots)
+	uncovered := p.fm.reportUncoveredPlacementRoots(all, p.markedMounts(all), roots, nil)
 	bpf.SetUncovered("placement", append(unmarkable, uncovered...))
 }
 
@@ -485,7 +487,7 @@ func (p *placementFID) dispatch(buf []byte, now time.Time) {
 		}
 		// A bind of a site below its own watch root shows the entry twice. A
 		// file swapped in between the two lookups is another entry.
-		var routed []placementEvent
+		routed := make(map[createKey]placementKind)
 		for _, m := range mounts {
 			ev, ok, err := p.resolve(rec, m, now)
 			if err != nil {
@@ -498,10 +500,20 @@ func (p *placementFID) dispatch(buf []byte, now time.Time) {
 				})
 				continue
 			}
-			if ok && !slices.Contains(routed, ev) {
-				routed = append(routed, ev)
-				p.route(ev, now)
+			if !ok {
+				continue
 			}
+			key := createKey{ev.Dev, ev.Ino, ev.Path}
+			if previous, seen := routed[key]; seen {
+				// The link count can change between stats. Promote a waiting
+				// create to an immediate link unless a close-write or an
+				// overflow already took it out of the settling queue.
+				if previous != placementCreate || ev.Kind != placementLink || !p.creates.settle(key, now) {
+					continue
+				}
+			}
+			routed[key] = ev.Kind
+			p.route(ev, now)
 		}
 	}
 }

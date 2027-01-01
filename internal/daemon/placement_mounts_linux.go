@@ -333,17 +333,21 @@ func (fm *FileMonitor) reportUnresolvedOnDevice(dev uint64, details func() strin
 }
 
 // reportUncoveredPlacementRoots names and returns roots the running backend
-// cannot see: its mounts, through which it turns events into paths, do not
-// show them, or reaches, if set, says it cannot follow names that far.
+// cannot see. Both backends verify entries by opening their absolute paths.
+// The BPF walk has a separate limit on the filesystem side of a bind.
 func (fm *FileMonitor) reportUncoveredPlacementRoots(all, mounts []mountEntry, roots []watchRootMark, reaches func(mountEntry, string) bool) []string {
 	var uncovered []string
 	for _, r := range roots {
 		reason := "Realtime protection resolves placements on this filesystem through a mount that does not show this watch root, so it cannot match them to this location."
 		if i := placementVisibleMount(all, r); i >= 0 && slices.Contains(mounts, all[i]) {
-			if reaches == nil || reaches(all[i], r.path) {
+			switch {
+			case len(r.path)+len("/x") >= unix.PathMax:
+				reason = "The watch root path is too long to open any entry under it."
+			case reaches != nil && !reaches(all[i], r.path):
+				reason = "On its filesystem this watch root is deeper or longer than realtime protection follows."
+			default:
 				continue
 			}
-			reason = "On its filesystem this watch root is deeper or longer than realtime protection follows."
 		}
 		uncovered = append(uncovered, r.path)
 		path := checks.EscapeSiteText(r.path)
@@ -368,16 +372,22 @@ func placementWalkReaches(m mountEntry, root string) bool {
 
 // reportUnmarkablePlacementRoots raises one Warning per start for the roots
 // whose filesystem this kernel cannot watch for placements, a kernel limit
-// and not a fault, and returns them.
-func (fm *FileMonitor) reportUnmarkablePlacementRoots(all, skipped []mountEntry, watched []watchRootMark) []string {
+// and not a fault. Only the remaining roots need a coverage check.
+func (fm *FileMonitor) reportUnmarkablePlacementRoots(all, skipped []mountEntry, watched []watchRootMark) ([]string, []watchRootMark) {
+	if len(skipped) == 0 {
+		return nil, watched
+	}
 	var roots []string
+	var remaining []watchRootMark
 	for _, r := range watched {
 		if i := placementVisibleMount(all, r); i >= 0 && slices.Contains(skipped, all[i]) {
 			roots = append(roots, r.path)
+		} else {
+			remaining = append(remaining, r)
 		}
 	}
 	if len(roots) == 0 {
-		return nil
+		return nil, watched
 	}
 	names := checks.EscapeSiteText(strings.Join(roots, ", "))
 	csmlog.Warn("placement: kernel cannot watch these roots for moved or linked files", "roots", names)
@@ -388,7 +398,7 @@ func (fm *FileMonitor) reportUnmarkablePlacementRoots(all, skipped []mountEntry,
 	fm.sendAlert(alert.Warning, placementUnresolvedCheck,
 		fmt.Sprintf("Realtime protection cannot see files moved or linked into %d %s on this kernel", len(roots), noun),
 		fmt.Sprintf("This kernel cannot report renames and hard links on the filesystems of: %s. Files moved or linked there are checked by the deep scan.", names))
-	return roots
+	return roots, remaining
 }
 
 func deviceName(dev uint64) string {

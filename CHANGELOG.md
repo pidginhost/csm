@@ -121,6 +121,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 #### Malware scans and findings
 
+- CSM reports watch folders whose paths are too long to open any file inside.
+- Realtime protection no longer checks the same file twice when its hard link count changes during a lookup.
 - CSM no longer raises critical malware alerts for the public PHP developer tools PHPStan, ApiGen and Deployer.
 - CSM quarantines fewer clean large PHP files whose strings or page text near the end only look like a web shell.
 - CSM no longer quarantines plugins just for checking a callback or letting visitors choose between fixed commands.

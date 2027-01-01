@@ -107,3 +107,23 @@ func TestUnsupportedReadsAsItsReason(t *testing.T) {
 		t.Fatalf("Error() = %q, want %q", got, reason)
 	}
 }
+
+func TestUncoveredIsNilAfterLastRootClears(t *testing.T) {
+	const feature = "test_coverage"
+	t.Cleanup(func() { SetUncovered(feature, nil) })
+	roots := []string{"/home"}
+	SetUncovered(feature, roots)
+	roots[0] = "/tmp"
+	snapshot := Uncovered()
+	if got := snapshot[feature]; len(got) != 1 || got[0] != "/home" {
+		t.Fatalf("stored roots changed with input: %v", got)
+	}
+	snapshot[feature][0] = "/tmp"
+	if got := Uncovered()[feature]; len(got) != 1 || got[0] != "/home" {
+		t.Fatalf("stored roots changed with snapshot: %v", got)
+	}
+	SetUncovered(feature, nil)
+	if got := Uncovered(); got != nil {
+		t.Fatalf("cleared coverage = %#v, want nil", got)
+	}
+}
