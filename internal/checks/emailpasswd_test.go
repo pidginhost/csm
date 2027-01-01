@@ -8,10 +8,19 @@ import (
 	"testing"
 )
 
+// pinCurrentYear keeps expected candidates valid in every calendar year.
+func pinCurrentYear(t *testing.T, year int) {
+	t.Helper()
+	previous := currentYear
+	currentYear = func() int { return year }
+	t.Cleanup(func() { currentYear = previous })
+}
+
 func TestGenerateCandidates_BasicPatterns(t *testing.T) {
+	pinCurrentYear(t, 2026)
 	candidates := generateCandidates("john", "example.com")
 
-	// Should contain year variants (current year is 2026 based on currentYear)
+	// Should contain year variants: the current year and two on each side
 	assertContains(t, candidates, "john2024")
 	assertContains(t, candidates, "john2025")
 	assertContains(t, candidates, "john2026")
@@ -35,6 +44,7 @@ func TestGenerateCandidates_BasicPatterns(t *testing.T) {
 }
 
 func TestGenerateCandidates_AdminExampleCorp(t *testing.T) {
+	pinCurrentYear(t, 2026)
 	candidates := generateCandidates("admin", "examplecorp.test")
 
 	assertContains(t, candidates, "admin2026")
@@ -57,6 +67,7 @@ func TestGenerateCandidates_AdminExampleCorp(t *testing.T) {
 }
 
 func TestGenerateCandidates_ShortUsername(t *testing.T) {
+	pinCurrentYear(t, 2026)
 	candidates := generateCandidates("ab", "x.com")
 
 	// "ab" alone is too short (< 6), but "ab2026" is 6 chars -- should be included
@@ -84,6 +95,7 @@ func TestGenerateCandidates_NoDuplicates(t *testing.T) {
 }
 
 func TestGenerateCandidates_SubdomainDomain(t *testing.T) {
+	pinCurrentYear(t, 2026)
 	candidates := generateCandidates("info", "my-company.co.uk")
 
 	// Domain first label is "my-company"

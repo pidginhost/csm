@@ -120,6 +120,7 @@ func TestCheckEmailPasswordsForceAllOverridesThrottle(t *testing.T) {
 }
 
 func TestCheckEmailPasswordsHeuristicMatchEmitsCritical(t *testing.T) {
+	pinCurrentYear(t, 2026)
 	withTestStore(t)
 
 	shadowContent := "alice:{PLAIN}alice2026\n"
