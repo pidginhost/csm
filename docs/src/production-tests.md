@@ -25,9 +25,11 @@ Then run the [rule scan timing checks](development.md#rule-scan-time-budget) on 
 
 Each gate writes four things under `production-results/`: the selected test inventory, Go JSON test events, engine versions, and the commit ID.
 
-The inventory comes from `go list` and the selected Go test files across all packages. A newly added package or tagged test is included automatically.
+The inventory uses `go list` with the same build tags and race detector as the test run. It includes new packages, tagged tests, fuzz targets and examples with expected output.
 
-Verification rejects missing tests, package failures, and skipped required regressions. Other environment skips remain visible in the JSON events. These are not kernel coverage.
+With at least three package slots, the production job runs `internal/checks` in two parts. Each part uses one slot. The inventory records both expected runs so the gate and release summary can detect a missing part even when the remaining events look complete.
+
+Each part must start and finish. Verification rejects missing or repeated tests, package failures and skipped required regressions. Other environment skips remain visible in the JSON events. These are not kernel coverage.
 
 Each release publishes the results and test counts of both gates in its [test summary](development.md#published-test-results).
 

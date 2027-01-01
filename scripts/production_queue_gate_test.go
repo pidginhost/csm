@@ -135,22 +135,49 @@ func TestProductionRunnerSplitsChecks(t *testing.T) {
 		runs                 int
 	}{
 		{name: "two parts", parallel: "3", runs: 2},
+		{name: "CI package cap", parallel: "8", runs: 2},
 		{name: "too few slots for parts", parallel: "2", runs: 1},
+		{name: "invalid package cap", parallel: "2+1", fail: "CSM_TEST_PARALLEL_PACKAGES"},
 		{name: "first part fails", parallel: "3", fail: "TestPHPCase"},
 		{name: "second part fails", parallel: "3", fail: "TestOther"},
 		{name: "other package fails", parallel: "3", fail: "TestBaseline"},
+		{name: "first part cut", parallel: "3", fail: "INCOMPLETE"},
+		{name: "worker killed after output", parallel: "3", fail: "checks-1.jsonl: go test exited with status 137"},
+		{name: "second part absent", parallel: "3", fail: "selected test was not completed"},
+		{name: "missing boundary", parallel: "3", fail: "expected 2 package runs"},
+		{name: "missing fuzz target", parallel: "3", fail: "FuzzPHPSeed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := queueRunnerFixture(t, toolDir, string(runner), "portable", tc.name)
+			const size = "production-results/portable/tests.jsonl.size"
+			if tc.name == "worker killed after output" {
+				queueRunnerWrite(t, root, size, "123\n", 0o600)
+			}
+			if tc.name == "CI package cap" {
+				queueRunnerWrite(t, root, "tools/internal/checks/nested_test.go", "package checks\nimport \"testing\"\nfunc TestNested(t *testing.T) {}\n", 0o600)
+				queueRunnerWrite(t, root, "internal/raceonly/race_test.go", "//go:build race\n\npackage raceonly\nimport \"testing\"\nfunc TestRaceOnly(t *testing.T) {}\n", 0o600)
+			}
 			command := exec.Command("bash", filepath.Join(root, "scripts", "production-tests.sh"), "portable")
 			command.Env = append(os.Environ(),
 				"PATH="+filepath.Join(root, "bin")+":"+os.Getenv("PATH"),
 				"CSM_QUEUE_FIXTURE_GO="+goBinary,
 				"CSM_QUEUE_FIXTURE_TOOLS="+toolDir,
+				"CSM_QUEUE_FIXTURE_SCENARIO="+tc.name,
 				"CSM_QUEUE_FIXTURE_FAIL="+tc.fail,
 				"CSM_TEST_PARALLEL_PACKAGES="+tc.parallel,
 				"GOWORK=off")
+			if tc.name == "two parts" {
+				command.Env = append(command.Env, "GOFLAGS=-run=TestPHPCase")
+			}
 			output, runErr := command.CombinedOutput()
+			if tc.name == "worker killed after output" {
+				if command.ProcessState.ExitCode() != 137 {
+					t.Errorf("lost worker exit status: %v\n%s", runErr, output)
+				}
+				if _, err := os.Stat(filepath.Join(root, size)); !os.IsNotExist(err) {
+					t.Errorf("previous run's size record survived: %v", err)
+				}
+			}
 			if tc.fail != "" {
 				if runErr == nil || !strings.Contains(string(output), tc.fail) {
 					t.Fatalf("failure of %s not reported: %v\n%s", tc.fail, runErr, output)
@@ -159,6 +186,18 @@ func TestProductionRunnerSplitsChecks(t *testing.T) {
 			}
 			if runErr != nil {
 				t.Fatalf("runner failed: %v\n%s", runErr, output)
+			}
+			if tc.runs == 2 {
+				rest := "1"
+				if tc.parallel == "8" {
+					rest = "6"
+				}
+				for part, slots := range map[string]string{"first": "1", "second": "1", "rest": rest} {
+					args, err := os.ReadFile(filepath.Join(root, part+".args"))
+					if err != nil || !strings.Contains(string(args), " -p="+slots+" ") {
+						t.Errorf("%s must use %s package slots, args = %s, error = %v", part, slots, args, err)
+					}
+				}
 			}
 			data, err := os.ReadFile(filepath.Join(root, "production-results/portable/tests.jsonl"))
 			if err != nil {
@@ -170,11 +209,14 @@ func TestProductionRunnerSplitsChecks(t *testing.T) {
 				if err := json.Unmarshal([]byte(line), &event); err != nil {
 					t.Fatal(err)
 				}
-				if event.Action == "pass" && event.Package == pkg {
+				if event.Action == "pass" && (event.Package == pkg || event.Test == "TestNested" || event.Test == "TestRaceOnly") {
 					passed[event.Test]++
 				}
 			}
 			want := map[string]int{"": tc.runs, "TestPHPCase": 1, "TestRunnerCase": 1, "TestOther": 1, "FuzzPHPSeed": 1, "FuzzPHPSeed/seed#0": 1, "ExamplePrint": 1}
+			if tc.name == "CI package cap" {
+				want["TestNested"], want["TestRaceOnly"] = 1, 1
+			}
 			if !maps.Equal(passed, want) {
 				t.Fatalf("completed = %v, want %v", passed, want)
 			}
@@ -225,6 +267,21 @@ if [[ "$1" == run && ( "$2" == ./scripts/queuegate || "$2" == ./scripts/testgate
   tool=${2##*/}
   shift 2
   exec "$CSM_QUEUE_FIXTURE_TOOLS/$tool" "$@"
+fi
+if [[ "$1" == test ]]; then
+  case " $* " in
+    *" -skip "*) part=second ;;
+    *" github.com/pidginhost/csm/internal/checks "*) part=first ;;
+    *) part=rest ;;
+  esac
+  printf ' %s \n' "$*" > "$part.args"
+  case "$part/$CSM_QUEUE_FIXTURE_SCENARIO" in
+    "first/worker killed after output") "$CSM_QUEUE_FIXTURE_GO" "$@"; exit 137 ;;
+    "first/first part cut"|"first/missing boundary") "$CSM_QUEUE_FIXTURE_GO" "$@" | sed '$d'; exit ;;
+    "second/missing boundary") "$CSM_QUEUE_FIXTURE_GO" "$@" | sed '1d'; exit ;;
+    "second/second part absent") exit 0 ;;
+    "second/missing fuzz target") "$CSM_QUEUE_FIXTURE_GO" "$@" | grep -v FuzzPHPSeed; exit ;;
+  esac
 fi
 exec "$CSM_QUEUE_FIXTURE_GO" "$@"
 `, 0o700)

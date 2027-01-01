@@ -10,17 +10,21 @@ import (
 
 func TestVerifyRejectsMissingSkippedAndFailedRequiredTests(t *testing.T) {
 	inventory := []testID{{Package: "pkg", Name: "TestRequired"}}
+	completed := func(pkg, action string) string {
+		return strings.ReplaceAll(events(pkg, action), "TestA", "TestRequired")
+	}
+	good := completed("pkg", "pass")
 	for _, tc := range []struct {
 		name, events string
 		wantErr      bool
 	}{
-		{"pass", `{"Package":"pkg","Test":"TestRequired","Action":"pass"}` + "\n" + `{"Package":"pkg","Action":"pass"}`, false},
+		{"pass", good, false},
 		{"empty", "", true},
-		{"skip", `{"Package":"pkg","Test":"TestRequired","Action":"skip"}` + "\n" + `{"Package":"pkg","Action":"pass"}`, true},
-		{"failed", `{"Package":"pkg","Test":"TestRequired","Action":"fail"}` + "\n" + `{"Package":"pkg","Action":"fail"}`, true},
-		{"package_missing", `{"Package":"pkg","Test":"TestRequired","Action":"pass"}`, true},
+		{"skip", completed("pkg", "skip"), true},
+		{"failed", completed("pkg", "fail"), true},
+		{"package_missing", strings.TrimSuffix(good, `{"Action":"pass","Package":"pkg"}`+"\n"), true},
 		{"invalid", "not JSON", true},
-		{"unselected", `{"Package":"different","Test":"TestRequired","Action":"pass"}` + "\n" + `{"Package":"different","Action":"pass"}`, true},
+		{"unselected", completed("different", "pass"), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := verify(inventory, inventory, strings.NewReader(tc.events))
@@ -32,10 +36,81 @@ func TestVerifyRejectsMissingSkippedAndFailedRequiredTests(t *testing.T) {
 }
 
 func TestVerifyRequiresEverySelectedTest(t *testing.T) {
-	events := `{"Package":"pkg","Test":"TestFirst","Action":"pass"}` + "\n" + `{"Package":"pkg","Action":"pass"}`
+	events := strings.ReplaceAll(events("pkg", "pass"), "TestA", "TestFirst")
 	inventory := []testID{{Package: "pkg", Name: "TestFirst"}, {Package: "pkg", Name: "TestNew"}}
 	if err := verify(inventory, nil, strings.NewReader(events)); err == nil {
 		t.Fatal("new test omitted from execution was accepted")
+	}
+}
+
+func TestVerifyRequiresCompleteDisjointParts(t *testing.T) {
+	first := events("pkg", "pass")
+	second := strings.ReplaceAll(first, "TestA", "TestB")
+	other := events("other", "pass")
+	withoutResult := func(part string) string {
+		return part[:strings.LastIndex(strings.TrimSpace(part), "\n")+1]
+	}
+	selected := []testID{{Package: "pkg", Name: "TestA"}, {Package: "pkg", Name: "TestB"}}
+	if err := verify(selected, selected, strings.NewReader(first+other+second)); err != nil {
+		t.Fatal(err)
+	}
+	for name, stream := range map[string]string{
+		"first never started":  other + second,
+		"second never started": first + other,
+		"first cut":            withoutResult(first) + other + second,
+		"second cut":           first + other + withoutResult(second),
+		"missing start":        first + strings.SplitN(second, "\n", 2)[1],
+		"partial last line":    first + strings.TrimSpace(second),
+		"unfinished subtest":   first + strings.Replace(second, `{"Action":"pass","Package":"pkg","Test":"TestB/private-sample-case"}`+"\n", "", 1),
+		"skipped then passed":  events("pkg", "skip") + second + first,
+		"repeated result":      first + second + `{"Action":"pass","Package":"pkg","Test":"TestB"}` + "\n",
+		"build failed":         first + `{"Action":"build-fail","ImportPath":"other"}` + "\n" + second,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := verify(selected, selected, strings.NewReader(stream)); err == nil {
+				t.Fatal("invalid execution evidence was accepted")
+			}
+		})
+	}
+}
+
+func TestInventoryIncludesFuzzTargetsAndRunnableExamples(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.WriteFile("go.mod", []byte("module example.test/parts\n\ngo 1.26.7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const src = `package parts_test
+import ("fmt"; "testing")
+func TestPHP(t *testing.T) {}
+func FuzzPHP(f *testing.F) { f.Add("seed"); f.Fuzz(func(*testing.T, string) {}) }
+func Fuzzhelper() {}
+func Example() {
+	fmt.Println("example")
+	// Output: example
+}
+func Example_empty() {
+	// Output:
+}
+func Example_documentation() {}
+`
+	if err := os.WriteFile("parts_test.go", []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const raceTest = "//go:build race\n\npackage parts_test\nimport \"testing\"\nfunc TestRaceOnly(t *testing.T) {}\n"
+	if err := os.WriteFile("race_test.go", []byte(raceTest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := inventory("", ".", []string{"./..."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, test := range got {
+		names = append(names, test.Name)
+	}
+	if want := []string{"Example", "Example_empty", "FuzzPHP", "TestPHP", "TestRaceOnly"}; !reflect.DeepEqual(names, want) {
+		t.Fatalf("inventory = %v, want %v", names, want)
 	}
 }
 

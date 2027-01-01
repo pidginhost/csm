@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -93,6 +94,7 @@ func readReport(dir, name string) ([]byte, error) {
 // A package may run in parts. Its test names stay, so no test counts twice.
 type testRun struct {
 	done      bool
+	parts     int
 	tests     map[string]string
 	open      int
 	subFailed bool
@@ -136,9 +138,12 @@ func (r *testRun) record(test, action string) error {
 	return nil
 }
 
-func countEvents(events io.Reader) (counts, error) {
+// A test result belongs to the package run that started it. Both the gate and
+// the release summary must see that run finish before accepting another part.
+type packageRuns map[string]*testRun
+
+func (packages packageRuns) read(events io.Reader) (counts, error) {
 	var total counts
-	packages := make(map[string]*testRun)
 	reader := bufio.NewReader(events)
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -164,9 +169,13 @@ func countEvents(events io.Reader) (counts, error) {
 		idle := run == nil || run.done
 		switch {
 		case e.Action == "start" && idle && e.Test == "":
-			next := &testRun{}
+			next := &testRun{parts: 1}
 			if run != nil {
+				if len(run.tests) == 0 {
+					return counts{}, errors.New("empty package part")
+				}
 				next.tests = run.tests
+				next.parts += run.parts
 			}
 			packages[e.Package] = next
 		case e.Action == failed && e.Test == "" && idle:
@@ -191,6 +200,11 @@ func countEvents(events io.Reader) (counts, error) {
 			if e.Action != failed && (run.open != 0 || run.subFailed) {
 				return counts{}, errors.New("unfinished test")
 			}
+			// A single package can have no matching tests. Every part of
+			// a split package must contribute its own top-level results.
+			if run.parts > 1 && run.counts == (counts{}) {
+				return counts{}, errors.New("empty package part")
+			}
 			total.passed += run.counts.passed
 			total.skipped += run.counts.skipped
 			total.failed += run.counts.failed
@@ -204,10 +218,15 @@ func countEvents(events io.Reader) (counts, error) {
 			return counts{}, errors.New("a package has no result")
 		}
 	}
-	if total.passed == 0 && total.failed == 0 {
+	return total, nil
+}
+
+func countEvents(events io.Reader) (counts, error) {
+	total, err := make(packageRuns).read(events)
+	if err == nil && total.passed == 0 && total.failed == 0 {
 		return counts{}, errors.New("no test passed")
 	}
-	return total, nil
+	return total, err
 }
 
 func (c counts) verdict() string {
@@ -576,6 +595,30 @@ const failureLines = 200
 func printFailures(events io.Reader, log io.Writer) error {
 	type source struct{ pkg, test string }
 	output := make(map[source][]string)
+	running := make(map[string]map[string]bool)
+	report := func(key source, reason string) error {
+		_, err := io.WriteString(log, strings.Join(output[key], ""))
+		delete(output, key)
+		if err == nil && reason != "" {
+			_, err = fmt.Fprintln(log, strings.TrimSpace(reason+" "+key.pkg+" "+key.test))
+		}
+		return err
+	}
+	// A killed test may have only a package failure, or no final event at
+	// all. Report it before the next part reuses the same package name.
+	unfinished := func(pkg string, cut bool) error {
+		tests := running[pkg]
+		if cut && (len(tests) == 0 || len(output[source{pkg, ""}]) != 0) {
+			tests[""] = true
+		}
+		for _, test := range slices.Sorted(maps.Keys(tests)) {
+			if err := report(source{pkg, test}, "INCOMPLETE"); err != nil {
+				return err
+			}
+		}
+		delete(running, pkg)
+		return nil
+	}
 	reader := bufio.NewReader(events)
 	for {
 		raw, readErr := reader.ReadBytes('\n')
@@ -589,23 +632,44 @@ func printFailures(events io.Reader, log io.Writer) error {
 		default:
 			key := source{event.Package + event.ImportPath, event.Test}
 			switch event.Action {
+			case "start":
+				if running[key.pkg] != nil {
+					err = unfinished(key.pkg, true)
+				}
+				running[key.pkg] = make(map[string]bool)
+			case "run":
+				if tests := running[key.pkg]; tests != nil {
+					tests[key.test] = true
+				}
 			case "output", "build-output":
 				output[key] = append(output[key], event.Output)
 				output[key] = output[key][max(0, len(output[key])-failureLines):]
-			case "fail", "build-fail":
-				_, err = io.WriteString(log, strings.Join(output[key], ""))
-				if err == nil && event.Action == "fail" {
-					_, err = fmt.Fprintln(log, strings.TrimSpace("FAILED "+key.pkg+" "+key.test))
+			case "build-fail":
+				err = report(key, "")
+			case "pass", "skip", "fail":
+				if key.test == "" {
+					if finishErr := unfinished(key.pkg, false); finishErr != nil {
+						return finishErr
+					}
+				} else {
+					delete(running[key.pkg], key.test)
 				}
-				delete(output, key)
-			case "pass", "skip":
-				delete(output, key)
+				if event.Action == "fail" {
+					err = report(key, "FAILED")
+				} else {
+					delete(output, key)
+				}
 			}
 		}
 		if err != nil {
 			return err
 		}
 		if errors.Is(readErr, io.EOF) {
+			for _, pkg := range slices.Sorted(maps.Keys(running)) {
+				if err := unfinished(pkg, true); err != nil {
+					return err
+				}
+			}
 			return nil
 		}
 		if readErr != nil {
