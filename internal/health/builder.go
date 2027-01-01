@@ -94,6 +94,7 @@ func Build(p Provider, version string, capabilities []string) Snapshot {
 		BinaryHash:             p.BinaryHash(),
 		Capabilities:           caps,
 		Backends:               bpf.ActiveKinds(),
+		BackendsUncovered:      bpf.Uncovered(),
 		KernelMitigations:      kmitigation.Statuses(),
 		DryRunBlocks:           p.DryRunBlocksCount(),
 		Automation:             p.AutomationStatus(),

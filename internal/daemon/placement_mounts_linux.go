@@ -118,13 +118,16 @@ func resolveWatchRootLinks(roots []watchRootMark) ([]watchRootMark, error) {
 	return resolved, nil
 }
 
-// placementMounts picks every whole-superblock mount holding a watch root.
+// placementMounts picks the mount showing each watch root, whether it shows
+// the whole superblock or one directory: systemd binds every ReadWritePaths
+// entry of the unit over itself, so /home on the root disk is such a bind.
 // Even on one device, admission and child mounts depend on the mount path.
+// The fanotify backend needs the same mount, so it covers no further root.
 func placementMounts(all []mountEntry, roots []watchRootMark) []mountEntry {
 	var picked []mountEntry
 	seen := make(map[mountEntry]bool)
 	for _, r := range roots {
-		best := placementRootMount(all, r)
+		best := placementVisibleMount(all, r)
 		if best >= 0 && !seen[all[best]] {
 			seen[all[best]] = true
 			picked = append(picked, all[best])
@@ -133,19 +136,10 @@ func placementMounts(all []mountEntry, roots []watchRootMark) []mountEntry {
 	return picked
 }
 
-// A deeper mount hides its ancestors even when it shows a different device
-// or a subdirectory of the same filesystem. Filtering those mounts first
-// would incorrectly treat a hidden whole-filesystem mount as usable.
-func placementRootMount(all []mountEntry, root watchRootMark) int {
-	best := placementVisibleMount(all, root)
-	if best < 0 || all[best].Root != "/" {
-		return -1
-	}
-	return best
-}
-
 // placementVisibleMount returns the mount that shows root, if it is on the
-// root's recorded device.
+// root's recorded device. A deeper mount hides its ancestors even when it
+// shows a different device, so the device is checked last: filtering on it
+// first would treat a hidden mount as usable.
 func placementVisibleMount(all []mountEntry, root watchRootMark) int {
 	best := visibleMount(all, root.path)
 	if best < 0 || all[best].Dev != root.device {
@@ -211,47 +205,52 @@ func (idx placementRootIndex) contains(path string, isDir bool) bool {
 	}
 }
 
-// resolvePlacementPath joins leaf-first names under the whole-superblock
-// mount of dev. Bind mounts of a subdirectory (a CageFS cage) share dev but
-// show only part of the tree, so they cannot place a superblock-rooted path.
-func resolvePlacementPath(dev uint64, leafFirst []string, mounts []mountEntry) (string, bool) {
+// resolvePlacementPaths returns every distinct path at which mounts show the
+// entry whose leaf-first names lead up to the superblock root of dev. A mount
+// of a subdirectory shows only names below its root.
+func resolvePlacementPaths(dev uint64, leafFirst []string, mounts []mountEntry) []string {
 	if len(leafFirst) == 0 {
-		return "", false
+		return nil
 	}
+	names := slices.Clone(leafFirst)
+	slices.Reverse(names)
+	inner := "/" + strings.Join(names, "/")
+	var paths []string
 	for _, m := range mounts {
-		if m.Dev != dev || m.Root != "/" {
+		if m.Dev != dev || !pathWithin(inner, m.Root) {
 			continue
 		}
-		parts := make([]string, 0, len(leafFirst)+1)
-		parts = append(parts, m.MountPoint)
-		for i := len(leafFirst) - 1; i >= 0; i-- {
-			parts = append(parts, leafFirst[i])
+		path := filepath.Join(m.MountPoint, strings.TrimPrefix(inner, m.Root))
+		if !slices.Contains(paths, path) {
+			paths = append(paths, path)
 		}
-		return filepath.Join(parts...), true
 	}
-	return "", false
+	return paths
 }
 
 const placementUnresolvedCheck = "placement_unresolved_realtime"
 
-// placementFromRaw turns a kernel record into the event handlePlacement
-// takes. A record whose path cannot be rebuilt is reported, not dropped
-// silently: nesting deeper than the kernel walk would otherwise hide a file.
-func (fm *FileMonitor) placementFromRaw(raw PlacementRawEvent, mounts []mountEntry, at time.Time) (placementEvent, bool) {
+// placementFromRaw turns a kernel record into one event for each watched
+// mount that shows it; none when it landed outside them all, which the
+// per-device kernel filter cannot tell. A record whose path cannot be rebuilt
+// is reported and returns false: nesting deeper than the kernel walk would
+// otherwise hide a file.
+func (fm *FileMonitor) placementFromRaw(raw PlacementRawEvent, mounts []mountEntry, at time.Time) ([]placementEvent, bool) {
 	dev := userDeviceID(raw.Dev)
-	path, ok := "", false
-	if !raw.Truncated {
-		path, ok = resolvePlacementPath(dev, raw.Components, mounts)
-	}
-	if !ok {
+	known := slices.ContainsFunc(mounts, func(m mountEntry) bool { return m.Dev == dev })
+	if raw.Truncated || len(raw.Components) == 0 || !known {
 		fm.reportUnresolvedPlacement(dev, raw)
-		return placementEvent{}, false
+		return nil, false
 	}
-	return placementEvent{
-		Path: path, Dev: dev, Ino: raw.Ino, IsDir: raw.IsDir,
-		PID:  int32(raw.PID), // #nosec G115 -- kernel pids fit in pid_t
-		Kind: placementKind(raw.Kind), At: at,
-	}, true
+	var events []placementEvent
+	for _, path := range resolvePlacementPaths(dev, raw.Components, mounts) {
+		events = append(events, placementEvent{
+			Path: path, Dev: dev, Ino: raw.Ino, IsDir: raw.IsDir,
+			PID:  int32(raw.PID), // #nosec G115 -- kernel pids fit in pid_t
+			Kind: placementKind(raw.Kind), At: at,
+		})
+	}
+	return events, true
 }
 
 func (fm *FileMonitor) reportUnresolvedPlacement(dev uint64, raw PlacementRawEvent) {
@@ -261,7 +260,7 @@ func (fm *FileMonitor) reportUnresolvedPlacement(dev uint64, raw PlacementRawEve
 		for i := len(raw.Components) - 1; i >= 0; i-- {
 			names = append(names, raw.Components[i])
 		}
-		reason := "the filesystem has no whole mount to resolve the path under"
+		reason := "no watched mount shows that filesystem"
 		if raw.Truncated {
 			reason = "the path is deeper or longer than realtime protection follows"
 		}
@@ -285,24 +284,27 @@ func (fm *FileMonitor) reportUnresolvedOnDevice(dev uint64, details func() strin
 	}, "dev "+device)
 }
 
-// reportUncoveredPlacementRoots names roots that the running backend's
-// mounts, through which it turns events into paths, do not show.
-func (fm *FileMonitor) reportUncoveredPlacementRoots(all, mounts []mountEntry, roots []watchRootMark) {
+// reportUncoveredPlacementRoots names and returns roots that the running
+// backend's mounts, through which it turns events into paths, do not show.
+func (fm *FileMonitor) reportUncoveredPlacementRoots(all, mounts []mountEntry, roots []watchRootMark) []string {
+	var uncovered []string
 	for _, r := range roots {
 		if i := visibleMount(all, r.path); i >= 0 && slices.Contains(mounts, all[i]) {
 			continue
 		}
+		uncovered = append(uncovered, r.path)
 		csmlog.Warn("placement: watch root is not visible through the placement mounts", "root", r.path, "device", deviceName(r.device))
 		fm.sendAlert(alert.High, placementUnresolvedCheck,
 			fmt.Sprintf("Realtime protection cannot see files moved or linked into %s (device %s)", r.path, deviceName(r.device)),
 			"Realtime protection resolves placements on this filesystem through a mount that does not show this watch root, so it cannot match them to this location. The deep scan covers them.")
 	}
+	return uncovered
 }
 
 // reportUnmarkablePlacementRoots raises one Warning per start for the roots
-// whose filesystem this kernel cannot watch for placements: a kernel limit,
-// not a fault.
-func (fm *FileMonitor) reportUnmarkablePlacementRoots(all, skipped []mountEntry, watched []watchRootMark) {
+// whose filesystem this kernel cannot watch for placements, a kernel limit
+// and not a fault, and returns them.
+func (fm *FileMonitor) reportUnmarkablePlacementRoots(all, skipped []mountEntry, watched []watchRootMark) []string {
 	var roots []string
 	for _, r := range watched {
 		if i := placementVisibleMount(all, r); i >= 0 && slices.Contains(skipped, all[i]) {
@@ -310,7 +312,7 @@ func (fm *FileMonitor) reportUnmarkablePlacementRoots(all, skipped []mountEntry,
 		}
 	}
 	if len(roots) == 0 {
-		return
+		return nil
 	}
 	csmlog.Warn("placement: kernel cannot watch these roots for moved or linked files", "roots", strings.Join(roots, ", "))
 	noun := "watch roots"
@@ -320,6 +322,7 @@ func (fm *FileMonitor) reportUnmarkablePlacementRoots(all, skipped []mountEntry,
 	fm.sendAlert(alert.Warning, placementUnresolvedCheck,
 		fmt.Sprintf("Realtime protection cannot see files moved or linked into %d %s on this kernel", len(roots), noun),
 		fmt.Sprintf("This kernel cannot report renames and hard links on the filesystems of: %s. Files moved or linked there are checked by the deep scan.", strings.Join(roots, ", ")))
+	return roots
 }
 
 func deviceName(dev uint64) string {

@@ -11,6 +11,8 @@ package bpf
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"sync"
 
 	"github.com/pidginhost/csm/internal/metrics"
@@ -63,6 +65,7 @@ var (
 
 	activeMu    sync.RWMutex
 	activeKinds map[string]string
+	uncovered   map[string][]string
 )
 
 // MetricFor returns the shared csm_bpf_backend gauge. The feature argument
@@ -114,6 +117,32 @@ func ActiveKinds() map[string]string {
 		if kind != "" {
 			out[feature] = kind
 		}
+	}
+	return out
+}
+
+// SetUncovered records the watch roots feature's running backend cannot see,
+// replacing an earlier list. An empty list means it covers them all.
+func SetUncovered(feature string, roots []string) {
+	activeMu.Lock()
+	defer activeMu.Unlock()
+	if len(roots) == 0 {
+		delete(uncovered, feature)
+		return
+	}
+	if uncovered == nil {
+		uncovered = make(map[string][]string)
+	}
+	uncovered[feature] = slices.Clone(roots)
+}
+
+// Uncovered returns a copy of every list SetUncovered holds.
+func Uncovered() map[string][]string {
+	activeMu.RLock()
+	defer activeMu.RUnlock()
+	out := maps.Clone(uncovered)
+	for feature, roots := range out {
+		out[feature] = slices.Clone(roots)
 	}
 	return out
 }

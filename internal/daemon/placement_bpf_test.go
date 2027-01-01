@@ -132,6 +132,28 @@ func TestPlacementBPFChecksEveryWholeMount(t *testing.T) {
 	}
 }
 
+// With sites on the root disk the filter passes every rename on that disk.
+// One the watched mounts do not show costs neither a worker nor a loss count.
+func TestPlacementBPFIgnoresPlacementsOutsideItsMounts(t *testing.T) {
+	p, _, alerts := startFakePlacementBackend(t, 4, func(placementEvent) {})
+	p.mounts = []mountEntry{{Dev: unix.Mkdev(259, 3), Root: "/home", MountPoint: "/home"}}
+	raw := placedRaw("")
+	raw.Components = []string{"ibdata1", "mysql", "lib", "var"}
+	if got := p.resolve(raw); len(got) != 0 {
+		t.Errorf("placement outside the mounts handled as %+v", got)
+	}
+	raw.Components = []string{"x.php", "user", "home"}
+	if got := p.resolve(raw); len(got) != 1 || got[0].Path != "/home/user/x.php" {
+		t.Errorf("placement inside the mount handled as %+v", got)
+	}
+	if lost := p.QueueStatuses(time.Now())["unresolved"].DroppedTotal; lost != 0 {
+		t.Errorf("%d placements outside the mounts counted as unresolved", lost)
+	}
+	if found := unresolvedPlacementFindings(t, alerts); len(found) != 0 {
+		t.Errorf("placement outside the mounts reported: %+v", found)
+	}
+}
+
 // A rename flood must not grow goroutines or stall the ring reader: at most
 // placementWorkers handlers run, the queue holds its capacity, and the rest
 // is dropped and counted.

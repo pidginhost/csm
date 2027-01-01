@@ -35,6 +35,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now checks the address of a served WordPress site even when an unused copy shares its database.
 - Sensitive file alerts keep the right file name and writer through replacements, swaps and link changes, and tell control panel changes from others.
 - CSM reports users' own crontab edits at the next refresh and identifies who changed other sensitive files at the same time.
+- Realtime protection now checks files moved or linked into sites and temporary folders on the root disk, and `csm doctor` lists folders it cannot watch.
 
 #### PHP Shield
 

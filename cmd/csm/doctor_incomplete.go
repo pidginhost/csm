@@ -27,6 +27,19 @@ func incompleteDoctorCheck(runs map[string]int) DoctorCheck {
 
 const maxDoctorUnreadSites = 5
 
+// quotedPathList quotes the first few paths, since an account may choose
+// their names, and counts the rest.
+func quotedPathList(paths []string) string {
+	var parts []string
+	for _, path := range paths[:min(len(paths), maxDoctorUnreadSites)] {
+		parts = append(parts, fmt.Sprintf("%+q", path))
+	}
+	if more := len(paths) - len(parts); more > 0 {
+		parts = append(parts, fmt.Sprintf("%d more", more))
+	}
+	return strings.Join(parts, ", ")
+}
+
 // unreadSitesDoctorCheck names the sites, folders and files that several scans
 // in a row could not check. An account chooses these names, so they are quoted.
 func unreadSitesDoctorCheck(sites map[string][]string) DoctorCheck {

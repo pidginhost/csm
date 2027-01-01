@@ -11,6 +11,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/bpf"
 	"github.com/pidginhost/csm/internal/health"
 	"github.com/pidginhost/csm/internal/mailfwd/inventory"
 	"github.com/pidginhost/csm/internal/queuehealth"
@@ -93,6 +94,10 @@ func TestAPIStatusCarriesHealthSnapshotContract(t *testing.T) {
 		},
 	}}})
 
+	uncovered := map[string][]string{"placement": {"/home"}}
+	bpf.SetUncovered("placement", uncovered["placement"])
+	t.Cleanup(func() { bpf.SetUncovered("placement", nil) })
+
 	rec := httptest.NewRecorder()
 	s.apiStatus(rec, httptest.NewRequest(http.MethodGet, "/api/v1/status", nil))
 
@@ -104,6 +109,9 @@ func TestAPIStatusCarriesHealthSnapshotContract(t *testing.T) {
 	var snapshot health.Snapshot
 	if err := json.Unmarshal(rec.Body.Bytes(), &snapshot); err != nil {
 		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(snapshot.BackendsUncovered, uncovered) {
+		t.Fatalf("uncovered watch roots changed in API response: got %v want %v", snapshot.BackendsUncovered, uncovered)
 	}
 	if !reflect.DeepEqual(snapshot.Queues, queues) {
 		t.Fatalf("queue evidence changed in API response: got %+v want %+v", snapshot.Queues, queues)

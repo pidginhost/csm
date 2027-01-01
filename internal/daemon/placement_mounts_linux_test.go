@@ -16,7 +16,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 )
 
-func TestResolvePlacementPathUsesWholeFilesystemMount(t *testing.T) {
+func TestResolvePlacementPathsUsesWholeFilesystemMount(t *testing.T) {
 	home := unix.Mkdev(259, 3)
 	mounts := []mountEntry{
 		// A cage binds one site directory of the same superblock first.
@@ -24,27 +24,122 @@ func TestResolvePlacementPathUsesWholeFilesystemMount(t *testing.T) {
 		{Dev: home, Root: "/", MountPoint: "/home"},
 		{Dev: unix.Mkdev(8, 2), Root: "/", MountPoint: "/"},
 	}
-	got, ok := resolvePlacementPath(home, []string{"shell.php", "public_html", "user"}, mounts)
-	if !ok || got != "/home/user/public_html/shell.php" {
-		t.Fatalf("resolved %q, %v", got, ok)
+	got := resolvePlacementPaths(home, []string{"shell.php", "other", "user"}, mounts)
+	if want := []string{"/home/user/other/shell.php"}; !slices.Equal(got, want) {
+		t.Fatalf("resolved %q, want %q", got, want)
 	}
-	got, ok = resolvePlacementPath(unix.Mkdev(8, 2), []string{"x.php", "tmp"}, mounts)
-	if !ok || got != "/tmp/x.php" {
-		t.Fatalf("root filesystem resolved %q, %v", got, ok)
+	got = resolvePlacementPaths(unix.Mkdev(8, 2), []string{"x.php", "tmp"}, mounts)
+	if want := []string{"/tmp/x.php"}; !slices.Equal(got, want) {
+		t.Fatalf("root filesystem resolved %q, want %q", got, want)
 	}
 }
 
-func TestResolvePlacementPathWithoutWholeFilesystemMount(t *testing.T) {
+func TestResolvePlacementPathsWithoutAMountShowingThePath(t *testing.T) {
 	dev := unix.Mkdev(253, 5)
 	mounts := []mountEntry{{Dev: dev, Root: "/user/public_html", MountPoint: "/var/cage/user/public_html"}}
-	if got, ok := resolvePlacementPath(dev, []string{"x.php"}, mounts); ok {
-		t.Fatalf("bind-only device resolved to %q", got)
+	if got := resolvePlacementPaths(dev, []string{"x.php"}, mounts); len(got) != 0 {
+		t.Fatalf("path outside the bind resolved to %q", got)
 	}
-	if got, ok := resolvePlacementPath(unix.Mkdev(9, 9), []string{"x.php"}, mounts); ok {
+	if got := resolvePlacementPaths(unix.Mkdev(9, 9), []string{"x.php"}, mounts); len(got) != 0 {
 		t.Fatalf("unknown device resolved to %q", got)
 	}
-	if got, ok := resolvePlacementPath(dev, nil, []mountEntry{{Dev: dev, Root: "/", MountPoint: "/home"}}); ok {
+	if got := resolvePlacementPaths(dev, nil, []mountEntry{{Dev: dev, Root: "/", MountPoint: "/home"}}); len(got) != 0 {
 		t.Fatalf("an event without names resolved to the mount itself: %q", got)
+	}
+}
+
+// systemdGrantMountinfo is what the packaged unit leaves the daemon with when
+// /home and /var/tmp are on the root disk: ProtectSystem=strict with
+// ReadWritePaths binds each granted path over itself, a configured site below
+// /home included.
+const systemdGrantMountinfo = `22 1 252:1 / / ro,relatime - ext4 /dev/vda1 rw
+30 22 252:1 /home /home rw,relatime - ext4 /dev/vda1 rw
+31 22 252:1 /var/tmp /var/tmp rw,relatime - ext4 /dev/vda1 rw
+32 22 0:40 / /tmp rw - tmpfs tmpfs rw
+33 30 252:1 /home/shop/htdocs /home/shop/htdocs rw,relatime - ext4 /dev/vda1 rw
+`
+
+func systemdGrantMounts(t *testing.T) (all []mountEntry, roots []watchRootMark) {
+	t.Helper()
+	all, err := parseMountinfo(strings.NewReader(systemdGrantMountinfo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk, tmp := unix.Mkdev(252, 1), unix.Mkdev(0, 40)
+	return all, []watchRootMark{{path: "/home", device: disk}, {path: "/tmp", device: tmp}, {path: "/var/tmp", device: disk}, {path: "/home/shop/htdocs", device: disk, discovered: true}}
+}
+
+// The unit's own binds must not cost the sites their realtime coverage.
+func TestPlacementCoversRootsTheUnitBindsOverThemselves(t *testing.T) {
+	alerts := make(chan alert.Finding, 8)
+	fm := placementTestMonitor(alerts)
+	all, roots := systemdGrantMounts(t)
+	mounts := placementMounts(all, roots)
+	if want := []mountEntry{all[1], all[3], all[2], all[4]}; !slices.Equal(mounts, want) {
+		t.Fatalf("placement mounts %+v, want each root's own mount %+v", mounts, want)
+	}
+	if uncovered := fm.reportUncoveredPlacementRoots(all, mounts, roots); len(uncovered) != 0 {
+		t.Errorf("uncovered roots %v, want none", uncovered)
+	}
+	if found := unresolvedPlacementFindings(t, alerts); len(found) != 0 {
+		t.Errorf("covered roots reported: %+v", found)
+	}
+	for _, tc := range []struct {
+		leafFirst []string
+		want      string
+	}{
+		{[]string{"shell.php", "public_html", "user", "home"}, "/home/user/public_html/shell.php"},
+		{[]string{"x.php", "tmp", "var"}, "/var/tmp/x.php"},
+		{[]string{"x.php", "htdocs", "shop", "home"}, "/home/shop/htdocs/x.php"},
+		{[]string{"home"}, "/home"},
+		// A name that only starts like the mount's root is another directory.
+		{[]string{"x.php", "home2"}, ""},
+		{[]string{"passwd", "etc"}, ""},
+	} {
+		got := resolvePlacementPaths(unix.Mkdev(252, 1), tc.leafFirst, mounts)
+		if tc.want == "" && len(got) != 0 || tc.want != "" && !slices.Equal(got, []string{tc.want}) {
+			t.Errorf("%v resolved to %q, want %q", tc.leafFirst, got, tc.want)
+		}
+	}
+}
+
+// A bind may show a directory under another name. The path the daemon can
+// open is the mount's, not the one the kernel walked.
+func TestResolvePlacementPathsTranslatesARenamedBind(t *testing.T) {
+	dev := unix.Mkdev(8, 2)
+	mounts := []mountEntry{
+		{Dev: dev, Root: "/data/site", MountPoint: "/srv/site"},
+		{Dev: dev, Root: "/", MountPoint: "/"},
+	}
+	got := resolvePlacementPaths(dev, []string{"x.php", "site", "data"}, mounts)
+	if want := []string{"/srv/site/x.php", "/data/site/x.php"}; !slices.Equal(got, want) {
+		t.Fatalf("resolved %q, want both watched views %q", got, want)
+	}
+}
+
+// A whole mount and a bind of one directory over itself spell one path. One
+// event must not be analysed twice.
+func TestResolvePlacementPathsJoinsEachPathOnce(t *testing.T) {
+	all, _ := systemdGrantMounts(t)
+	got := resolvePlacementPaths(all[0].Dev, []string{"x.php", "user", "home"}, all)
+	if want := []string{"/home/user/x.php"}; !slices.Equal(got, want) {
+		t.Fatalf("resolved %q, want %q once", got, want)
+	}
+}
+
+// The kernel filter is per device, so with sites on the root disk it reports
+// every rename on that disk. One outside the watched mounts is not a gap.
+func TestPlacementOutsideWatchedMountsIsNotReported(t *testing.T) {
+	alerts := make(chan alert.Finding, 8)
+	fm := placementTestMonitor(alerts)
+	all, roots := systemdGrantMounts(t)
+	raw := PlacementRawEvent{Kind: 1, Dev: kernelDeviceID(unix.Mkdev(252, 1)), Ino: 3, Components: []string{"ibdata1", "mysql", "lib", "var"}}
+	events, ok := fm.placementFromRaw(raw, placementMounts(all, roots), time.Now())
+	if !ok || len(events) != 0 {
+		t.Fatalf("placement outside the watched mounts = %+v, %v; want resolved to nothing", events, ok)
+	}
+	if found := unresolvedPlacementFindings(t, alerts); len(found) != 0 {
+		t.Fatalf("placement outside the watched mounts reported: %+v", found)
 	}
 }
 
@@ -85,7 +180,7 @@ func TestPlacementMountsPicksTheMountHoldingEachWatchRoot(t *testing.T) {
 		{path: "/home", device: home},
 		{path: "/home/user/public_html", device: home, coveredBy: "/home"},
 		{path: "/var/www", device: root},
-		// A root whose only mount is a subdirectory bind has nothing to join under.
+		// A root on a device no mount shows has nothing to join under.
 		{path: "/srv/bound", device: unix.Mkdev(253, 1)},
 	}
 	got := placementMounts(all, roots)
@@ -147,14 +242,14 @@ func TestTruncatedPlacementRaisesFinding(t *testing.T) {
 	}
 }
 
-func TestPlacementWithoutWholeMountRaisesFinding(t *testing.T) {
+func TestPlacementWithoutAMountOfItsDeviceRaisesFinding(t *testing.T) {
 	alerts := make(chan alert.Finding, 8)
 	fm := placementTestMonitor(alerts)
 	dev := unix.Mkdev(253, 5)
-	mounts := []mountEntry{{Dev: dev, Root: "/user", MountPoint: "/var/cage/user"}}
+	mounts := []mountEntry{{Dev: unix.Mkdev(253, 6), Root: "/", MountPoint: "/home"}}
 	raw := PlacementRawEvent{Kind: 1, Dev: kernelDeviceID(dev), Ino: 3, Components: []string{"x.php", "public_html", "user"}}
 	if _, ok := fm.placementFromRaw(raw, mounts, time.Now()); ok {
-		t.Fatal("placement without a whole-filesystem mount resolved")
+		t.Fatal("placement on a device without a mount resolved")
 	}
 	found := unresolvedPlacementFindings(t, alerts)
 	if len(found) != 1 || !strings.Contains(found[0].Message, "253:5") || !strings.Contains(found[0].Details, ".../user/public_html/x.php") {
@@ -167,15 +262,15 @@ func TestPlacementFromRawConvertsTheDevice(t *testing.T) {
 	home := unix.Mkdev(259, 3)
 	at := time.Unix(1700000000, 0)
 	raw := PlacementRawEvent{Kind: 2, IsDir: true, PID: 42, Dev: kernelDeviceID(home), Ino: 9, Components: []string{"plugin", "plugins"}}
-	ev, ok := fm.placementFromRaw(raw, []mountEntry{{Dev: home, Root: "/", MountPoint: "/home"}}, at)
+	events, ok := fm.placementFromRaw(raw, []mountEntry{{Dev: home, Root: "/", MountPoint: "/home"}}, at)
 	want := placementEvent{Path: "/home/plugins/plugin", Dev: home, Ino: 9, IsDir: true, PID: 42, Kind: placementLink, At: at}
-	if !ok || ev != want {
-		t.Fatalf("placement %+v, %v; want %+v", ev, ok, want)
+	if !ok || !slices.Equal(events, []placementEvent{want}) {
+		t.Fatalf("placement %+v, %v; want %+v", events, ok, want)
 	}
 }
 
-// A watch root with no whole-filesystem mount is left out of the kernel
-// filter, so placements under it are never reported. Startup says so.
+// A watch root no mount shows is left out of the kernel filter, so
+// placements under it are never reported. Startup says so.
 func TestUncoveredPlacementRootsRaiseFindings(t *testing.T) {
 	alerts := make(chan alert.Finding, 8)
 	fm := placementTestMonitor(alerts)
@@ -184,7 +279,10 @@ func TestUncoveredPlacementRootsRaiseFindings(t *testing.T) {
 		{path: "/home", device: home},
 		{path: "/srv/bound", device: bound},
 	}
-	fm.reportUncoveredPlacementRoots([]mountEntry{{Dev: home, Root: "/", MountPoint: "/home"}}, []mountEntry{{Dev: home, Root: "/", MountPoint: "/home"}}, fm.watchRoots)
+	uncovered := fm.reportUncoveredPlacementRoots([]mountEntry{{Dev: home, Root: "/", MountPoint: "/home"}}, []mountEntry{{Dev: home, Root: "/", MountPoint: "/home"}}, fm.watchRoots)
+	if want := []string{"/srv/bound"}; !slices.Equal(uncovered, want) {
+		t.Errorf("uncovered roots %v, want %v", uncovered, want)
+	}
 	found := unresolvedPlacementFindings(t, alerts)
 	if len(found) != 1 {
 		t.Fatalf("findings %+v, want one for the uncovered root", found)
@@ -198,47 +296,41 @@ func TestUncoveredPlacementRootsRaiseFindings(t *testing.T) {
 
 func TestPlacementMountsRejectsShadowedWholeMount(t *testing.T) {
 	dev := unix.Mkdev(8, 2)
-	for _, overlay := range []mountEntry{
-		{Dev: dev, Root: "/data/site", MountPoint: "/srv/site"},
-		{Dev: unix.Mkdev(8, 3), Root: "/", MountPoint: "/srv"},
+	bind := mountEntry{Dev: dev, Root: "/data/site", MountPoint: "/srv/site"}
+	for _, tc := range []struct {
+		overlay mountEntry
+		want    []mountEntry
+	}{
+		{bind, []mountEntry{bind}},
+		{mountEntry{Dev: unix.Mkdev(8, 3), Root: "/", MountPoint: "/srv"}, nil},
 	} {
-		all := []mountEntry{{Dev: dev, Root: "/", MountPoint: "/"}, overlay}
+		all := []mountEntry{{Dev: dev, Root: "/", MountPoint: "/"}, tc.overlay}
 		got := placementMounts(all, []watchRootMark{{path: "/srv/site", device: dev}})
-		if len(got) != 0 {
-			t.Errorf("mount hidden by %+v selected as %+v", overlay, got)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("below %+v selected %+v, want %+v", tc.overlay, got, tc.want)
 		}
 	}
 }
 
-func TestUncoveredPlacementAliasRaisesFinding(t *testing.T) {
-	alerts := make(chan alert.Finding, 8)
-	fm := placementTestMonitor(alerts)
+// A watch root on a bind has its own mount to join under, beside or below
+// the whole mount of its filesystem.
+func TestPlacementCoversABindBesideTheWholeMount(t *testing.T) {
 	dev := unix.Mkdev(259, 3)
-	fm.watchRoots = []watchRootMark{
-		{path: "/home", device: dev},
-		{path: "/srv/site", device: dev},
-	}
-	all := []mountEntry{
-		{Dev: dev, Root: "/", MountPoint: "/home"},
-		{Dev: dev, Root: "/user", MountPoint: "/srv/site"},
-	}
-	fm.reportUncoveredPlacementRoots(all, placementMounts(all, fm.watchRoots), fm.watchRoots)
-	found := unresolvedPlacementFindings(t, alerts)
-	if len(found) != 1 || !strings.Contains(found[0].Message, "/srv/site") {
-		t.Fatalf("findings %+v, want one for the uncovered alias", found)
-	}
-}
-
-func TestUncoveredPlacementBindBelowWholeMountRaisesFinding(t *testing.T) {
-	alerts := make(chan alert.Finding, 8)
-	fm := placementTestMonitor(alerts)
-	dev := unix.Mkdev(8, 2)
-	fm.watchRoots = []watchRootMark{{path: "/tmp", device: dev}, {path: "/srv/site", device: dev}}
-	all := []mountEntry{{Dev: dev, Root: "/", MountPoint: "/"}, {Dev: dev, Root: "/data/site", MountPoint: "/srv/site"}}
-	fm.reportUncoveredPlacementRoots(all, placementMounts(all, fm.watchRoots), fm.watchRoots)
-	found := unresolvedPlacementFindings(t, alerts)
-	if len(found) != 1 || !strings.Contains(found[0].Message, "/srv/site") {
-		t.Fatalf("findings %+v, want one for the covered-over root", found)
+	for _, all := range [][]mountEntry{
+		{{Dev: dev, Root: "/", MountPoint: "/home"}, {Dev: dev, Root: "/user", MountPoint: "/srv/site"}},
+		{{Dev: dev, Root: "/", MountPoint: "/"}, {Dev: dev, Root: "/data/site", MountPoint: "/srv/site"}},
+	} {
+		alerts := make(chan alert.Finding, 8)
+		fm := placementTestMonitor(alerts)
+		roots := []watchRootMark{{path: "/home", device: dev}, {path: "/srv/site", device: dev}}
+		mounts := placementMounts(all, roots)
+		if !slices.Equal(mounts, all) {
+			t.Errorf("placement mounts %+v, want both %+v", mounts, all)
+		}
+		fm.reportUncoveredPlacementRoots(all, mounts, roots)
+		if found := unresolvedPlacementFindings(t, alerts); len(found) != 0 {
+			t.Errorf("bind reported uncovered: %+v", found)
+		}
 	}
 }
 

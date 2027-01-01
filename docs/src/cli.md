@@ -433,7 +433,7 @@ The same evidence appears in `csm status --json` and the HTTP status response.
 
 Each started live monitor also gets a `backend: <feature>` check naming the backend it runs on, such as `backend: placement`.
 
-A monitor on `none` passes when its `detection.<feature>_backend` is `none`. Otherwise it warns, with a pointer to the startup log.
+A monitor on `none` passes when its `detection.<feature>_backend` is `none`. Otherwise it warns, with a pointer to the startup log. A running monitor that cannot see some of its watch roots also warns and names them.
 
 #### `webui mfa`
 

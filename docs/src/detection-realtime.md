@@ -124,7 +124,8 @@ The monitor rejects a symlink at the final path component and verifies the file'
 ### Checking which backend runs
 
 - The status response names the selection under `backends.placement`: `bpf`, `legacy` or `none`.
-- `csm doctor` shows it as the `backend: placement` check. That check warns on `none` unless the config chose it.
+- `csm doctor` shows it as the `backend: placement` check. That check warns on `none` unless the config chose it, and when the running backend cannot see a watch root.
+- `backends_uncovered.placement` in the status response lists those roots. It is absent when the backend sees them all.
 - `GET /api/v1/capabilities` lists `bpf-file-placement` while the BPF backend runs.
 
 Without a backend the daemon logs a startup warning that files moved or linked into watched trees are checked only by the deep scan.
@@ -1985,7 +1986,7 @@ With `legacy`, a replacement made before that lookup can be analyzed, but a repl
 
 The event keeps the placing process's PID for restore detection. `legacy` cannot prove that process placed a replacement found during lookup.
 
-When a watched filesystem has several whole-filesystem mounts, BPF checks each watched location separately. Admission uses that location's name, and a child mount hiding one view does not prevent checks through another view.
+When several mounts show the same placed file at watched locations, BPF checks each location separately. This includes mounts that show only one directory, such as the ones systemd makes for the service's writable paths. Admission uses that location's name, and a child mount hiding one view does not prevent checks through another view.
 
 ### Placement queue recovery
 

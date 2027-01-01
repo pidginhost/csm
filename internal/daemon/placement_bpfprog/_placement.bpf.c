@@ -4,7 +4,7 @@
 // lsm/inode_rename and lsm/inode_link report the inode and its new name.
 // Inode hooks see the dentry, not a mount, and every bind mount of one
 // superblock shares s_dev, so the program walks d_parent to the superblock
-// root and userspace joins the names under that filesystem's whole mount.
+// root and userspace joins the names under each watched mount showing them.
 // Detection-only: every hook returns the incoming ret.
 
 #include <vmlinux.h>

@@ -44,6 +44,9 @@ type Snapshot struct {
 	// Backends names the backend each live monitor selected at startup:
 	// bpf, legacy or none.
 	Backends map[string]string `json:"backends"`
+	// BackendsUncovered names the watch roots a running monitor cannot see,
+	// by monitor. Absent when every running monitor sees all of its roots.
+	BackendsUncovered map[string][]string `json:"backends_uncovered,omitempty"`
 	// KernelMitigations lists each kernel CVE mitigation with its mode, or
 	// off with the reason. Always a list, never null.
 	KernelMitigations kmitigation.StatusList `json:"kernel_mitigations"`

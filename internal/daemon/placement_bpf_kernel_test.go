@@ -6,12 +6,14 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/cilium/ebpf"
 	"golang.org/x/sys/unix"
 
+	"github.com/pidginhost/csm/internal/alert"
 	bpfprog "github.com/pidginhost/csm/internal/daemon/placement_bpfprog"
 )
 
@@ -145,11 +147,12 @@ func TestKernelPlacementReportsRenameLinkExchange(t *testing.T) {
 					}
 					return
 				}
-				ev, ok := p.fm.placementFromRaw(raw, p.mounts, time.Now())
-				if !ok {
-					t.Errorf("unresolved event %+v", raw)
+				events, ok := p.fm.placementFromRaw(raw, p.mounts, time.Now())
+				if !ok || len(events) != 1 {
+					t.Errorf("event %+v resolved to %+v, %v; want one placement", raw, events, ok)
 					return
 				}
+				ev := events[0]
 				if ev.Dev != dev {
 					t.Errorf("event on device %#x, want only %#x: %+v", ev.Dev, dev, ev)
 				}
@@ -210,6 +213,119 @@ func TestKernelPlacementReportsRenameLinkExchange(t *testing.T) {
 		if slot.Busy != 1 {
 			t.Errorf("cpu %d: overlapping hook released the owner's slot (busy=%d)", cpu, slot.Busy)
 		}
+	}
+}
+
+// The packaged unit binds /home over itself, so on a host with sites on the
+// root disk the watch root is a mount of a subdirectory. Placements there
+// must resolve to paths the daemon can open, and the rest of the disk, which
+// the same kernel filter reports, must resolve to nothing.
+func TestKernelPlacementResolvesUnderSubdirectoryMounts(t *testing.T) {
+	disk, dev := mountScratchTmpfs(t)
+	home, outside := filepath.Join(disk, "home"), filepath.Join(disk, "outside")
+	view := t.TempDir()
+	for _, dir := range []string{home, filepath.Join(home, "site"), outside, filepath.Join(outside, "plugin")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One bind over itself, as systemd makes it, and one under another name.
+	for _, target := range []string{home, view} {
+		if err := unix.Mount(home, target, "", unix.MS_BIND, ""); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := unix.Unmount(target, unix.MNT_DETACH); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	alerts := make(chan alert.Finding, 8)
+	fm := placementTestMonitor(alerts)
+	fm.watchRoots = []watchRootMark{
+		{path: home, scope: markScopeFilesystem, device: dev},
+		{path: view, scope: markScopeFilesystem, device: dev},
+	}
+	p, err := startPlacementBPF(context.Background(), fm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stopReader := p.source.Start(ctx)
+	defer func() {
+		cancel()
+		for _, l := range p.links {
+			_ = l.Close()
+		}
+		stopReader()
+		_ = p.objs.Close()
+	}()
+	if found := unresolvedPlacementFindings(t, alerts); len(found) != 0 {
+		t.Errorf("bound watch roots reported uncovered: %+v", found)
+	}
+
+	// The writer is outside the daemon's mount namespace, where /home is a
+	// plain directory of the disk. Renames across mounts fail with EXDEV, so
+	// a second view of the disk stands in for it.
+	host := t.TempDir()
+	if err = unix.Mount(disk, host, "", unix.MS_BIND, ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if unmountErr := unix.Unmount(host, unix.MNT_DETACH); unmountErr != nil {
+			t.Error(unmountErr)
+		}
+	})
+	shell, linked := filepath.Join(host, "outside", "shell.txt"), filepath.Join(host, "outside", "linked.txt")
+	shellIno, linkedIno := writeScratch(t, shell), writeScratch(t, linked)
+	pluginIno := inodeOf(t, filepath.Join(outside, "plugin"))
+	if err = os.Rename(filepath.Join(host, "outside", "shell.txt"), filepath.Join(host, "outside", "moved.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(filepath.Join(host, "outside", "moved.txt"), filepath.Join(host, "home", "site", "shell.php")); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Link(linked, filepath.Join(host, "home", "site", "linked.php")); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(filepath.Join(host, "outside", "plugin"), filepath.Join(host, "home", "site", "plugin")); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []placementSeen
+	deadline := time.After(10 * time.Second)
+	for range 4 {
+		select {
+		case work, ok := <-p.source.Events():
+			if !ok {
+				t.Fatal("reader stopped early")
+			}
+			work.Process(func(raw PlacementRawEvent) {
+				for _, ev := range p.resolve(raw) {
+					got = append(got, placementSeen{ev.Path, ev.Ino, ev.Kind, ev.IsDir})
+					fd, _, openErr := openPlacedFile(ev.Path, ev.Dev, ev.Ino, placementRetryDelays[:])
+					if openErr != nil {
+						t.Errorf("%s does not open as the placed entry: %v", ev.Path, openErr)
+						continue
+					}
+					_ = unix.Close(fd)
+				}
+			})
+		case <-deadline:
+			t.Fatalf("placements %+v before the deadline", got)
+		}
+	}
+	var want []placementSeen
+	for _, e := range []placementSeen{{"shell.php", shellIno, placementRename, false}, {"linked.php", linkedIno, placementLink, false}, {"plugin", pluginIno, placementRename, true}} {
+		for _, root := range []string{home, view} {
+			want = append(want, placementSeen{filepath.Join(root, "site", e.path), e.ino, e.kind, e.isDir})
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("placements %+v\nwant %+v", got, want)
+	}
+	if lost := p.QueueStatuses(time.Now())["unresolved"].DroppedTotal; lost != 0 {
+		t.Errorf("%d placements outside the bound root counted as unresolved", lost)
 	}
 }
 

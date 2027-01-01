@@ -246,6 +246,8 @@ GET  /api/v1/status              Full health snapshot: version, uptime, watchers
                                  `backends` names the backend each started live monitor
                                  selected (`af_alg`, `connection_tracker`, `exec_monitor`,
                                  `sensitive_files`, `placement`): `bpf`, `legacy` or `none`.
+                                 `backends_uncovered` (present while any exist) maps a running
+                                 monitor to the watch roots it cannot see.
                                  `kernel_mitigations` lists each kernel CVE mitigation the
                                  daemon resolved: `id`, `cves`, `mode` (`block`, `detect` or
                                  `off`), `reason` when it is off or lowered to detect, and

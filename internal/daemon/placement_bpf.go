@@ -35,15 +35,15 @@ type placementBPF struct {
 	// handle is fm.handlePlacement; tests substitute a blocking or
 	// panicking handler.
 	handle func(placementEvent)
-	// mounts is read once at startup. A mount moved later only costs
-	// verification failures, never analysis of a different file.
+	// mounts is read once at startup. A mount moved later costs verification
+	// failures, and one whose own root directory is renamed on disk costs its
+	// placements, but never analysis of a different file.
 	mounts []mountEntry
 	// roots are the watch roots spelled as the joined paths spell them.
 	roots placementRootIndex
 	count atomic.Uint64
-	// unresolved counts events dropped because their path was truncated or
-	// had no whole-filesystem mount to join under; placementFromRaw also
-	// raises a finding for them.
+	// unresolved counts events dropped because their path was truncated;
+	// placementFromRaw also raises a finding for them.
 	unresolved *queuehealth.Tracker
 }
 
@@ -60,7 +60,7 @@ func startPlacementBPF(_ context.Context, fm *FileMonitor) (*placementBPF, error
 		return nil, err
 	}
 	if len(mounts) == 0 {
-		return nil, errors.New("no watch root is on a whole-filesystem mount")
+		return nil, errors.New("no watch root has a visible mount on its recorded device")
 	}
 
 	objs := &bpfprog.PlacementObjects{}
@@ -80,7 +80,7 @@ func startPlacementBPF(_ context.Context, fm *FileMonitor) (*placementBPF, error
 	p.source = reader
 	// Only the backend that runs reports roots it cannot see; a failed
 	// start falls back to one that may see them.
-	fm.reportUncoveredPlacementRoots(all, mounts, roots)
+	bpf.SetUncovered("placement", fm.reportUncoveredPlacementRoots(all, mounts, roots))
 	return p, nil
 }
 
@@ -147,20 +147,10 @@ func (p *placementBPF) Run(ctx context.Context) {
 // those would take the bounded walk queue away from the sites.
 func (p *placementBPF) resolve(raw PlacementRawEvent) []placementEvent {
 	p.count.Add(1)
-	ev, ok := p.fm.placementFromRaw(raw, p.mounts, raw.At)
+	events, ok := p.fm.placementFromRaw(raw, p.mounts, raw.At)
 	if !ok {
 		p.unresolved.Lose(time.Now(), 1)
 		return nil
-	}
-	events := []placementEvent{ev}
-	for _, m := range p.mounts {
-		path, ok := resolvePlacementPath(ev.Dev, raw.Components, []mountEntry{m})
-		if !ok || path == ev.Path {
-			continue
-		}
-		alias := ev
-		alias.Path = path
-		events = append(events, alias)
 	}
 	return slices.DeleteFunc(events, func(ev placementEvent) bool {
 		return ev.IsDir && !p.roots.contains(ev.Path, true)

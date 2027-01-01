@@ -27,6 +27,30 @@ func TestDoctorReportsLiveBackends(t *testing.T) {
 	}
 }
 
+// A monitor that runs but leaves a watch root out must not read as healthy.
+func TestDoctorWarnsOnUncoveredWatchRoots(t *testing.T) {
+	wire := `{"snapshot":{"started_at":"2026-09-09T12:00:00Z","store_healthy":true,"watchers":{"fanotify":true},"backends":{"placement":"bpf","sensitive_files":"bpf"},"backends_uncovered":{"placement":["/home","/srv/a\nb"]}}}`
+	report := buildDoctorReport(func() (*config.Config, error) { return validDoctorConfig(), nil }, func() ([]byte, error) { return []byte(wire), nil }, integrityOK)
+	checks := map[string]DoctorCheck{}
+	for _, c := range report.Checks {
+		checks[c.Name] = c
+	}
+	c := checks["backend: placement"]
+	if c.Status != "warn" || !strings.HasPrefix(c.Message, "bpf, ") || !strings.Contains(c.Message, "/home") || !strings.Contains(c.Fix, "placement_unresolved_realtime") {
+		t.Errorf("uncovered watch root check %+v, want a warning naming the backend, the root and the finding", c)
+	}
+	if strings.Contains(c.Message, "\n") {
+		t.Errorf("a path broke the line: %q", c.Message)
+	}
+	if other := checks["backend: sensitive_files"]; other.Status != "ok" {
+		t.Errorf("another monitor's check %+v, want ok", other)
+	}
+	many := backendDoctorChecks(validDoctorConfig(), map[string]string{"placement": "legacy"}, map[string][]string{"placement": {"/a", "/b", "/c", "/d", "/e", "/f", "/g"}})
+	if got := many[0].Message; strings.Contains(got, "/f") || !strings.HasSuffix(got, ", 2 more") {
+		t.Errorf("long list message %q, want five roots and a count", got)
+	}
+}
+
 // An operator who turned a monitor off gets no warning for it.
 func TestDoctorAcceptsBackendDisabledByConfig(t *testing.T) {
 	wire := `{"snapshot":{"started_at":"2026-09-09T12:00:00Z","store_healthy":true,"watchers":{"fanotify":true},"backends":{"placement":"none","exec_monitor":"none"}}}`
@@ -81,7 +105,7 @@ func TestDoctorAFAlgWithCatalogDisabled(t *testing.T) {
 	cfg.KernelMitigations.Enabled = &off
 	for _, tc := range []struct{ choice, status string }{{" BPF ", "ok"}, {"auto", "warn"}, {"auditd", "warn"}} {
 		cfg.Detection.AFAlgBackend = tc.choice
-		checks := backendDoctorChecks(cfg, map[string]string{"af_alg": "none"})
+		checks := backendDoctorChecks(cfg, map[string]string{"af_alg": "none"}, nil)
 		if len(checks) != 1 || checks[0].Status != tc.status {
 			t.Errorf("backend %q: checks = %+v, want %s", tc.choice, checks, tc.status)
 		}

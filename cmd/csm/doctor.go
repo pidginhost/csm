@@ -179,7 +179,7 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 		}
 		report.Checks = append(report.Checks, st)
 	}
-	report.Checks = append(report.Checks, backendDoctorChecks(cfg, sr.Snapshot.Backends)...)
+	report.Checks = append(report.Checks, backendDoctorChecks(cfg, sr.Snapshot.Backends, sr.Snapshot.BackendsUncovered)...)
 	report.Checks = append(report.Checks, kernelMitigationDoctorChecks(sr.Snapshot.KernelMitigations)...)
 	if !sr.Snapshot.StoreHealthy {
 		report.Checks = append(report.Checks, DoctorCheck{
@@ -867,8 +867,9 @@ func challengeListenAddrIsLoopbackDoctor(addr string) bool {
 
 // backendDoctorChecks names each live monitor's backend. A monitor running
 // on none warns rather than fails: a kernel without the support is no fault
-// the operator can fix. One the config turned off reports ok.
-func backendDoctorChecks(cfg *config.Config, backends map[string]string) []DoctorCheck {
+// the operator can fix. One the config turned off reports ok. A running
+// monitor that cannot see some of its watch roots warns and names them.
+func backendDoctorChecks(cfg *config.Config, backends map[string]string, uncovered map[string][]string) []DoctorCheck {
 	configured := map[string]string{
 		"af_alg":             cfg.Detection.AFAlgBackend,
 		"connection_tracker": cfg.Detection.ConnectionTrackerBackend,
@@ -881,6 +882,11 @@ func backendDoctorChecks(cfg *config.Config, backends map[string]string) []Docto
 		check := DoctorCheck{Name: "backend: " + feature, Status: "ok", Message: backends[feature]}
 		switch {
 		case backends[feature] != bpf.BackendNone:
+			if roots := uncovered[feature]; len(roots) != 0 {
+				check.Status = "warn"
+				check.Message = backends[feature] + ", but it cannot see " + quotedPathList(roots)
+				check.Fix = "files moved or linked there wait for the next deep scan; the placement_unresolved_realtime finding of this start says why"
+			}
 		case strings.EqualFold(strings.TrimSpace(configured[feature]), bpf.BackendNone),
 			feature == "af_alg" && cfg.AFAlgLiveMonitorDisabled():
 			check.Message = "disabled by config"

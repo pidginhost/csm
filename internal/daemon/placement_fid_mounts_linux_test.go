@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/bpf"
 )
 
 func TestFIDFollowsSymlinkWatchRoot(t *testing.T) {
@@ -239,7 +240,11 @@ func TestFIDSkipsRootsOnFilesystemsWithoutHandles(t *testing.T) {
 		t.Fatalf("resolving through %+v, want only the marked root", kept)
 	}
 
+	t.Cleanup(func() { bpf.SetUncovered("placement", nil) })
 	p.reportCoverage(all, skipped)
+	if got := bpf.Uncovered()["placement"]; len(got) != 1 || got[0] != all[0].MountPoint {
+		t.Errorf("status names %v as uncovered, want %s", got, all[0].MountPoint)
+	}
 	found := unresolvedPlacementFindings(t, alerts)
 	if len(found) != 1 || found[0].Severity != alert.Warning || !strings.Contains(found[0].Message, " 1 watch root on ") ||
 		!strings.Contains(found[0].Details, all[0].MountPoint) || strings.Contains(found[0].Details, all[1].MountPoint) ||

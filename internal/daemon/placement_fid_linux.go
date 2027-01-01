@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/bpf"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/queuehealth"
 )
@@ -294,8 +295,9 @@ func startPlacementFID(_ context.Context, fm *FileMonitor) (*placementFID, error
 // filesystem this kernel cannot mark (one Warning), and any root left out of
 // the marked mounts (a High each).
 func (p *placementFID) reportCoverage(all, skipped []mountEntry) {
-	p.fm.reportUnmarkablePlacementRoots(all, skipped, p.roots)
-	p.fm.reportUncoveredPlacementRoots(all, append(p.markedMounts(all), skipped...), p.roots)
+	unmarkable := p.fm.reportUnmarkablePlacementRoots(all, skipped, p.roots)
+	uncovered := p.fm.reportUncoveredPlacementRoots(all, append(p.markedMounts(all), skipped...), p.roots)
+	bpf.SetUncovered("placement", append(unmarkable, uncovered...))
 }
 
 // markedMounts returns the mounts the group resolves handles through. Today

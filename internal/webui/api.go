@@ -145,6 +145,9 @@ func (s *Server) apiStatus(w http.ResponseWriter, _ *http.Request) {
 	if len(snap.IncompleteChecks) != 0 {
 		resp["incomplete_checks"] = snap.IncompleteChecks
 	}
+	if len(snap.BackendsUncovered) != 0 {
+		resp["backends_uncovered"] = snap.BackendsUncovered
+	}
 	if len(snap.UnreadSites) != 0 {
 		resp["unread_sites"] = snap.UnreadSites
 	}

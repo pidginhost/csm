@@ -137,6 +137,26 @@ func TestBuildReportsActiveBackends(t *testing.T) {
 	}
 }
 
+// A running backend can still leave a watch root out; status names it.
+func TestBuildReportsUncoveredWatchRoots(t *testing.T) {
+	t.Cleanup(func() { bpf.SetUncovered("placement", nil) })
+	if snap := Build(&fakeProvider{}, "v1.2.3", nil); snap.BackendsUncovered != nil {
+		t.Fatalf("uncovered roots %v before any report", snap.BackendsUncovered)
+	}
+	bpf.SetUncovered("placement", []string{"/home"})
+	snap := Build(&fakeProvider{}, "v1.2.3", nil)
+	if got := snap.BackendsUncovered["placement"]; len(got) != 1 || got[0] != "/home" {
+		t.Fatalf("uncovered roots %v, want /home", snap.BackendsUncovered)
+	}
+	bpf.SetUncovered("placement", nil)
+	if got := Build(&fakeProvider{}, "v1.2.3", nil).BackendsUncovered; len(got) != 0 {
+		t.Fatalf("uncovered roots %v after full coverage", got)
+	}
+	if len(snap.BackendsUncovered["placement"]) != 1 {
+		t.Fatal("snapshot shares the live map")
+	}
+}
+
 // restoreActive puts the process-wide backend kinds back after a test.
 func restoreActive(t *testing.T, features ...string) {
 	t.Helper()
