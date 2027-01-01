@@ -2,6 +2,7 @@ package scripts
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +15,8 @@ import (
 // fakeRollbackTools installs phctl and ssh stand-ins. ssh answers the
 // readiness probe from the pre-rollback system for the first FAKE_OLD_POLLS
 // calls (a long uptime), then from the restored one (a short uptime), and runs
-// the licence refresh with FAKE_LICENCE_RC as its exit code.
+// the licence refresh with FAKE_LICENCE_RC as its exit code. Use a file for
+// the reply so malformed output can include bytes that cannot go in an env var.
 func fakeRollbackTools(t *testing.T) (bin, log string) {
 	t.Helper()
 	bin = t.TempDir()
@@ -43,7 +45,12 @@ if [[ "$remote" == *"/proc/uptime"* ]]; then
 fi
 [[ "$remote" == "sudo /usr/local/cpanel/bin/whmapi1 --output=json run_cpkeyclt" ]] || exit 99
 echo "ssh licence" >> "` + log + `"
-printf '{"metadata":{"command":"run_cpkeyclt","result":%s}}\n' "${FAKE_LICENCE_RESULT:-1}"
+printf '%s' "${FAKE_LICENCE_STDERR:-}" >&2
+if [[ -n "${FAKE_LICENCE_FILE:-}" ]]; then
+    cat "$FAKE_LICENCE_FILE" || exit 99
+else
+    printf '{"metadata":{"command":"run_cpkeyclt","result":%s}}\n' "${FAKE_LICENCE_RESULT:-1}"
+fi
 exit "${FAKE_LICENCE_RC:-0}"
 `
 	// systemctl is-active succeeds when ANY of the requested units is active.
@@ -216,6 +223,109 @@ func TestCPanelRollback(t *testing.T) {
 						t.Fatalf("unexpected call %q in %q", line, lines)
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestCPanelRollbackLicenceReason(t *testing.T) {
+	const noReason = "cPanel gave no reason"
+	for _, tc := range []struct {
+		name, reply, stderr string
+		rc                  int
+		want                string // empty for a successful refresh
+	}{
+		{
+			name:   "successful refresh is silent",
+			reply:  `{"metadata":{"result":1,"reason":"private"},"data":"private"}`,
+			stderr: "command warning\n",
+		},
+		{
+			name:  "cPanel gives a reason",
+			reply: `{"metadata":{"result":0,"reason":"The license has been activated too many times on different machines."},"data":{"licence":"private"}}`,
+			want:  "The license has been activated too many times on different machines.",
+		},
+		{
+			name:   "refusal despite a nonzero command exit",
+			reply:  `{"metadata":{"result":0,"reason":"Locked","details":"private"}}`,
+			stderr: "command warning\n",
+			rc:     1,
+			want:   "Locked",
+		},
+		{
+			// A line of its own could pass for job output or a log section.
+			name:  "reason stays on one line",
+			reply: `{"metadata":{"result":0,"reason":"first\r\nsecond\u001b[0Kthird\u2028fourth\u2029fifth"}}`,
+			want:  "first second [0Kthird fourth fifth",
+		},
+		{
+			name:  "backslashes are literal",
+			reply: `{"metadata":{"result":0,"reason":"first\\nsecond\\c"}}`,
+			want:  `first\nsecond\c`,
+		},
+		{
+			name:  "long reason is cut",
+			reply: `{"metadata":{"result":0,"reason":"` + strings.Repeat("a", 600) + `"}}`,
+			want:  strings.Repeat("a", 500),
+		},
+		{name: "no reason", reply: `{"metadata":{"result":0}}`, want: noReason},
+		{name: "blank reason", reply: `{"metadata":{"result":0,"reason":" \r\n\t "}}`, want: noReason},
+		{name: "object reason", reply: `{"metadata":{"result":0,"reason":{"licence":"private"}}}`, want: noReason},
+		{name: "array reason", reply: `{"metadata":{"result":0,"reason":["private"]}}`, want: noReason},
+		{name: "numeric reason", reply: `{"metadata":{"result":0,"reason":1}}`, want: noReason},
+		{name: "missing result", reply: `{"metadata":{"reason":"private"}}`, want: noReason},
+		{name: "unknown result", reply: `{"metadata":{"result":2,"reason":"private"}}`, want: noReason},
+		{name: "string result", reply: `{"metadata":{"result":"0","reason":"private"}}`, want: noReason},
+		{name: "string success", reply: `{"metadata":{"result":"1"}}`, want: noReason},
+		{name: "multiple replies", reply: `{"metadata":{"result":0,"reason":"private"}} {"metadata":{"result":1}}`, want: noReason},
+		{name: "multiple successes", reply: `{"metadata":{"result":1}} {"metadata":{"result":1}}`, want: noReason},
+		{name: "NUL in result key", reply: `{"metadata":{"resu` + "\x00" + `lt":1}}`, want: noReason},
+		{name: "reply is not JSON", reply: "private text", want: noReason},
+		{name: "empty reply", want: noReason},
+		{name: "failed connection", stderr: "connection refused\n", rc: 255, want: noReason},
+		{
+			name:  "success message on a failed call",
+			reply: `{"metadata":{"result":1,"reason":"OK"}}`,
+			rc:    1,
+			want:  noReason,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			bin, log := fakeRollbackTools(t)
+			reply := filepath.Join(bin, "licence.json")
+			if err := os.WriteFile(reply, []byte(tc.reply), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			// With xpg_echo, echo would expand escapes even without -e.
+			cmd := exec.CommandContext(ctx, "bash", "-O", "xpg_echo", "ci-cpanel-rollback.sh", "91", "fixture-base", "192.0.2.10")
+			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"CPANEL_ROLLBACK_TIMEOUT=3", "CPANEL_ROLLBACK_INTERVAL=0.1",
+				"FAKE_LICENCE_FILE="+reply, "FAKE_LICENCE_STDERR="+tc.stderr, fmt.Sprintf("FAKE_LICENCE_RC=%d", tc.rc))
+			var diagnostics strings.Builder
+			cmd.Stderr = &diagnostics
+			output, err := cmd.Output()
+			if (err == nil) != (tc.want == "") {
+				t.Fatalf("error=%v stdout=%q stderr=%q", err, output, diagnostics.String())
+			}
+			if string(output) != "cPanel test server restored from fixture-base after 1s\n" {
+				t.Errorf("unexpected stdout %q", output)
+			}
+			want := tc.stderr
+			if tc.want != "" {
+				want += fmt.Sprintf("ERROR: cPanel licence on test server 91 did not refresh: %s (exit status %d)\n", tc.want, tc.rc)
+			}
+			if got := diagnostics.String(); got != want {
+				t.Errorf("stderr %q, want %q", got, want)
+			}
+			calls, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Count(string(calls), "ssh licence\n") != 1 {
+				t.Fatalf("want exactly one licence refresh, got calls %q", calls)
 			}
 		})
 	}
