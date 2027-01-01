@@ -605,11 +605,22 @@ func (snap blockSnapshot) imports(at, elapsed time.Time) []BlockImport {
 // dumps, so every proof ages through all members before the caller can
 // end a pick.
 func (e *Engine) ageExistingLocked(members []BlockMember, out []BlockRefusal, snap blockSnapshot) {
-	snap.at = e.leaseNowLocked()
+	wall := e.expiryNow()
+	snap.at = e.leaseAtLocked(wall)
 	snap.elapsed = e.lease.at
 	for i, refusal := range out {
-		if refusal == BlockRefusedExisting && !members[i].Net.IsValid() {
-			out[i] = snap.ageAddress(members[i])
+		if refusal != BlockRefusedExisting {
+			continue
+		}
+		m := members[i]
+		if !m.Net.IsValid() {
+			out[i] = snap.ageAddress(m)
+			continue
+		}
+		// The range set has no timeout. The row answering a repeat can
+		// end well before the fresh lease, even during the checks.
+		if _, row := snap.subnetHolding(m); row.expired(wall, snap.at) {
+			out[i] = BlockRefusedPending
 		}
 	}
 }

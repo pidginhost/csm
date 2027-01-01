@@ -368,7 +368,7 @@ func (q *queueTx) end(lc liveCandidate, reason admission.Reason) (admission.Cand
 		return lc.c, admission.ErrTransitionConflict
 	}
 	c := lc.c
-	if err := q.trimUnreservedRoots(&c); err != nil {
+	if err := q.trimQueueData(&c); err != nil {
 		return c, err
 	}
 	c.State, c.Disposition, c.Reason, c.NotBefore = state, reason.Disposition(), reason, time.Time{}
@@ -1350,12 +1350,19 @@ func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admissi
 				continue
 			}
 		}
-		// Without a set reading, retain the engine's full-set label. The
-		// withhold check above ran only if this turn found its own reason.
-		if lc.c.Reason == reason || (lc.c.Reason == admission.ReasonSetFull && slots == nil) {
+		// A ledger hold can have the same label as the engine's wait.
+		// Count that change once and let the ledger clear it when it ends.
+		// A rolled-back schedule must leave the engine's wait intact.
+		engineWait := lim.Held[it.ID] && lc.c.Reason == admission.ReasonPendingRecovery
+		if engineWait && reason == 0 {
 			continue
 		}
-		if reason == 0 && lc.c.Reason == admission.ReasonPendingRecovery && lim.Held[it.ID] {
+		if lim.Held[it.ID] {
+			q.tx.OnCommit(func() { delete(lim.Held, it.ID) })
+		}
+		// Without a set reading, retain the engine's full-set label. The
+		// withhold check above ran only if this turn found its own reason.
+		if (!engineWait && lc.c.Reason == reason) || (lc.c.Reason == admission.ReasonSetFull && slots == nil) {
 			continue
 		}
 		c := lc.c
@@ -1377,6 +1384,21 @@ func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admissi
 		}
 	}
 	return nil
+}
+
+// ClearEngineWait releases a pick the engine no longer finds held.
+// As in Schedule, clearing a reason counts no deferral or notice.
+func (l *AdmissionLedger) ClearEngineWait(id admission.CandidateID) (admission.Candidate, error) {
+	return l.modify("clear_engine_wait", id, func(q *queueTx, c *admission.Candidate) (bool, error) {
+		if c.State != admission.StateQueued || c.Reason != admission.ReasonPendingRecovery {
+			return false, nil
+		}
+		if held, err := q.heldTarget(c.Key.Target); err != nil || held {
+			return false, err
+		}
+		c.Reason = 0
+		return true, nil
+	})
 }
 
 // scheduleLimits lowers the caller's lane bounds to what the ceiling can

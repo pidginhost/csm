@@ -334,8 +334,11 @@ type Owner struct {
 	// a valid policy as pending work waits for its answer.
 	policyHeld map[admission.CandidateID]bool
 	// engineHeld is the work the engine last found held by a block that
-	// does not answer it. Its wait is one wait until the engine says else.
+	// does not answer it. A new wait in the ledger takes its place.
 	engineHeld map[admission.CandidateID]bool
+	// queuedLease keeps the first conversion to lease time for
+	// requests queued without a reading from the firewall.
+	queuedLease map[admission.CandidateID]requestTime
 	// Only a selection reports customer standing or collateral through the
 	// refusal callback. Keep those committed endings until the ledger
 	// unlocks.
@@ -844,7 +847,7 @@ func (o *Owner) publish() error {
 		o.ingress.Publish(nil)
 		return fmt.Errorf("reading the queue snapshot: %w", err)
 	}
-	o.forgetIsolated(snap)
+	o.pruneQueueState(snap)
 	o.ingress.Publish(snap)
 	return nil
 }
@@ -1056,7 +1059,7 @@ func (o *Owner) drainHeld() (err error) {
 		for i := range items {
 			items[i].SelectLifetime(o.expiry)
 			s := items[i].Submission
-			if s.Preview && s.Kind == admission.KindBlockIP && !items[i].ReportsOnly && o.mayExecute() {
+			if executesKind(s.Kind) && !items[i].ReportsOnly && (o.mayExecute() || o.forecasting()) {
 				if leaseNow.IsZero() {
 					if engine := o.opts.Blocks(); engine != nil {
 						leaseNow = engine.LeaseNow()

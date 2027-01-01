@@ -209,7 +209,7 @@ A host that already runs with `dry_run: false` does so from the first start of t
 
 ### What changes after the upgrade
 
-Legacy blocks applied before the upgrade stay until they expire. When admission wants a longer block for an address such a block already holds, the work waits for that block to end. For Critical work the wait raises a capacity notice with reason `pending_recovery`. The legacy block keeps the address blocked meanwhile.
+Legacy blocks applied before the upgrade stay until they expire. A verified block of the same address answers a repeat if it lasts until at least 30 seconds before the requested end. A longer request waits for the shorter block to end. For Critical work this wait raises one capacity notice with reason `pending_recovery`. A later wait for capacity or recovery is reported separately.
 
 The automatic block counter also counts the challenge, central and incident blocks admission applies, so block rates on dashboards can rise after the upgrade.
 
@@ -335,6 +335,7 @@ Never delete the state database or replace it with an older copy to get past the
 | Admission queued a block that central intelligence alone asked for, including on hosts that only preview central blocks | Recognizes central-only blocks, even after the last such candidate leaves the ledger. An older build refuses the ledger and uses legacy blocking. |
 | Admission recorded a block withheld for customer standing or counted one without storing a candidate | Recognizes the customer standing reason, even after the last such candidate leaves the ledger. Older builds refuse the ledger and retry admission startup. Automatic blocks use the legacy blocking path. |
 | Admission shortened a queued or retried block for a customer address | Recognizes the recorded customer expiry limit. Older builds refuse the ledger and use legacy blocking. |
+| Admission saved the request time for an address or range block, including during a dry run | Recognizes block request times. Older builds refuse the ledger and use legacy blocking. |
 | Admission stored a range block or range preview, including on preview-only and dry-run hosts. A mail spray or Critical ASN crawl finding triggers this requirement on a preview-only host when admission accepts and stores its range preview. | Recognizes range records, even after expiry. An older build refuses to open the ledger, and every automatic block uses the legacy path. If the older build rewrites firewall state, it drops admission ownership from applied ranges. They then remain ordinary subnet blocks after upgrading again. The older build also enforces unexpired ranges whose application was never confirmed. |
 | Admission verified a range and released address blocks that expire at or before the range | Recognizes the released blocks, even after they expire. An older build refuses to open the ledger and uses legacy blocking. It can restore a released address block until its own expiry only if the newer build had not yet removed its firewall entry, for example after a crash. |
 | Admission verified, with subnet blocking on, an address block that counts toward it or a range on a whole IPv4 /24 or IPv6 /64 | Recognizes the verified blocks admission keeps per /24 and /64 for subnet blocking. An older build refuses the ledger, and every automatic block goes through the legacy path. |

@@ -24,9 +24,9 @@ const MaxBlockReasonBytes = 256
 // and Net), the reason written on its row and the absolute expiry its
 // element never outlives. Victim is the admission block whose slot an
 // address member takes, as the ledger claimed it; zero when it takes a
-// free slot. A prefix member takes no slot and names no victim. Needed is
-// the end the request asked for when it was made; an existing block that
-// lasts about that long answers it. Zero means ExpiresAt, judged exactly.
+// free slot. A prefix member takes no slot and names no victim. Needed
+// is the deadline for judging a repeat. Zero uses ExpiresAt with only
+// readback slack. A range covering an address must reach ExpiresAt in full.
 type BlockMember struct {
 	Action    string
 	IP        string
@@ -79,10 +79,8 @@ const (
 	// BlockRefusedDuplicate: an earlier member names the same address or
 	// action.
 	BlockRefusedDuplicate BlockRefusal = "duplicate"
-	// BlockRefusedExisting: a verified row and its kernel element already
-	// block the address for at least the member's lifetime: an untimed
-	// element for a permanent row, or one with the time a timed row has
-	// left when that row ends no earlier than the member.
+	// BlockRefusedExisting: a verified row and its kernel enforcement
+	// already provide the coverage the member needs.
 	BlockRefusedExisting BlockRefusal = "existing_effect"
 	// BlockRefusedPending: a row or a kernel element names the address
 	// without proving an enforced block that covers the member: the row is

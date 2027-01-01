@@ -1,6 +1,8 @@
 package store
 
 import (
+	"encoding/binary"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -504,4 +506,265 @@ func TestAdmissionLedgerScheduleKeepsAWaitTheEngineHolds(t *testing.T) {
 	if c := f.candidateOf(id); c.Reason != 0 {
 		t.Fatalf("released wait kept its reason %s", c.Reason)
 	}
+}
+
+// A later ledger wait owns its own ending, even when both waits are
+// reported as pending recovery. A failed schedule cannot transfer it.
+func TestAdmissionLedgerScheduleReplacesAnEngineWait(t *testing.T) {
+	for _, reason := range []admission.Reason{admission.ReasonCeiling, admission.ReasonSetFull, admission.ReasonPendingRecovery} {
+		t.Run(reason.String(), func(t *testing.T) {
+			f := liveLedgerFixture(t)
+			id := f.queued()
+			before, err := f.l.Defer(id, admission.ReasonPendingRecovery)
+			if err != nil {
+				t.Fatal(err)
+			}
+			limits := fullSchedule
+			limits.Held = map[admission.CandidateID]bool{id: true}
+			key := deferredKey(reason, f.entryTier(id))
+			count := f.count(key)
+			var release func()
+			switch reason {
+			case admission.ReasonCeiling:
+				f.leaveCeilingCredit(0, 0)
+				release = func() { f.leaveCeilingCredit(1, 0) }
+			case admission.ReasonSetFull:
+				f.l.SetOccupants(&admission.SetOccupancy{Limit: 2, Unclaimed: 2})
+				release = func() { f.l.SetOccupants(&admission.SetOccupancy{Limit: 2}) }
+			case admission.ReasonPendingRecovery:
+				_, a := f.admitted(time.Minute)
+				if _, _, _, err := f.l.Execute(a.Attempt.ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := f.l.Finish(a.Attempt.ID, admission.DispositionUnknown); err != nil {
+					t.Fatal(err)
+				}
+				release = func() {
+					f.ackAll()
+					f.tickAt(a.ExpiresAt)
+					if _, _, ok, err := f.l.RetireUnproven(a.Attempt.ID); err != nil || !ok {
+						t.Fatalf("retire = %v, %v", ok, err)
+					}
+				}
+			}
+			f.failNext("schedule")
+			if _, err := f.l.Schedule(limits, nil); err == nil || !limits.Held[id] || !reflect.DeepEqual(f.candidateOf(id), before) {
+				t.Fatalf("failed schedule lost the engine wait: %v, %v", limits.Held, err)
+			}
+			for range 2 {
+				if picks := f.schedule(limits); len(picks) != 0 {
+					t.Fatalf("picked during %s: %+v", reason, picks)
+				}
+				if len(limits.Held) != 0 {
+					t.Fatalf("committed %s wait kept engine markers %v", reason, limits.Held)
+				}
+				c := f.candidateOf(id)
+				if c.Reason != reason || c.Transitions != before.Transitions+1 || f.count(key) != count+1 {
+					t.Errorf("ledger wait = %s, transitions %d, count %d, want %s once", c.Reason, c.Transitions, f.count(key), reason)
+				}
+				if got, err := f.l.ClearEngineWait(id); err != nil || !reflect.DeepEqual(got, c) {
+					t.Fatalf("late engine release changed the ledger's %s wait: %+v, %v", reason, got, err)
+				}
+			}
+			release()
+			picks := f.schedule(limits)
+			if c := f.candidateOf(id); len(picks) != 1 || picks[0].ID != id || c.Reason != 0 || c.Transitions != before.Transitions+2 {
+				t.Fatalf("released wait = %s, transitions %d, picks %+v", c.Reason, c.Transitions, picks)
+			}
+		})
+	}
+}
+
+func TestAdmissionLedgerClearsEngineWaitOnce(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.begin()
+	id := f.criticalArrivals("192.0.2.10")[0]
+	before, err := f.l.Defer(id, admission.ReasonPendingRecovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts, notices := f.countersSnapshot(), f.notices()
+	f.failNext("clear_engine_wait")
+	if _, err := f.l.ClearEngineWait(id); err == nil || !reflect.DeepEqual(f.candidateOf(id), before) {
+		t.Fatalf("failed release lost the original wait: %v", err)
+	}
+	want := before
+	want.Reason = 0
+	want.Transitions++
+	for range 2 {
+		got, err := f.l.ClearEngineWait(id)
+		if err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(f.candidateOf(id), want) {
+			t.Fatalf("release = %+v, %v, want %+v", got, err, want)
+		}
+		if !reflect.DeepEqual(f.countersSnapshot(), counts) || !reflect.DeepEqual(f.notices(), notices) {
+			t.Fatal("clearing the wait changed counters or notices")
+		}
+	}
+}
+
+func TestAdmissionLedgerDatesOnlyCommittedBlockRequests(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetLifetime(func(admission.Candidate) time.Duration { return time.Hour })
+	req := f.request("192.0.2.10", f.published(evidenceSpec{cursor: "first"}))
+	req.LeaseNow = f.wall.Add(time.Hour)
+	before := f.snapshot()
+	f.failNext("enqueue")
+	if _, _, err := f.l.Enqueue(req); err == nil || !reflect.DeepEqual(f.snapshot(), before) {
+		t.Fatalf("failed creation changed the ledger: %v", err)
+	}
+	first, id := f.enqueue(req)
+	bits, _ := f.metaFeatures()
+	if bits != featureLive|1<<12 || !first.RequestLease.Equal(req.LeaseNow) || first.RequestDelay != 0 {
+		t.Fatalf("a saved request date needs a reader that understands it, features %#x", bits)
+	}
+	f.tickAt(f.wall.Add(time.Minute))
+	req.LeaseNow = req.LeaseNow.Add(time.Minute)
+	if _, created, err := f.l.Enqueue(req); err != nil || created || !reflect.DeepEqual(f.candidateOf(id), first) {
+		t.Fatalf("duplicate changed the candidate, created %t, %v", created, err)
+	}
+	req.PreviewTTL = 2 * time.Hour
+	before = f.snapshot()
+	f.failNext("enqueue")
+	if _, _, err := f.l.Enqueue(req); err == nil || !reflect.DeepEqual(f.snapshot(), before) {
+		t.Fatalf("failed replacement changed the ledger: %v", err)
+	}
+	if _, created, err := f.l.Enqueue(req); err != nil || created {
+		t.Fatalf("replacement created %t, %v", created, err)
+	}
+	f.reopen()
+	if c := f.candidateOf(id); !c.FirstQueued.Equal(first.FirstQueued) || !c.RequestLease.Equal(req.LeaseNow) || c.RequestDelay != 0 {
+		t.Fatalf("reopened replacement = %+v, want request at %v", c, req.LeaseNow)
+	}
+	f.setBack(time.Minute)
+	if c := f.candidateOf(id); !c.RequestLease.Equal(req.LeaseNow.Add(-time.Minute)) {
+		t.Fatalf("request time after clock reset = %v", c.RequestLease)
+	}
+	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, featureLive))
+	if _, err := OpenAdmissionLedger(f.db, f.reg); !errors.Is(err, admission.ErrCorruptRecord) {
+		t.Fatalf("reopened request without its feature marker: %v", err)
+	}
+}
+
+func TestAdmissionLedgerReplacementWithoutALeaseReading(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetLifetime(func(admission.Candidate) time.Duration { return time.Hour })
+	req := f.request("192.0.2.10", f.published(evidenceSpec{cursor: "first"}))
+	first, id := f.enqueue(req)
+	if bits, _ := f.metaFeatures(); bits != featureLive {
+		t.Fatalf("plain request changed the layout, features %#x", bits)
+	}
+	f.tickAt(f.wall.Add(time.Minute))
+	req.PreviewTTL = 2 * time.Hour
+	if _, created, err := f.l.Enqueue(req); err != nil || created {
+		t.Fatalf("replacement created %t, %v", created, err)
+	}
+	f.reopen()
+	if c := f.candidateOf(id); !c.FirstQueued.Equal(first.FirstQueued) || !c.RequestLease.IsZero() || c.RequestDelay != time.Minute {
+		t.Fatalf("reopened replacement = %+v, want the later request on the admission clock", c)
+	}
+	if bits, _ := f.metaFeatures(); bits != featureLive|1<<12 {
+		t.Fatalf("replacement missing the request feature, features %#x", bits)
+	}
+}
+
+// Only the queue needs the request time. A reservation fixes the expiry
+// and pays for the same history as a block queued before request times.
+func TestAdmissionLedgerBlockRequestTimeEndsAtReservation(t *testing.T) {
+	for _, clock := range []string{"lease", "admission"} {
+		t.Run(clock, func(t *testing.T) {
+			f := liveLedgerFixture(t)
+			f.l.SetLifetime(func(admission.Candidate) time.Duration { return time.Hour })
+			req := f.request("192.0.2.10", f.published(evidenceSpec{cursor: "first"}))
+			_, id := f.enqueue(req)
+			f.tickAt(f.wall.Add(time.Minute))
+			req.PreviewTTL = 2 * time.Hour
+			if clock == "lease" {
+				req.LeaseNow = f.wall.Add(time.Hour)
+			}
+			queued, created, err := f.l.Enqueue(req)
+			if err != nil || created || (queued.RequestLease.IsZero() && queued.RequestDelay == 0) {
+				t.Fatalf("replacement = %+v, created %t, %v", queued, created, err)
+			}
+			plain := queued
+			plain.RequestLease, plain.RequestDelay = time.Time{}, 0
+			var want uint32
+			if err := f.db.bolt.View(func(tx *bolt.Tx) error {
+				var err error
+				want, err = historyCostOf(tx, plain)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			picks := f.schedule(fullSchedule)
+			if len(picks) != 1 || picks[0].ID != id || picks[0].Bytes != want {
+				t.Errorf("schedule = %+v, want the block at history cost %d", picks, want)
+			}
+			expires := f.wall.Add(req.PreviewTTL)
+			f.failNext("reserve")
+			if _, _, _, err := f.l.Reserve(id, admission.LaneGeneral, expires); err == nil || !reflect.DeepEqual(f.candidateOf(id), queued) {
+				t.Fatalf("failed reservation lost the queued request time: %v", err)
+			}
+			if _, _, ok, err := f.l.Reserve(id, admission.LaneGeneral, expires); err != nil || !ok {
+				t.Fatalf("reserve = %t, %v", ok, err)
+			}
+			f.reopen()
+			c := f.candidateOf(id)
+			if !c.RequestLease.IsZero() || c.RequestDelay != 0 || !c.ExpiresAt.Equal(expires) {
+				t.Errorf("reserved candidate = %+v, want only the fixed deadline %v", c, expires)
+			}
+			if h, ok := f.historyEntry(id); !ok || h.Charged() != want {
+				t.Errorf("history = %+v, found %t, want %d", h, ok, want)
+			}
+		})
+	}
+}
+
+func TestAdmissionLedgerDropsBlockRequestTimeWhenWorkEndsUnreserved(t *testing.T) {
+	for _, state := range []admission.State{admission.StateDryRun, admission.StateRefused, admission.StateDropped} {
+		t.Run(state.String(), func(t *testing.T) {
+			f := liveLedgerFixture(t)
+			req := f.request("192.0.2.10", f.published(evidenceSpec{cursor: "first"}))
+			req.LeaseNow = f.wall.Add(time.Hour)
+			queued, id := f.enqueue(req)
+			if !queued.RequestLease.Equal(req.LeaseNow) {
+				t.Fatal("queued request lacks its lease time")
+			}
+			switch state {
+			case admission.StateDryRun:
+				if _, _, err := f.l.EndDryRun(id); err != nil {
+					t.Fatal(err)
+				}
+			case admission.StateRefused:
+				if _, err := f.l.Terminate(id, admission.ReasonProtected); err != nil {
+					t.Fatal(err)
+				}
+			case admission.StateDropped:
+				f.tickAt(queued.AgeOut)
+				f.schedule(fullSchedule)
+			}
+			if c := f.candidateOf(id); c.State != state || c.Attempts != 0 || !c.RequestLease.IsZero() || c.RequestDelay != 0 {
+				t.Fatalf("ended candidate = %+v, want %s without a request time", c, state)
+			}
+		})
+	}
+}
+
+// An individual refusal commits alongside the rest of the group. It
+// must happen before an invalid date can take a position in the queue.
+func TestAdmissionLedgerRejectsUnrepresentableBlockDateBeforePlacement(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.begin()
+	bad := f.arrival(evidenceSpec{target: "192.0.2.10", cursor: "bad"})
+	bad.Request.LeaseNow = time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC)
+	good := f.arrival(evidenceSpec{target: "192.0.2.11", cursor: "good"})
+	got := f.arrive(bad, good)
+	wantLedgerReason(t, "invalid lease time", got[0].Err, admission.ReasonInvalid)
+	if !got[1].Created || got[1].Err != nil {
+		t.Fatalf("valid neighbor = %+v", got[1])
+	}
+	snap, err := f.l.QueueSnapshot()
+	if err != nil || len(snap.Items) != 1 || snap.Items[0].Key != string(got[1].Candidate) {
+		t.Fatalf("queue after refusal = %+v, %v", snap, err)
+	}
+	f.reopen()
 }

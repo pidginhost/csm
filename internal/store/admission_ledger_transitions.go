@@ -186,7 +186,7 @@ func (q *queueTx) terminate(id admission.CandidateID, c *admission.Candidate, st
 	if err != nil {
 		return err
 	}
-	if err = q.trimUnreservedRoots(c); err != nil {
+	if err = q.trimQueueData(c); err != nil {
 		return err
 	}
 	c.State, c.Disposition, c.Reason, c.NotBefore, c.Link = state, reason.Disposition(), reason, time.Time{}, link
@@ -370,7 +370,7 @@ func (q *queueTx) endDryRun(id admission.CandidateID, c *admission.Candidate) er
 	if err != nil {
 		return err
 	}
-	if err = q.trimUnreservedRoots(c); err != nil {
+	if err = q.trimQueueData(c); err != nil {
 		return err
 	}
 	c.State, c.Disposition, c.Reason, c.NotBefore = admission.StateDryRun, admission.DispositionDryRun, 0, time.Time{}
@@ -605,6 +605,7 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 		c.CustomerLimits[c.Attempts] = lifetime.ttl
 	}
 	c.State, c.Attempts, c.Reason, c.NotBefore = admission.StateReserved, next.Seq, 0, time.Time{}
+	c.RequestLease, c.RequestDelay = time.Time{}, 0
 	c.Transitions++
 	// The mark widens the stored candidate, so it is set before the
 	// history charge pays for it.

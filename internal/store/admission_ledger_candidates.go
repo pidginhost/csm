@@ -52,6 +52,9 @@ func candidateFeatures(c admission.Candidate) uint64 {
 	if c.CustomerLimits != [admission.MaxAttempts]time.Duration{} {
 		bits |= featureCustomerExpiry
 	}
+	if !c.RequestLease.IsZero() || c.RequestDelay != 0 {
+		bits |= featureBlockRequest
+	}
 	return bits
 }
 
@@ -93,8 +96,8 @@ func rootSet(req admission.CandidateRequest) ([]admission.EvidenceID, error) {
 	if req.Preview && req.Kind != admission.KindBlockIP && req.Kind != admission.KindBlockSubnet {
 		return nil, refusal(admission.ReasonInvalid, "only a block can be preview-only")
 	}
-	if req.PreviewTTL < 0 {
-		return nil, refusal(admission.ReasonInvalid, "response lifetime is negative")
+	if err := req.ValidateLifetime(); err != nil {
+		return nil, err
 	}
 	if len(req.Support) >= admission.MaxRoots {
 		return nil, refusal(admission.ReasonInvalid, "candidate has too many roots")
@@ -253,6 +256,7 @@ func (l *AdmissionLedger) enqueueTx(q *queueTx, req admission.CandidateRequest, 
 		State:       admission.StateQueued,
 		Transitions: 1,
 	}
+	dateBlockRequest(&c, now, req.LeaseNow)
 	if err = q.insert(id, c, entryFor(assessment)); err != nil {
 		return admission.Candidate{}, false, err
 	}
@@ -395,6 +399,9 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 	}
 	cur.Roots, cur.Scope.Owner = merged, owner
 	cur.Transitions++
+	if upgrade || longer {
+		dateBlockRequest(&cur, now, req.LeaseNow)
+	}
 	if err = putCandidate(tx, cur); err != nil {
 		return admission.Candidate{}, false, err
 	}
@@ -412,6 +419,18 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 	}
 	stored, err := loadCandidate(tx, id)
 	return stored, false, err
+}
+
+// Only the request that chose the lifetime sets its start. A duplicate
+// keeps that time and a replacement keeps the original queue position.
+func dateBlockRequest(c *admission.Candidate, now, lease time.Time) {
+	if c.Key.Kind != admission.KindBlockIP && c.Key.Kind != admission.KindBlockSubnet {
+		return
+	}
+	c.RequestLease, c.RequestDelay = lease, 0
+	if lease.IsZero() {
+		c.RequestDelay = now.Sub(c.FirstQueued)
+	}
 }
 
 // previewClaimed reports whether only local previews claim queued block cur

@@ -84,6 +84,12 @@ type Candidate struct {
 	// PreviewTTL is the selected lifetime. The first executable request
 	// replaces a preview's lifetime. Zero uses the configured lifetime.
 	PreviewTTL time.Duration
+	// RequestLease dates the request that set a block's lifetime on the
+	// firewall clock. Without that reading, RequestDelay dates it from
+	// FirstQueued on the admission clock. Neither moves queue priority.
+	// Kept only until the first reservation or the end of the request.
+	RequestLease time.Time
+	RequestDelay time.Duration
 	// Preview marks an address or range block the legacy writer still
 	// applies: admission only previews it. An arrival admission must
 	// execute clears it.
@@ -175,6 +181,8 @@ type candidateRecord struct {
 	Link            *linkRecord  `json:"link,omitempty"`
 
 	CustomerLimits [MaxAttempts]time.Duration `json:"customer_limits,omitzero"`
+	RequestLease   int64                      `json:"request_lease,omitempty"`
+	RequestDelay   time.Duration              `json:"request_delay,omitempty"`
 }
 
 // Validate checks the record's invariants.
@@ -220,6 +228,20 @@ func (c Candidate) record() (candidateRecord, error) {
 	}
 	if c.Preview && c.Key.Kind != KindBlockIP && c.Key.Kind != KindBlockSubnet {
 		return bad("only a block can be preview-only")
+	}
+	var requestLease int64
+	if !c.RequestLease.IsZero() || c.RequestDelay != 0 {
+		if c.State != StateQueued || c.Attempts != 0 || (c.Key.Kind != KindBlockIP && c.Key.Kind != KindBlockSubnet) {
+			return bad("only a block awaiting its first reservation can have a request time")
+		}
+		if !c.RequestLease.IsZero() {
+			var ok bool
+			if requestLease, ok = unixNano(c.RequestLease); !ok || c.RequestDelay != 0 {
+				return bad("block request lease time is invalid")
+			}
+		} else if c.RequestDelay < 0 || c.RequestDelay >= c.AgeOut.Sub(c.FirstQueued) || c.Transitions < 2 {
+			return bad("block replacement is outside the queue wait")
+		}
 	}
 	if c.Long && (c.Key.Kind != KindBlockIP || c.Attempts == 0) {
 		return bad("only a reserved block can be long")
@@ -306,6 +328,7 @@ func (c Candidate) record() (candidateRecord, error) {
 		Effect: c.Scope.Effect, Entry: c.Entry, Check: c.Check, FindingID: c.FindingID, Roots: c.Roots,
 		FirstQueued: first, AgeOut: ageOut, State: c.State, Reason: c.Reason, Disposition: c.Disposition,
 		Attempts: c.Attempts, ExpiresAt: expires, CustomerLimits: c.CustomerLimits,
+		RequestLease: requestLease, RequestDelay: c.RequestDelay,
 		PreviewTTL: int64(c.PreviewTTL), Preview: c.Preview, Long: c.Long, Central: c.Central,
 		PreviewClaimed: c.PreviewClaimed, NotBefore: notBefore, Transitions: c.Transitions,
 	}
@@ -381,6 +404,7 @@ func UnmarshalCandidate(data []byte) (Candidate, error) {
 		Entry: rec.Entry, Check: rec.Check, FindingID: rec.FindingID, Roots: rec.Roots,
 		FirstQueued: fromNano(rec.FirstQueued), AgeOut: fromNano(rec.AgeOut), State: rec.State, Reason: rec.Reason,
 		Disposition: rec.Disposition, Attempts: rec.Attempts, ExpiresAt: fromNano(rec.ExpiresAt), PreviewTTL: time.Duration(rec.PreviewTTL),
+		RequestLease: fromNano(rec.RequestLease), RequestDelay: rec.RequestDelay,
 		Preview: rec.Preview, Long: rec.Long, CustomerLimits: rec.CustomerLimits, Central: rec.Central,
 		PreviewClaimed: rec.PreviewClaimed, NotBefore: fromNano(rec.NotBefore), Transitions: rec.Transitions,
 	}
