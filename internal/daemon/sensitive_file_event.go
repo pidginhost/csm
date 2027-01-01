@@ -24,6 +24,9 @@ type SensitiveFileEvent struct {
 	// Ancestors of a rename, from the parent up to the first zero entry.
 	Ancestors [sensitiveAncestors]sensitiveAncestor
 	Comm      string
+	// Dir and Owner are what the watch was for: the inode of the file's
+	// directory, and the user whose own crontab it is, or 0.
+	Dir, Owner uint64
 
 	// Path is the watched file the event is about. The kernel does not send it.
 	// It is looked up on arrival, because another file can have the inode number
@@ -43,7 +46,7 @@ type sensitiveAncestor struct {
 // process that waits for them. The rest of the chain is read from /proc.
 const sensitiveAncestors = 4
 
-const sensitiveFileEventSize = 4 + 4 + 4 + 4 + 8 + 8 + 8 + 8 + sensitiveAncestors*(8+4+4) + 16
+const sensitiveFileEventSize = 4 + 4 + 4 + 4 + 8 + 8 + 8 + 8 + sensitiveAncestors*(8+4+4) + 16 + 8 + 8
 
 func decodeSensitiveFileEvent(b []byte) (SensitiveFileEvent, error) {
 	if len(b) < sensitiveFileEventSize {
@@ -65,5 +68,6 @@ func decodeSensitiveFileEvent(b []byte) (SensitiveFileEvent, error) {
 		b = b[16:]
 	}
 	ev.Comm = nullTerm(b[:16])
+	ev.Dir, ev.Owner = binary.LittleEndian.Uint64(b[16:24]), binary.LittleEndian.Uint64(b[24:32])
 	return ev, nil
 }

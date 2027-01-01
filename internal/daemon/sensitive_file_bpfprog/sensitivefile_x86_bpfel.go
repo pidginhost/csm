@@ -41,7 +41,14 @@ type SensitiveFileSensitiveEvent struct {
 		Pid         uint32
 		Root        uint32
 	}
-	Comm [16]uint8
+	Comm  [16]uint8
+	Watch SensitiveFileWatchedFile
+}
+
+type SensitiveFileWatchedFile struct {
+	_     structs.HostLayout
+	Dir   uint64
+	Owner uint64
 }
 
 // Names of all BPF objects in the ELF.

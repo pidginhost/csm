@@ -12,14 +12,15 @@ import (
 
 const uidCacheMissTTL = time.Minute
 
-// uidCache caches uid -> username from /etc/passwd. A Lookup reads the file
-// again only after it changed: a new account can get a removed account's uid.
+// uidCache reads /etc/passwd again only after it changed: a new account
+// can get a removed account's UID.
 type uidCache struct {
 	lastHomeRead time.Time
 	parsed       os.FileInfo // the file m was read from, nil before the first read
 	path         string
 	mu           sync.RWMutex
 	m            map[uint32]string
+	byName       map[string]uint32
 	homes        map[string]string
 }
 
@@ -49,23 +50,31 @@ func swapDefaultUIDCacheForTest(path string) func() {
 func SwapUIDCacheForTest(path string) func() { return swapDefaultUIDCacheForTest(path) }
 
 func (c *uidCache) Lookup(uid uint32) string {
+	names, _, _ := c.accounts()
+	if name, ok := names[uid]; ok {
+		return name
+	}
+	return fmt.Sprintf("uid:%d", uid)
+}
+
+// A reload replaces both maps, so readers can keep this snapshot. Reports
+// can use the last known name during a read failure. A crontab watch must
+// have a current account before it can omit events for that UID.
+func (c *uidCache) accounts() (names map[uint32]string, byName map[string]uint32, current bool) {
 	info, err := os.Stat(c.path)
 	c.mu.RLock()
-	name, known := c.m[uid]
-	stale := err == nil && !c.readFrom(info)
+	if err != nil || c.readFrom(info) {
+		names, byName = c.m, c.byName
+		c.mu.RUnlock()
+		return names, byName, err == nil
+	}
 	c.mu.RUnlock()
-	if stale {
-		c.mu.Lock()
-		if !c.readFrom(info) {
-			_ = c.parseLocked()
-		}
-		name, known = c.m[uid]
-		c.mu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.readFrom(info) {
+		err = c.parseLocked()
 	}
-	if !known {
-		return fmt.Sprintf("uid:%d", uid)
-	}
-	return name
+	return c.m, c.byName, err == nil
 }
 
 // readFrom reports whether the cache holds the file that info describes.
@@ -78,6 +87,7 @@ func (c *uidCache) readFrom(info os.FileInfo) bool {
 func (c *uidCache) Refresh() {
 	c.mu.Lock()
 	c.m = map[uint32]string{}
+	c.byName = nil
 	c.homes = map[string]string{}
 	c.lastHomeRead = time.Time{}
 	c.parsed = nil
@@ -128,11 +138,15 @@ func (c *uidCache) parseLocked() error {
 	}
 	c.parsed = info
 	c.m = make(map[uint32]string)
+	c.byName = make(map[string]uint32)
 	c.homes = make(map[string]string)
 	for uid, fields := range passwdEntries(data) {
 		// The first login owns the UID. Additional FTP logins can share it.
 		if _, shared := c.m[uid]; !shared {
 			c.m[uid] = fields[0]
+		}
+		if _, known := c.byName[fields[0]]; !known {
+			c.byName[fields[0]] = uid
 		}
 		if len(fields) >= 6 {
 			c.homes[fields[0]] = fields[5]

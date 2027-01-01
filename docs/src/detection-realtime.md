@@ -241,6 +241,10 @@ To silence a file completely, suppress both names for its path. If you suppress 
 Both backends key on the path, not the inode. Most tools replace a config file by writing a temporary file and renaming it over the target. The `bpf` backend records the process behind such a replacement. Its next refresh reports the change with that process and rates it like a write in place. The refresh compares content and security metadata per path:
 
 - A rename-over is reported as a change on the existing file.
+- The BPF watcher reports non-root users' edits to their own crontabs at the next refresh without naming a process. If the owner replaces the file, that refresh compares the final state, including any later edits by others, and resumes live monitoring.
+- When a user edits their crontab while another process changes a system file, the BPF alert for the system file names that process.
+- The refresh compares all files in the user crontab spool, including temporary files. For a crontab with multiple hard links, the BPF watcher reports changes by any writer.
+- For symbolic links, the BPF watcher monitors the target. Queued writes and replacements keep the watched name if the link changes.
 - Only a path no previous refresh had seen is reported as newly appeared.
 - A refresh finds no change when a regular file keeps the same bytes, permissions and ownership. The live hook still reports writes to root persistence files, including CSM-managed systemd drop-ins.
 - Symlink targets are tracked, so retargeting a watched path remains visible even when both targets contain the same bytes.
@@ -2005,7 +2009,7 @@ CSM processes queued writes before a refresh. If a live finding has been deliver
 
 When several replacements affect the same path, CSM reports the most severe change with the process that made it. For example, a non-root process that undoes a control panel account update raises a Critical alert. A scheduled check covers only the content it read. Separate permission changes remain visible even when the bytes stay the same.
 
-CSM also reports a replacement that undoes its own restore. If two watched files trade places, CSM tracks later changes to each path separately. A delayed process report can raise the severity of an earlier alert for the same version.
+CSM also reports a replacement that undoes its own restore. When watched files trade places or replacements overlap a refresh, CSM tracks the writer and severity separately for each path. A delayed process report can raise the severity of an earlier alert for the same version.
 
 #### A file written in many steps
 

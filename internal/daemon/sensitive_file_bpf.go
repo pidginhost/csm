@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
+	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/bpf"
@@ -101,8 +103,10 @@ type sensitiveRename struct {
 
 type pendingRename struct {
 	old, next fileid
-	pid       uint32 // preserved even for CSM and crontab owners
+	dir       uint64 // target directory at the hook
+	pid       uint32 // preserved even for CSM
 	displaced bool   // neither inode was at the path at the first event
+	peer      string // other watched name of next before the rename
 	writer    checks.SensitiveWriter
 	reverse   *checks.SensitiveWriter
 }
@@ -116,6 +120,10 @@ type refreshReceipt struct {
 type fileid struct {
 	Dev uint64
 	Ino uint64
+}
+
+func (id fileid) matches(st *syscall.Stat_t) bool {
+	return st.Ino == id.Ino && kernelDeviceID(uint64(st.Dev)) == id.Dev
 }
 
 func startSensitiveFileBPF(_ context.Context, alertCh chan<- alert.Finding, cfg *config.Config) (*sensitiveFileBPF, error) {
@@ -186,34 +194,76 @@ func (s *sensitiveFileBPF) initializeWatchset() error {
 	return nil
 }
 
-// watchTargets returns the files whose writes the hook reports, and all the
+// regularTargets returns the files whose writes the hook reports, and all the
 // paths that exist. Only regular files are hooked: a masked unit is a link to
 // /dev/null, which the whole host writes to.
-func (s *sensitiveFileBPF) watchTargets(paths []string, complete bool) (hooked map[fileid]string, present []string) {
-	s.incomplete = !complete
+func regularTargets(paths []string) (hooked map[fileid]string, present []string, complete bool) {
+	complete = true
 	hooked = make(map[fileid]string)
 	links := checks.RootWatchLinks(paths)
 	for _, p := range paths {
 		var st syscall.Stat_t
 		if err := syscall.Lstat(p, &st); err != nil {
 			if !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ENOTDIR) {
-				s.incomplete = true
+				complete = false
 			}
 			continue
 		}
 		present = append(present, p)
+		if crontabTemp(p) && singleRegularFile(&st) {
+			// It becomes a user's crontab in a moment, and a watch on it
+			// would not know the owner. Its rename over a crontab counts.
+			continue
+		}
 		linked := st.Mode&syscall.S_IFMT == syscall.S_IFLNK
 		if linked && (links[p].Watched != "" || syscall.Stat(p, &st) != nil) {
 			continue
 		}
 		if st.Mode&syscall.S_IFMT == syscall.S_IFREG {
 			id := fileid{Dev: kernelDeviceID(uint64(st.Dev)), Ino: st.Ino}
-			// A write belongs to the file, not to a link that enables it.
-			if _, taken := hooked[id]; !taken || !linked {
-				hooked[id] = p
-			}
+			selectWatchTarget(hooked, id, p, !linked)
 		}
 	}
+	return hooked, present, complete
+}
+
+// A crontab name describes only a regular file with no other hard links.
+// The hook also follows writes to the target of a symbolic link.
+func singleRegularFile(st *syscall.Stat_t) bool {
+	return st.Mode&syscall.S_IFMT == syscall.S_IFREG && st.Nlink <= 1
+}
+
+func directCrontab(path string) bool {
+	var st syscall.Stat_t
+	return syscall.Lstat(path, &st) == nil && singleRegularFile(&st)
+}
+
+func ownerCrontabChange(path string, uid uint32) bool {
+	return ownCrontab(path, uid) && directCrontab(path)
+}
+
+// Prefer a listed file over an enabling link or a retained path. A shared
+// inode must keep the watch that reports every writer, in either order.
+func selectWatchTarget(hooked map[fileid]string, id fileid, path string, direct bool) {
+	current := hooked[id]
+	if current == "" || !deferredCrontab(path) && (direct || deferredCrontab(current)) {
+		hooked[id] = path
+	}
+}
+
+// The owner's next crontab can take a number the rename freed.
+func holdsOwnersCrontab(path string) bool {
+	var st syscall.Stat_t
+	return syscall.Lstat(path, &st) == nil && singleRegularFile(&st) && st.Uid != 0 && st.Uid == crontabOwnerUID(path)
+}
+
+func deferredCrontab(path string) bool {
+	return crontabTemp(path) || crontabOwnerUID(path) != 0
+}
+
+func (s *sensitiveFileBPF) watchTargets(paths []string, complete bool) (map[fileid]string, []string) {
+	hooked, present, readable := regularTargets(paths)
+	s.incomplete = !complete || !readable
 	if s.incomplete {
 		// A partial listing cannot retire a watch. A known path may
 		// already hold a replacement whose event is still queued.
@@ -222,7 +272,7 @@ func (s *sensitiveFileBPF) watchTargets(paths []string, complete bool) (hooked m
 			listed[path] = true
 		}
 		for id, path := range s.paths {
-			if listed[path] {
+			if listed[path] || crontabTemp(path) && directCrontab(path) {
 				continue
 			}
 			var st syscall.Stat_t
@@ -230,9 +280,7 @@ func (s *sensitiveFileBPF) watchTargets(paths []string, complete bool) (hooked m
 			switch {
 			case err == nil && st.Mode&syscall.S_IFMT == syscall.S_IFREG:
 				current := fileid{Dev: kernelDeviceID(uint64(st.Dev)), Ino: st.Ino}
-				if _, found := hooked[current]; !found {
-					hooked[current] = path
-				}
+				selectWatchTarget(hooked, current, path, false)
 			case err != nil && !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ENOTDIR):
 				if _, found := hooked[id]; !found {
 					hooked[id] = path
@@ -244,68 +292,264 @@ func (s *sensitiveFileBPF) watchTargets(paths []string, complete bool) (hooked m
 }
 
 type sensitiveWatchMap interface {
+	Lookup(key, value any) error
 	Put(key, value any) error
 	Delete(key any) error
 }
 
 var sensitiveWatches = func(objs *bpfprog.SensitiveFileObjects) sensitiveWatchMap { return objs.Watched }
 
-// watch adds id to the kernel's map, with the directory in which a rename over
-// it counts. Without a known directory only writes are seen.
-func (s *sensitiveFileBPF) watch(id fileid, path string) error {
+type sensitiveWatchset map[fileid]bpfprog.SensitiveFileWatchedFile
+
+func (s *sensitiveFileBPF) lookupWatch(id fileid) (bpfprog.SensitiveFileWatchedFile, bool, error) {
+	key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
+	var value bpfprog.SensitiveFileWatchedFile
+	err := sensitiveWatches(s.objs).Lookup(&key, &value)
+	if errors.Is(err, ebpf.ErrKeyNotExist) {
+		return value, false, nil
+	}
+	return value, err == nil, err
+}
+
+// Installation and retirement must agree on the directory and owner. For
+// a missing name we only have its former path to compare with the map.
+func watchValue(path string, entry *syscall.Stat_t) bpfprog.SensitiveFileWatchedFile {
+	var value bpfprog.SensitiveFileWatchedFile
+	switch {
+	case entry == nil || singleRegularFile(entry):
+		value.Owner = uint64(crontabOwnerUID(path))
+	case entry.Mode&syscall.S_IFMT == syscall.S_IFLNK:
+		target, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return value
+		}
+		path = target
+	}
 	var dir syscall.Stat_t
-	if target, err := filepath.EvalSymlinks(path); err != nil || syscall.Stat(filepath.Dir(target), &dir) != nil {
-		dir.Ino = 0
+	if syscall.Stat(filepath.Dir(path), &dir) == nil {
+		value.Dir = dir.Ino
+	}
+	return value
+}
+
+func currentWatchValue(path string) bpfprog.SensitiveFileWatchedFile {
+	var entry syscall.Stat_t
+	if syscall.Lstat(path, &entry) != nil {
+		return watchValue(path, nil)
+	}
+	return watchValue(path, &entry)
+}
+
+// watch reports whether id still names a live target at path. Pin the inode
+// through the last check so a temporary file cannot reuse its number while
+// we put the watch in place or take it back.
+func (s *sensitiveFileBPF) watch(id fileid, path string) (bool, error) {
+	// Account lookup can block. Verify the inode after the lookup, before
+	// changing a slot the hook may have assigned to a different file.
+	var entry syscall.Stat_t
+	if err := syscall.Lstat(path, &entry); err != nil {
+		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
+			return false, s.unwatchIfUnchanged(id, watchValue(path, nil))
+		}
+		return false, err
+	}
+	value := watchValue(path, &entry)
+	if value.Owner == 0 && singleRegularFile(&entry) && crontabTemp(path) {
+		return false, s.unwatchIfUnchanged(id, value)
+	}
+	flags, stat := unix.O_PATH|unix.O_CLOEXEC, syscall.Stat
+	if entry.Mode&syscall.S_IFMT != syscall.S_IFLNK {
+		// A symlink to the same inode is a watch on a different name.
+		flags |= unix.O_NOFOLLOW
+		stat = syscall.Lstat
+	}
+	fd, err := unix.Open(path, flags, 0)
+	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
+		return false, s.unwatchIfUnchanged(id, value)
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var file syscall.Stat_t
+	if err := syscall.Fstat(fd, &file); err != nil {
+		return false, err
+	}
+	if file.Mode&syscall.S_IFMT != syscall.S_IFREG || !id.matches(&file) || value.Owner != 0 && file.Nlink != 1 {
+		return false, s.unwatchIfUnchanged(id, value)
+	}
+	if ok, err := s.putWatch(id, path, value); !ok {
+		return false, err
+	}
+	statErr := stat(path, &entry)
+	if statErr == nil && id.matches(&entry) && (value.Owner == 0 || entry.Nlink == 1) {
+		return true, nil
+	}
+	return false, s.undoWatch(id, value, statErr)
+}
+
+func (s *sensitiveFileBPF) undoWatch(id fileid, value bpfprog.SensitiveFileWatchedFile, err error) error {
+	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
+		err = nil // a missing name is a normal inventory change
+	}
+	return errors.Join(err, s.unwatchIfUnchanged(id, value))
+}
+
+func (s *sensitiveFileBPF) putWatch(id fileid, path string, value bpfprog.SensitiveFileWatchedFile) (bool, error) {
+	if value.Owner != 0 {
+		// Leave an existing watch alone. Rewriting it could undo a
+		// concurrent deletion and would require waiting on the directory.
+		existing, ok, err := s.lookupWatch(id)
+		if err != nil {
+			return false, err
+		}
+		if ok && existing == value {
+			return true, nil
+		}
 	}
 	key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
-	return sensitiveWatches(s.objs).Put(&key, &dir.Ino)
+	if err := sensitiveWatches(s.objs).Put(&key, &value); err != nil {
+		return false, err
+	}
+	if value.Owner == 0 {
+		return true, nil
+	}
+	if err := waitForCrontabRename(path); err != nil {
+		return false, s.undoWatch(id, value, err)
+	}
+	// The hook also runs for a rename that ultimately fails. In
+	// that case the path still matches but the watch can be gone.
+	current, ok, err := s.lookupWatch(id)
+	if err != nil {
+		return false, errors.Join(err, s.unwatchIfUnchanged(id, value))
+	}
+	return ok && current == value, nil
+}
+
+// The hook can delete the slot before Put while stat still sees the old
+// name. Reading the directory takes its shared inode lock, so a rename
+// already past the hook has finished by the time we check the name again.
+func waitForCrontabRename(path string) error {
+	dir, err := os.OpenFile(filepath.Dir(path), os.O_RDONLY|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	_, err = dir.Readdirnames(1)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
+}
+
+// Even a pinned inode can move to another watched path during verification.
+func (s *sensitiveFileBPF) unwatchIfUnchanged(id fileid, before bpfprog.SensitiveFileWatchedFile) error {
+	current, ok, err := s.lookupWatch(id)
+	if !ok || current != before {
+		return err
+	}
+	return s.unwatch(id)
+}
+
+// unwatch frees the slot of id. The kernel may have done so already.
+func (s *sensitiveFileBPF) unwatch(id fileid) error {
+	key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
+	if err := sensitiveWatches(s.objs).Delete(&key); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+		return err
+	}
+	return nil
 }
 
 // watchedInodes lists the kernel's map. It can hold inodes that s.paths does
 // not: a rename adds one there even when its event is lost.
-func (s *sensitiveFileBPF) watchedInodes() ([]fileid, error) {
-	var ids []fileid
+func (s *sensitiveFileBPF) watchedInodes() (sensitiveWatchset, error) {
+	// Deleting the iterator's cursor restarts a hash walk. Keep each slot
+	// once and retry an interrupted walk without waiting for a quiet host.
+	watched := make(sensitiveWatchset)
 	var key bpfprog.SensitiveFileFileid
-	var dir uint64
-	it := s.objs.Watched.Iterate()
-	for it.Next(&key, &dir) {
-		ids = append(ids, fileid{Dev: key.Dev, Ino: key.Ino})
+	var value bpfprog.SensitiveFileWatchedFile
+	var err error
+	for range 2 {
+		it := s.objs.Watched.Iterate()
+		for it.Next(&key, &value) {
+			watched[fileid{Dev: key.Dev, Ino: key.Ino}] = value
+		}
+		err = it.Err()
+		if !errors.Is(err, ebpf.ErrIterationAborted) {
+			break
+		}
 	}
-	return ids, it.Err()
+	return watched, err
 }
 
 func (s *sensitiveFileBPF) refreshWatchset(reportNew bool) error {
-	watched, updateErr := s.watchedInodes() // first, to keep what a rename adds from here on
-	paths, complete := checks.SensitiveInventory()
-	if updateErr != nil && !reportNew {
-		return fmt.Errorf("list watched inodes: %w", updateErr)
+	watched, err := s.watchedInodes() // first, to keep what a rename adds from here on
+	if err != nil && !reportNew {
+		return fmt.Errorf("list watched inodes: %w", err)
 	}
+	paths, complete := checks.SensitiveInventory()
+	return errors.Join(err, s.refreshPaths(watched, paths, complete, reportNew))
+}
+
+func (s *sensitiveFileBPF) refreshPaths(watched sensitiveWatchset, paths []string, complete, reportNew bool) error {
+	// Settling an earlier rename may retire a number now in use by a
+	// different file. Finish that before installing the new watches.
+	s.resolveReplacements(true)
+	var updateErr error
 	next, present := s.watchTargets(paths, complete)
 
 	// Free obsolete slots before inserting replacements. A full inode map
 	// must not prevent the path comparison of an already running watcher.
-	for _, id := range watched {
-		if _, ok := next[id]; !ok {
-			key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
-			if err := sensitiveWatches(s.objs).Delete(&key); err != nil {
-				updateErr = fmt.Errorf("delete watched inode: %w", err)
-			}
+	for id, before := range watched {
+		if _, ok := next[id]; ok {
+			continue
+		}
+		if err := s.unwatchIfUnchanged(id, before); err != nil {
+			updateErr = fmt.Errorf("retire watched inode: %w", err)
 		}
 	}
 	// Write known inodes again too: a rename can add one to both maps while
 	// the loop above removes its previous use from the kernel's.
-	for id, path := range next {
-		if err := s.watch(id, path); err != nil {
-			updateErr = fmt.Errorf("update watched map: %w", err)
-			if !reportNew {
-				return updateErr
+	// Give a path that moved during installation one fresh lookup. A
+	// continuously changing crontab must not hold up the rest of the set.
+	batch := next
+	for attempt := range 2 {
+		var moved []string
+		for id, path := range batch {
+			if attempt > 0 && next[id] != "" {
+				continue
 			}
-			delete(next, id)
+			ok, err := s.watch(id, path)
+			if err != nil {
+				updateErr = fmt.Errorf("update watched map: %w", err)
+				if !reportNew {
+					return updateErr
+				}
+				if s.incomplete && s.paths[id] == path {
+					// Keep an unreadable path unless the hook already
+					// dropped its watch. Queued events have previousPaths.
+					if _, live, lookupErr := s.lookupWatch(id); live || lookupErr != nil {
+						continue
+					}
+				}
+			} else if !ok && attempt == 0 {
+				moved = append(moved, path)
+			}
+			if ok {
+				next[id] = path
+			} else {
+				delete(next, id)
+			}
 		}
+		if len(moved) == 0 {
+			break
+		}
+		batch, _, complete = regularTargets(moved)
+		s.incomplete = s.incomplete || !complete
 	}
 	digests := s.digests
 	if reportNew {
-		digests = s.refreshDigests(present, true)
+		digests = s.compareDigests(present, true)
 	} else {
 		// The backend selector gives us the state store after attachment.
 		s.initialPaths = present
@@ -335,6 +579,11 @@ func (s *sensitiveFileBPF) publishWatchset(next map[fileid]string, digests map[s
 }
 
 func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[string]checks.SensitiveFileState {
+	s.resolveReplacements(true)
+	return s.compareDigests(present, reportNew)
+}
+
+func (s *sensitiveFileBPF) compareDigests(present []string, reportNew bool) map[string]checks.SensitiveFileState {
 	// Startup and the event loop serialize all digest changes. Hashing reads
 	// every watchset file, so it happens outside the lock.
 	s.mu.RLock()
@@ -344,7 +593,6 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 	if !reportNew {
 		prevDigests = checks.RootReferences(s.store)
 	}
-	s.resolveReplacements(true)
 	s.refreshed = make(map[string]refreshReceipt)
 	started := time.Now()
 	versions := make(map[string]string)
@@ -534,7 +782,7 @@ func (s *sensitiveFileBPF) receive(writes sensitiveWrites, ev SensitiveFileEvent
 		// The inode was just unwatched, there is no path to report.
 	case ev.Replaced != 0:
 		writer := checks.SensitiveWriter{UID: ev.UID}
-		if !ev.fromCSM() && !ownCrontab(ev.Path, ev.UID) {
+		if !ev.fromCSM() {
 			writer = checks.SensitiveWriter{UID: ev.UID, PID: ev.PID, Comm: ev.Comm, Ancestry: ev.provenance()}
 		}
 		if pending, ok := s.replaced[ev.Path]; ok {
@@ -546,21 +794,25 @@ func (s *sensitiveFileBPF) receive(writes sensitiveWrites, ev SensitiveFileEvent
 			s.replaced[ev.Path] = pending
 			s.resolveExchange(ev.Path, pending, fileid{})
 		} else {
-			s.recordRename(ev.Path, pendingRename{next: fileid{Dev: ev.Dev, Ino: ev.Ino}, writer: writer})
+			s.recordRename(ev.Path, pendingRename{next: fileid{Dev: ev.Dev, Ino: ev.Ino}, dir: ev.Dir, writer: writer})
 		}
 	default:
 		writes.add(ev, s.reportWrite)
 	}
 }
 
-// retire removes an obsolete mapping from both generations. A burst can
-// already be several renames ahead of the event being consumed.
-func (s *sensitiveFileBPF) retire(id fileid) {
+// Another path can use the same number in either inventory while its
+// rename is still queued. Retire only the name that was replaced.
+func (s *sensitiveFileBPF) retire(id fileid, path string) {
+	if cmp.Or(s.paths[id], s.previousPaths[id]) != path {
+		return
+	}
 	delete(s.paths, id)
-	delete(s.previousPaths, id)
+	if s.previousPaths[id] == path {
+		delete(s.previousPaths, id)
+	}
 	if s.objs != nil {
-		key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
-		if err := sensitiveWatches(s.objs).Delete(&key); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+		if err := s.unwatchIfUnchanged(id, currentWatchValue(path)); err != nil {
 			csmlog.Warn("sensitive_file bpf: cannot retire watch", "err", err)
 		}
 	}
@@ -572,6 +824,8 @@ var (
 	processStartedAt = func(pid int) (time.Time, bool) { return rootProcessClock.ReadStartedAt(pid) }
 	renameAncestry   = liveRenameAncestry
 	ownCrontab       = checks.IsOwnCrontab
+	crontabOwnerUID  = checks.CrontabOwnerUID
+	crontabTemp      = checks.IsCrontabTemp
 	ownPID           = uint32(os.Getpid())
 )
 
@@ -584,6 +838,14 @@ func (s *sensitiveFileBPF) resolveReplacements(final bool) {
 		}
 		// A flush can split the two hooks. Leave both names available
 		// to the second hook, including in the pre-refresh watchset.
+		if p.peer != "" && s.paths[p.next] == path {
+			if !final {
+				continue
+			}
+			// The inventory will publish the current names. Preserve
+			// the original pair for a reverse hook still in the queue.
+			s.paths[p.next] = p.peer
+		}
 		if other := s.paths[p.next]; other != "" && other != path &&
 			(sensitivePathMatchesFileID(other, p.old) || sensitivePathMatchesFileID(path, p.next)) {
 			if final {
@@ -616,6 +878,28 @@ func (s *sensitiveFileBPF) resolveExchange(path string, p pendingRename, incomin
 	other := s.paths[p.next]
 	peer, ok := s.replaced[other]
 	if !ok || other == path || peer.old != p.next || peer.next != p.old {
+		if p.peer == "" || !sensitivePathMatchesFileID(p.peer, p.old) {
+			return false
+		}
+		// The first hook copies its directory and owner to both slots.
+		// Across directories the reverse hook cannot match that watch.
+		want := currentWatchValue(p.peer)
+		if want.Owner != 0 {
+			return false
+		}
+		if s.objs != nil {
+			watch, _, err := s.lookupWatch(p.old)
+			if err == nil && watch != want {
+				_, err = s.watch(p.old, p.peer)
+			}
+			if err != nil {
+				csmlog.Warn("sensitive_file bpf: cannot verify exchange watch", "err", err)
+			}
+		}
+		if p.dir != 0 && want.Dir != 0 && p.dir != want.Dir && sensitivePathMatchesFileID(path, p.next) {
+			s.landReplacement(path, p)
+			return true
+		}
 		return false
 	}
 	// An original still in place suggests a failed exchange, unless a
@@ -637,28 +921,51 @@ func (s *sensitiveFileBPF) resolveExchange(path string, p pendingRename, incomin
 func (s *sensitiveFileBPF) landBoth(path string, p pendingRename) {
 	delete(s.replaced, path)
 	s.recordRename(path, p)
-	s.retire(p.next)
+	s.retire(p.next, path)
 	s.paths[p.old] = path
-	s.recordRename(path, pendingRename{next: p.old, writer: *p.reverse})
+	s.recordRename(path, pendingRename{next: p.old, dir: p.dir, writer: *p.reverse})
 }
 
 func (s *sensitiveFileBPF) landReplacement(path string, p pendingRename) {
 	delete(s.replaced, path)
-	if other := s.paths[p.next]; other != "" && other != path && sensitivePathMatchesFileID(other, p.old) {
-		s.paths[p.old] = other
-	} else if owner := s.paths[p.old]; owner == "" || owner == path {
-		s.retire(p.old)
+	other := s.paths[p.next]
+	if other == path && p.peer != "" && !holdsOwnersCrontab(p.peer) {
+		other = p.peer
 	}
-	s.paths[p.next] = path
+	if other != "" && other != path && sensitivePathMatchesFileID(other, p.old) {
+		s.paths[p.old] = other
+	} else {
+		s.retire(p.old, path)
+	}
+	// A later hook can already have given the replacement to another
+	// file while this rename was pending.
+	if other == "" || other == path || other == p.peer {
+		s.paths[p.next] = path
+	}
 	s.recordRename(path, p)
 }
 
 func (s *sensitiveFileBPF) recordRename(path string, p pendingRename) {
 	id, writer := p.next, p.writer
+	// After a swap the old inode belongs to the peer. A write already
+	// queued on it can still carry this name's watch.
+	if s.previousPaths[p.old] == path {
+		delete(s.previousPaths, p.old)
+	}
+	// A rename reported in the crontab's own directory passed the kernel's
+	// owner check. The replaced file can have had a second link.
+	if writer.PID != 0 && ownerCrontabChange(path, writer.UID) && p.dir != currentWatchValue(path).Dir {
+		writer = checks.SensitiveWriter{UID: writer.UID}
+	}
 	// Retiring an earlier inode can race with the kernel reusing its
 	// number for this replacement. Restore the watch on the current file.
 	if s.objs != nil && sensitivePathMatchesFileID(path, id) {
-		if err := s.watch(id, path); err != nil {
+		if crontabTemp(path) && directCrontab(path) {
+			// A queued event can still name a login the refresh retired.
+			if s.paths[id] == path {
+				s.retire(id, path)
+			}
+		} else if _, err := s.watch(id, path); err != nil {
 			csmlog.Warn("sensitive_file bpf: cannot watch replacement", "err", err)
 		}
 	}
@@ -923,6 +1230,35 @@ func (s *sensitiveFileBPF) reportWrite(ev SensitiveFileEvent, last checks.Sensit
 	return s.evaluateWrite(ev, last, settled, s.reportReplacement)
 }
 
+func (ev SensitiveFileEvent) watch() bpfprog.SensitiveFileWatchedFile {
+	return bpfprog.SensitiveFileWatchedFile{Dir: ev.Dir, Owner: ev.Owner}
+}
+
+// Compare watches only to distinguish competing names. A single name
+// survives changes to the directory, link target or number of links.
+func (ev SensitiveFileEvent) isAbout(path string) bool {
+	return path != "" && (ev.Dir == 0 || currentWatchValue(path) == ev.watch())
+}
+
+// A second event on the replacement proves the hook installed its watch.
+// The peer's own watch, or its removal by the owner, puts the refresh
+// after that hook. A pending swap would still have the copied watch.
+func (s *sensitiveFileBPF) peerReused(path string, p pendingRename, ev SensitiveFileEvent) bool {
+	if ev.Dir == 0 || s.objs == nil || s.previousPaths == nil || !ev.isAbout(path) {
+		return false
+	}
+	peer := currentWatchValue(p.peer)
+	if peer == ev.watch() {
+		return false
+	}
+	watch, ok, err := s.lookupWatch(p.next)
+	if err != nil {
+		csmlog.Warn("sensitive_file bpf: cannot verify peer watch", "err", err)
+		return false
+	}
+	return !ok || watch == peer
+}
+
 // eventPath returns the watched path ev is about, or "". A renamed file takes
 // over the path of the one it replaced, whatever its inode was before.
 func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
@@ -935,11 +1271,46 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 	defer s.mu.Unlock()
 	path := s.paths[known]
 	previous := s.previousPaths[known]
+	now := s.paths[id]
+	if ev.Dir != 0 && ev.Replaced != 0 && now != "" && (path != "" || previous != "") &&
+		!ev.isAbout(path) && !ev.isAbout(previous) && ev.isAbout(now) {
+		// The refresh has followed this rename already. The names of the
+		// replaced number are from other uses of it.
+		return now
+	}
+	if previous != "" && path != previous {
+		if ev.Replaced != 0 && path != "" && now == previous {
+			// Both hooks in one directory can carry the first owner's
+			// watch. The opposite move confirms the swap even if a later
+			// replacement has already landed.
+			r := s.renames[path]
+			paired := s.previousPaths[id] == path || r != nil && r.file == known && r.latest.PID == ev.PID
+			watch := currentWatchValue(previous)
+			if paired && watch.Dir == ev.Dir ||
+				(ev.Dir == 0 || watch == ev.watch()) && sensitivePathMatchesFileID(previous, id) {
+				delete(s.previousPaths, known)
+				return previous
+			}
+		}
+		if path != "" && !ev.isAbout(previous) {
+			previous = ""
+		} else if !ev.isAbout(path) && (path != "" || now != "" && now != previous) {
+			// Either number can already belong to another live file.
+			// Follow the queued rename in the old inventory only.
+			if ev.Replaced != 0 {
+				delete(s.previousPaths, known)
+				if now != previous {
+					s.previousPaths[id] = previous
+				}
+			}
+			return previous
+		}
+	}
 	if peer := s.previousPaths[id]; ev.Replaced != 0 && previous != "" && peer != "" && peer != previous &&
-		(path == peer && sensitivePathMatchesFileID(peer, known) || s.paths[id] == previous && sensitivePathMatchesFileID(previous, id)) {
+		(path == peer && sensitivePathMatchesFileID(peer, known) || now == previous && sensitivePathMatchesFileID(previous, id)) {
 		// The inventory already followed at least one side of the swap.
 		// The other may have moved on, with its event still queued.
-		if s.paths[id] == "" {
+		if now == "" {
 			s.paths[id] = previous
 		}
 		if path == "" {
@@ -947,16 +1318,39 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 		}
 		return previous
 	}
-	if path == "" {
-		path = previous
-	}
+	path = cmp.Or(path, previous)
 	if path == "" {
 		return ""
+	}
+	if p, ok := s.replaced[path]; ok && p.peer != "" && p.next == known {
+		// Before the exchange lands, each file still has its original
+		// name. Afterwards only the matching reverse hook names the peer.
+		atPeer := p.old == id && p.pid == ev.PID && p.writer.UID == ev.UID
+		if sensitivePathMatchesFileID(path, p.old) {
+			atPeer = sensitivePathMatchesFileID(p.peer, known) || sensitivePathMatchesFileID(p.peer, id)
+		}
+		if atPeer {
+			if id != p.old && s.peerReused(path, p, ev) {
+				delete(s.replaced, path)
+				s.paths[known] = p.peer
+				s.recordRename(path, p)
+				if s.paths[id] != path {
+					s.previousPaths[id] = path
+				}
+				return path
+			}
+			if ev.Replaced == 0 {
+				return p.peer
+			}
+			path = p.peer
+			s.paths[known] = path
+		}
 	}
 	if p, ok := s.replaced[path]; ok && s.resolveExchange(path, p, id) {
 		path = s.paths[known]
 	}
 	if p, ok := s.replaced[path]; ok {
+		overNext := ev.Replaced != 0 && known == p.next
 		switch {
 		case p.reverse != nil:
 			// A rename over the second inode proves that it was in place.
@@ -968,18 +1362,38 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 			if s.paths[known] != path {
 				return "" // queued on the displaced inode
 			}
-		case ev.Replaced != 0 && known == p.next && id == p.old &&
-			ev.PID == p.pid && ev.UID == p.writer.UID && (p.writer.PID != 0 || p.writer.UID == 0):
+		case overNext && id == p.old && ev.PID == p.pid && ev.UID == p.writer.UID && !ownerCrontabChange(path, ev.UID):
 			// A same-directory exchange can report its reverse hook on
 			// the provisional watch. Both events can also arrive late.
 			return path
 		case ev.Replaced != 0 && known == p.old:
+			// A replacement at the opposite name confirms an exchange
+			// even when only one direction reached us.
+			if p.peer != "" && id != p.next && sensitivePathMatchesFileID(path, p.next) &&
+				(sensitivePathMatchesFileID(p.peer, p.old) || sensitivePathMatchesFileID(p.peer, id)) {
+				s.paths[known] = p.peer
+				s.landReplacement(path, p)
+				path = p.peer
+				break
+			}
 			// A second rename over the original proves the first failed.
 			delete(s.replaced, path)
 			if p.next != id && s.paths[p.next] == path {
-				s.retire(p.next)
+				if p.peer != "" && sensitivePathMatchesFileID(p.peer, p.next) {
+					s.paths[p.next] = p.peer
+				} else {
+					s.retire(p.next, path)
+				}
 			}
-		case known == p.next && ev.Replaced != 0, !sensitivePathMatchesFileID(path, p.old):
+		case overNext, !sensitivePathMatchesFileID(path, p.old):
+			// A second rename over the intermediate file proves the first
+			// landed. If the original is still here, that number came
+			// back for this path while both events were queued.
+			if prior := s.previousPaths[p.old]; overNext && id != p.old && prior != path && ev.isAbout(prior) &&
+				sensitivePathMatchesFileID(path, p.old) {
+				delete(s.replaced, path)
+				path = prior
+			}
 			s.landReplacement(path, p)
 			if known == p.old {
 				path = s.paths[known]
@@ -995,6 +1409,11 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 		}
 	}
 	if ev.Replaced == 0 {
+		// A temporary file that becomes a crontab can still carry a
+		// watch from another directory when the owner writes to it.
+		if ev.Dir != 0 && ownerCrontabChange(path, ev.UID) && ev.Dir != currentWatchValue(path).Dir {
+			return ""
+		}
 		return path
 	}
 	if id == known {
@@ -1009,14 +1428,21 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 		if s.replaced == nil {
 			s.replaced = map[string]pendingRename{}
 		}
-		s.replaced[path] = pendingRename{old: known, next: id, pid: ev.PID, displaced: !atNext && !sensitivePathMatchesFileID(path, known)}
-		// Both directions of an exchange can arrive before either
-		// file moves. Keep both names until we can confirm the swap.
+		p := pendingRename{old: known, next: id, dir: ev.Dir, pid: ev.PID, displaced: !atNext && !sensitivePathMatchesFileID(path, known)}
 		if peer {
-			return path
+			// If only one direction can report, route later writes
+			// through the pending rename until the names settle.
+			p.peer = other
+			watch := currentWatchValue(other)
+			if s.replaced[other].next == known || watch.Owner == 0 && (ev.Dir == 0 || watch == ev.watch()) &&
+				(sensitivePathMatchesFileID(other, id) || sensitivePathMatchesFileID(other, known)) {
+				s.replaced[path] = p
+				return path
+			}
 		}
+		s.replaced[path] = p
 	} else {
-		s.retire(known)
+		s.retire(known, path)
 	}
 	s.paths[id] = path
 	return path
@@ -1314,10 +1740,7 @@ func (s *sensitiveFileBPF) parkWrites() {
 
 func sensitivePathMatchesFileID(path string, want fileid) bool {
 	var st syscall.Stat_t
-	if err := syscall.Stat(path, &st); err != nil {
-		return false
-	}
-	return fileid{Dev: kernelDeviceID(uint64(st.Dev)), Ino: st.Ino} == want
+	return syscall.Stat(path, &st) == nil && want.matches(&st)
 }
 
 func (s *sensitiveFileBPF) emitFinding(f alert.Finding) bool {
