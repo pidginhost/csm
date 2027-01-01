@@ -333,6 +333,12 @@ type Owner struct {
 	// policyHeld is the firewall work a refused policy holds. It waits for
 	// a valid policy as pending work waits for its answer.
 	policyHeld map[admission.CandidateID]bool
+	// engineHeld is the work the engine last found held by a block that
+	// does not answer it. A new wait in the ledger takes its place.
+	engineHeld map[admission.CandidateID]bool
+	// queuedLease keeps when each waiting request was made on the lease
+	// clock, as first converted, so a later clock step cannot move it.
+	queuedLease map[admission.CandidateID]requestTime
 	// Only a selection reports customer standing or collateral through the
 	// refusal callback. Keep those committed endings until the ledger
 	// unlocks.
@@ -841,7 +847,7 @@ func (o *Owner) publish() error {
 		o.ingress.Publish(nil)
 		return fmt.Errorf("reading the queue snapshot: %w", err)
 	}
-	o.forgetIsolated(snap)
+	o.pruneQueueState(snap)
 	o.ingress.Publish(snap)
 	return nil
 }
@@ -1330,7 +1336,9 @@ func (o *Owner) serve() error {
 	if o.previewsOnly() {
 		picks, err = previewLedger(o.ledger, answers)
 	} else {
-		picks, err = scheduleLedger(o.ledger, previewLimits, answers)
+		limits := previewLimits
+		limits.Held = o.engineHeld
+		picks, err = scheduleLedger(o.ledger, limits, answers)
 	}
 	o.collectScheduleWithholds(answers)
 	if err != nil {

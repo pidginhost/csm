@@ -211,7 +211,7 @@ func (o *Owner) forecastBlocks(picks []execPick) error {
 		// range. A lifted effect still waits for retirement.
 		pending := adm.Answers[i].Refusal == firewall.BlockRefusedPending
 		if !pending && check.Refusal != "" && check.Refusal != firewall.BlockRefusedExisting {
-			if _, err = o.endRefused(p, check); err != nil {
+			if _, err = o.endRefused(&p, check); err != nil {
 				return err
 			}
 			continue
@@ -231,7 +231,7 @@ func (o *Owner) forecastBlocks(picks []execPick) error {
 			if o.shadow.encloses(m) {
 				err = o.endForecast(p, admission.PredictExistingShadow, nil)
 			} else {
-				_, err = o.endRefused(p, check)
+				_, err = o.endRefused(&p, check)
 			}
 			if err != nil {
 				return err
@@ -260,6 +260,9 @@ func (o *Owner) forecastBlocks(picks []execPick) error {
 		if pred == 0 {
 			// Legacy never asks the panel about a range.
 			if o.policy.VerdictEnabled && !answered && p.c.Key.Kind == admission.KindBlockIP {
+				if err = o.clearEngineWait(&p); err != nil {
+					return err
+				}
 				o.askVerdict(p.pick.ID, p.c, m.IP, m.Reason)
 				continue
 			}
@@ -278,7 +281,7 @@ func (o *Owner) forecastBlocks(picks []execPick) error {
 // forecastMember applies the session's episode boundary when it governs m.
 func (o *Owner) forecastMember(m firewall.BlockMember, canCap bool) firewall.BlockMember {
 	if until, ok := o.shadow.answered[m.IP]; ok && canCap && until.Before(m.ExpiresAt) {
-		m.ExpiresAt = until
+		return capMember(m, until)
 	}
 	return m
 }

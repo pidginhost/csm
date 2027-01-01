@@ -67,6 +67,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - GeoIP reloads keep the latest locations, and updates leave unrelated files in the database folder alone.
 - During short GeoIP interruptions, CSM no longer attributes webmail sends to a previous login or automatically blocks possible CDN edges.
 - CSM no longer reports valid nginx configurations with empty map keys or empty MIME types as malformed.
+- CSM no longer sends a critical alert every minute when two detections block the same address within seconds.
 - On Debian and Ubuntu, system updates no longer break cron jobs and password logins on servers with the PAM hook. Run `csm pam install` once.
 
 ### Security

@@ -1442,12 +1442,14 @@ On a smallest-source turn, the scheduler counts and selects only candidates that
 
 Scopes earn block units and history credit separately. A scope stops earning block units when it can cover its next candidate, even if it still needs history credit. The scheduler's position persists, and every pick is checked again before it is returned.
 
-The caller can name two kinds of candidate to a schedule:
+The scheduler handles two special answers from the caller.
 
 | The caller names a candidate as | What the schedule does |
 |---------------------------------|------------------------|
 | Pending, such as one waiting for the panel's verdict | Passes over it. It is never picked or deferred, its scope keeps its turns, and the next wake waits only for its deadline. |
 | Allowed | Ends it without a charge. It is picked as uncharged work at no ceiling or history cost, even with both spent, and wakes the owner at once. |
+
+The owner also passes the block waits the engine reported. The scheduler offers the work again and keeps its reason until the engine releases it or a ledger wait takes over. A failed schedule leaves those waits unchanged.
 
 #### The ingress
 
@@ -1999,7 +2001,7 @@ Firewall startup restores temporary blocks only for their remaining lifetime. Re
 - Batch checks and sends read it.
 - Fresh legacy blocks record their deadline on it.
 - Durable action planning, verification, sends, and whole-set retries use it for timed blocks.
-- Allow and subnet expiry still use wall time.
+- Admission range blocks use the lease clock. Legacy subnet blocks and allows use wall time.
 
 Timeouts are refreshed at these points:
 
@@ -2049,6 +2051,7 @@ Forward steps can shorten restored leases. After a step back the lease clock sta
 - New rows record expiries that far ahead.
 - The engine logs the first lead beyond the readback slack once per engine.
 - The admission owner sets the first expiry on the engine's lease clock. The lead is then not lost from the block's lifetime, and a short block is not refused as already expired. A retry can only shorten the expiry for customer standing.
+- The first check converts the time of a waiting request from the admission clock to the lease clock. Later clock corrections leave the requested deadline in place. A restart converts it again.
 - The owner already defers while the admission clock is degraded, the only time the lease could trail it.
 
 ### Engine batch entry points
@@ -2067,12 +2070,13 @@ Each member is checked against one state and kernel snapshot over bounded fresh 
 
 An enforced subnet can cover an address without a separate address element. The firewall must verify the subnet row, its entire prefix in the kernel, the input drop and any required forwarding gate. The subnet must be permanent or end at least as late as the requested address block. No timeout slack applies to this comparison. If the subnet set cannot be read, the address still qualifies for its own block.
 
-For an individual address block, the verified row and its kernel element must agree. The element must be untimed for a permanent row. For a timed row it must have the time the row has left, accounting for elapsed time across all set reads and member checks.
+For an individual address block, the verified row and its kernel element must agree. The element must be untimed for a permanent row. For a timed row the kernel must show the remaining time within one second, accounting for elapsed time across all set reads and member checks.
 
 - Apply results also age existing-block proofs through the batch's writes.
 - A timed proof that can already have expired is not coverage, even if its row has time left within the readback slack.
-- The row must also last as long as the member, within the readback slack. A shorter block holds the address until it ends.
-- Any other row or element holding the address refuses the member as pending recovery.
+- A saved address block can answer a repeat if it ends at most 30 seconds before the requested deadline. The same comparison applies to a prefix answering a prefix. A range must still be live when member checks finish.
+- A first attempt needs its lifetime from when it was requested. A long grant needs the long lifetime. A fallback needs the shorter lifetime. A retry needs its reserved deadline, including any reduction for customer standing. An episode cap can shorten the required coverage in both live and dry-run checks.
+- A shorter block of the same address or prefix holds the target until it ends. So does a row or kernel element that proves no enforced block. The owner reports this wait once as `pending_recovery`. When the engine releases the target, the label clears even if the request still awaits a panel verdict. A later capacity or ledger hold counts as a separate wait.
 
 An existing-effect refusal, at check or apply time, names the block that holds the address, with its expiry. The name is the admission action that wrote the row, or `eff_` and a digest of an operator or earlier row's identity. The same row gets the same name on every check and after a restart.
 
@@ -2347,7 +2351,7 @@ A failed apply keeps its cause and backoff through state repair, ledger refusals
 
 - Every pick is checked and refusals end.
 - Only the first accepted pick is reserved and applied.
-- The rest wait untouched for the batch after it applies.
+- The rest stay queued without a charge. An engine wait clears if the check found the target free.
 
 An isolated retry does not narrow these probe checks. It still runs alone if selected.
 
@@ -2563,7 +2567,7 @@ Picks that need no capacity decision:
 | Case | Prediction |
 |------|------------|
 | A real block covers the requested address or range | `existing_actual`, unlinked |
-| A forecast block of the same address, the same prefix or an enclosing prefix lasts through the requested expiry within firewall readback slack. An enclosing prefix answers an address only if it lasts at least as long, with no slack, as the firewall checks an address. | `existing_shadow` |
+| A forecast block of the same address, the same prefix or an enclosing prefix lasts as long as the request needs, by the firewall's rule for a real block. An enclosing prefix answers an address only if it lasts at least as long, with no slack, as the firewall checks an address. | `existing_shadow` |
 | The same address or exact prefix has a shorter forecast block and no enclosing prefix covers the target for long enough | `pending_recovery` |
 | The pick is a firewall kind outside the model | `not_modelled`, with no verdict call |
 | There is no engine or snapshot, or the clock is degraded | The pick waits as `engine_unavailable` and the forecast does not change. |
@@ -2763,6 +2767,10 @@ A first attempt uses the selected lifetime or the configured response lifetime, 
 - Retries keep that expiry unless customer standing shortens it.
 
 A queued preview that receives an executable request takes that request's entry, check, finding and lifetime. Before reservation, a longer executable local block replaces those fields. A tie keeps the earlier choice. A request without a selected lifetime uses the configured expiry.
+
+When checking an existing block, the first request counts from queueing. A replacement keeps the original queue age but counts from its primary observation, no earlier than queueing and no later than acceptance. The ledger keeps that time in memory. Repeat reports leave it alone.
+
+After a restart the ledger rebuilds these times from the queued evidence. If several observations share the same check and finding, the stored record cannot distinguish which one set the lifetime. The latest match up to the saved clock reading can make a request wait longer, but prevents a shorter block from answering it.
 
 #### Coalescing and entry bindings
 

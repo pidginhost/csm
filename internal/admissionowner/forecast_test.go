@@ -690,8 +690,8 @@ func TestOwnerForecastAsksNothingItNeedNotAsk(t *testing.T) {
 	turn(t, o)
 	readyAnswers(t, o, 1)
 	turn(t, o)
-	mono.advance(2 * time.Second)
-	f.host.advance(2 * time.Second)
+	mono.advance(time.Minute)
+	f.host.advance(time.Minute)
 	if err := o.do(o.tick); err != nil {
 		t.Fatal(err)
 	}
@@ -703,8 +703,8 @@ func TestOwnerForecastAsksNothingItNeedNotAsk(t *testing.T) {
 	queuedAt(t, o, p, f.host, admission.SeverityHigh, "192.0.2.13")
 	turn(t, o)
 	fc := forecastOf(t, o)
-	// The repeat asks a day from two seconds later, beyond the readback
-	// slack: the forecast block holds it.
+	// The repeat asks a day from a minute later, beyond the repeat slack:
+	// the forecast block holds it.
 	if fc.picks[admission.PredictCapacityAdmit] != 1 || fc.picks[admission.PredictPendingRecovery] != 1 || fc.picks[admission.PredictExistingActual] != 1 || fc.picks[admission.PredictNotModelled] != 1 || fc.picks[admission.PredictSetFull] != 1 {
 		t.Fatalf("forecast = %+v", fc)
 	}

@@ -216,7 +216,7 @@ func TestOwnerKeepsTheLegacyGates(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					wantMember := firewall.BlockMember{Action: string(a.ID), IP: tc.addr, Reason: "CSM auto-block: ssh_brute", ExpiresAt: pt.f.host.now().Add(24 * time.Hour)}
+					wantMember := firewall.BlockMember{Action: string(a.ID), IP: tc.addr, Reason: "CSM auto-block: ssh_brute", ExpiresAt: pt.f.host.now().Add(24 * time.Hour), Needed: pt.f.host.now().Add(24 * time.Hour)}
 					if len(batches) != 1 || len(batches[0]) != 1 || batches[0][0] != wantMember {
 						t.Fatalf("applied %v, want exactly %v", batches, wantMember)
 					}

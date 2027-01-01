@@ -209,7 +209,7 @@ A host that already runs with `dry_run: false` does so from the first start of t
 
 ### What changes after the upgrade
 
-Legacy blocks applied before the upgrade stay until they expire. When admission wants a longer block for an address such a block already holds, the work waits for that block to end. For Critical work the wait raises a capacity notice with reason `pending_recovery`. The legacy block keeps the address blocked meanwhile.
+Legacy blocks applied before the upgrade stay until they expire. A verified block of the same address answers a repeat if it lasts until at least 30 seconds before the requested end. A longer request waits for the shorter block to end. For Critical work this wait raises one capacity notice with reason `pending_recovery`. A later wait for capacity or recovery is reported separately.
 
 The automatic block counter also counts the challenge, central and incident blocks admission applies, so block rates on dashboards can rise after the upgrade.
 

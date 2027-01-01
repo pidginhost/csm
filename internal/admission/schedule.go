@@ -134,6 +134,10 @@ type ScheduleLimits struct {
 	GeneralBytes, ReservedBytes uint64
 	// RecoveryBytes is shared by both lanes and spent by each pick.
 	RecoveryBytes uint64
+	// Held names pending recovery waits last reported by the engine.
+	// The ledger removes waits it supersedes on a successful schedule.
+	// The caller owns this map exclusively for the duration of the call.
+	Held map[CandidateID]bool
 }
 
 // Pick is one candidate chosen for service and the lane it draws on.

@@ -24,14 +24,31 @@ const MaxBlockReasonBytes = 256
 // and Net), the reason written on its row and the absolute expiry its
 // element never outlives. Victim is the admission block whose slot an
 // address member takes, as the ledger claimed it; zero when it takes a
-// free slot. A prefix member takes no slot and names no victim.
+// free slot. A prefix member takes no slot and names no victim. Needed
+// is the deadline for judging a repeat. Zero uses ExpiresAt with only
+// readback slack. A range covering an address must reach ExpiresAt in full.
 type BlockMember struct {
 	Action    string
 	IP        string
 	Net       netip.Prefix
 	Reason    string
 	ExpiresAt time.Time
+	Needed    time.Time
 	Victim    BlockVictim
+}
+
+// CoveredBy reports whether an effect ending at held already answers m. A
+// wait moves ExpiresAt later each time the member is built, so the end is
+// judged by Needed, unless a cap ends the member before that.
+func (m BlockMember) CoveredBy(held time.Time) bool {
+	if m.Needed.IsZero() {
+		return CoversExpiry(held, m.ExpiresAt)
+	}
+	needed := m.Needed
+	if m.ExpiresAt.Before(needed) {
+		needed = m.ExpiresAt
+	}
+	return held.IsZero() || !held.Before(needed.Add(-blockRepeatSlack))
 }
 
 // BlockVictim is an admission block a member removes to take its slot:
@@ -62,10 +79,8 @@ const (
 	// BlockRefusedDuplicate: an earlier member names the same address or
 	// action.
 	BlockRefusedDuplicate BlockRefusal = "duplicate"
-	// BlockRefusedExisting: a verified row and its kernel element already
-	// block the address for at least the member's lifetime: an untimed
-	// element for a permanent row, or one with the time a timed row has
-	// left when that row ends no earlier than the member.
+	// BlockRefusedExisting: a verified row and its kernel enforcement
+	// already provide the coverage the member needs.
 	BlockRefusedExisting BlockRefusal = "existing_effect"
 	// BlockRefusedPending: a row or a kernel element names the address
 	// without proving an enforced block that covers the member: the row is
@@ -159,6 +174,11 @@ const blockBatchMinLifetime = blockReadbackSlack + 2*time.Second
 // blockReadbackSlack covers the kernel's timeout granularity and the
 // clock reads around the batch.
 const blockReadbackSlack = time.Second
+
+// blockRepeatSlack is how much earlier than needed an existing block may
+// end and still answer a request. Two paths answer one attack seconds
+// apart, and a request left waiting for such a block adds nothing.
+const blockRepeatSlack = 30 * time.Second
 
 // CoversExpiry reports whether an effect ending at held lasts as long as
 // one asked to end at wanted: a permanent effect, zero held, or one ending

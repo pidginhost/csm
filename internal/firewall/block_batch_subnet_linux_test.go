@@ -1063,3 +1063,24 @@ func TestAddressCoveredBySubnetIsExistingEffect(t *testing.T) {
 		})
 	}
 }
+
+func TestPrefixRequestJudgesTheNeededEnd(t *testing.T) {
+	for _, tc := range []struct {
+		short time.Duration
+		want  BlockRefusal
+	}{
+		{0, BlockRefusedExisting},
+		{blockRepeatSlack, BlockRefusedExisting},
+		{blockRepeatSlack + time.Nanosecond, BlockRefusedPending},
+	} {
+		f := newSubnetFixture(t, FirewallState{})
+		m := f.prefixMember("act_range", "198.51.100.0/25")
+		m.Needed = m.ExpiresAt.Add(-20 * time.Minute)
+		f = newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{{CIDR: m.Net.String(), ExpiresAt: m.Needed.Add(-tc.short)}}})
+		f.nets = []netip.Prefix{m.Net}
+		checks, err := f.e.CheckBlockBatchEffects([]BlockMember{m})
+		if err != nil || len(checks) != 1 || checks[0].Refusal != tc.want {
+			t.Errorf("row %v short = %+v, %v; want %q", tc.short, checks, err, tc.want)
+		}
+	}
+}

@@ -169,6 +169,9 @@ type AdmissionLedger struct {
 	// lifetime is the configured lifetime of a candidate that selects
 	// none; nil while the owner has installed no lookup. Guarded by mu.
 	lifetime func(admission.Candidate) time.Duration
+	// requested dates replacements without changing the stored candidate.
+	// An original request starts at FirstQueued. Guarded by mu.
+	requested map[admission.CandidateID]time.Time
 
 	// previewsEnd is set while observe previews do not answer their
 	// episodes: a forecasting owner sets it.
@@ -430,6 +433,9 @@ func (l *AdmissionLedger) prove(tx *bolt.Tx) (ledgerInventory, error) {
 		return ledgerInventory{}, err
 	}
 	l.now = c.Now()
+	if err = l.restoreBlockRequests(tx); err != nil {
+		return ledgerInventory{}, err
+	}
 	return loadLedgerInventory(meta)
 }
 
@@ -702,7 +708,7 @@ func (l *AdmissionLedger) RefreshInventory(obs admission.InventoryObservation) e
 		if err != nil {
 			return err
 		}
-		q.refused = &l.refused
+		q.refused, q.requested = &l.refused, l.requested
 		if err = q.checkOwners(); err != nil {
 			return err
 		}

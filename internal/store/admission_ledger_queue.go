@@ -193,6 +193,8 @@ type queueTx struct {
 	shared  bool
 	// executed is the handle's execute readings (AdmissionLedger.executed).
 	executed map[admission.ActionID]admission.EpisodeClock
+	// requested belongs to the handle and loses entries only on commit.
+	requested map[admission.CandidateID]time.Time
 	// long is the handle's long-block rule (AdmissionLedger.long).
 	long admission.LongPolicy
 	// netblock and c2Listed are the handle's netblock rule and C2 lookup
@@ -216,6 +218,7 @@ func (l *AdmissionLedger) openQueue(tx *bolt.Tx, now time.Time) (*queueTx, error
 	}
 	q.held, q.heldDelta, q.started, q.degraded, q.set, q.imports, q.waiting = l.held, l.heldDelta, l.live, l.degraded, l.set, l.imports, l.waiting
 	q.executed, q.refused, q.long, q.standing, q.collateral = l.executed, &l.refused, l.long, l.standing, l.collateral
+	q.requested = l.requested
 	q.netblock, q.c2Listed = l.netblock, l.c2Listed
 	return q, nil
 }
@@ -351,6 +354,7 @@ func (q *queueTx) release(id admission.CandidateID, e admission.QueueEntry, even
 	if err := q.tx.Bucket([]byte(admissionQueueBucket)).Delete([]byte(id)); err != nil {
 		return err
 	}
+	q.tx.OnCommit(func() { delete(q.requested, id) })
 	if q.view != nil {
 		q.view.Remove(string(id))
 	}
@@ -1269,7 +1273,9 @@ func (q *queueTx) challengeWake(history *liveHistory, lc liveCandidate, earliest
 // instead when customer standing or collateral withholds it; work that
 // waits without a reason is not checked. Pending work keeps its reason,
 // and so does set_full work while the ledger has no set to judge it by:
-// the engine refused it.
+// the engine refused it. So does pending_recovery work the caller
+// names in lim.Held: the engine holds its target, which the ledger cannot
+// see, and clearing it would report the same wait anew every turn.
 func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admission.CandidateID]liveCandidate, picks []admission.Pick, lim admission.ScheduleLimits, slots *admission.SlotLimits, answers map[admission.CandidateID]admission.Answer) error {
 	features, err := loadFeatures(q.tx)
 	if err != nil {
@@ -1348,9 +1354,19 @@ func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admissi
 				continue
 			}
 		}
+		// A ledger hold can have the same label as the engine's wait.
+		// Count that change once and let the ledger clear it when it ends.
+		// A rolled-back schedule must leave the engine's wait intact.
+		engineWait := lim.Held[it.ID] && lc.c.Reason == admission.ReasonPendingRecovery
+		if engineWait && reason == 0 {
+			continue
+		}
+		if lim.Held[it.ID] {
+			q.tx.OnCommit(func() { delete(lim.Held, it.ID) })
+		}
 		// Without a set reading, retain the engine's full-set label. The
 		// withhold check above ran only if this turn found its own reason.
-		if lc.c.Reason == reason || (lc.c.Reason == admission.ReasonSetFull && slots == nil) {
+		if (!engineWait && lc.c.Reason == reason) || (lc.c.Reason == admission.ReasonSetFull && slots == nil) {
 			continue
 		}
 		c := lc.c
@@ -1372,6 +1388,69 @@ func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admissi
 		}
 	}
 	return nil
+}
+
+// ClearEngineWait releases a pick the engine no longer finds held.
+// As in Schedule, clearing a reason counts no deferral or notice.
+func (l *AdmissionLedger) ClearEngineWait(id admission.CandidateID) (admission.Candidate, error) {
+	return l.modify("clear_engine_wait", id, func(q *queueTx, c *admission.Candidate) (bool, error) {
+		if c.State != admission.StateQueued || c.Reason != admission.ReasonPendingRecovery {
+			return false, nil
+		}
+		if held, err := q.heldTarget(c.Key.Target); err != nil || held {
+			return false, err
+		}
+		c.Reason = 0
+		return true, nil
+	})
+}
+
+// A restart loses the choice between observations sharing a finding.
+// Use the latest possible match so a shorter block cannot answer a
+// longer request. The stored clock bounds even a skewed observation.
+func (l *AdmissionLedger) restoreBlockRequests(tx *bolt.Tx) error {
+	l.requested = make(map[admission.CandidateID]time.Time)
+	return tx.Bucket([]byte(admissionQueueBucket)).ForEach(func(key, _ []byte) error {
+		id := admission.CandidateID(key)
+		c, err := loadCandidate(tx, id)
+		if err != nil {
+			return err
+		}
+		if !c.Key.Kind.Block() || c.Attempts != 0 || c.Preview || c.Transitions == 1 {
+			return nil
+		}
+		var at time.Time
+		for _, root := range c.Roots {
+			e, err := loadStoredEvidence(tx, root)
+			if err != nil {
+				return corruptRecord(err)
+			}
+			if e.Check() == c.Check && e.FindingID() == c.FindingID && e.ObservedAt().After(at) {
+				at = e.ObservedAt()
+			}
+		}
+		if at.After(c.FirstQueued) {
+			l.requested[id] = minTime(at, l.now)
+		}
+		return nil
+	})
+}
+
+// RequestedAt dates the lifetime of a queued block on the admission
+// clock. A replacement keeps its queue age, and an observation from
+// before queueing cannot take time off the requested lifetime.
+func (l *AdmissionLedger) RequestedAt(c admission.Candidate) (time.Time, error) {
+	id, err := c.ID()
+	if err != nil {
+		return time.Time{}, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	at := l.requested[id]
+	if at.Before(c.FirstQueued) {
+		at = c.FirstQueued
+	}
+	return at, nil
 }
 
 // scheduleLimits lowers the caller's lane bounds to what the ceiling can

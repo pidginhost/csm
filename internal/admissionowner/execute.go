@@ -199,7 +199,7 @@ func (o *Owner) execute(picks []execPick) error {
 	var stopped error
 reservations:
 	for i, p := range picks {
-		refused, endErr := o.endRefused(p, answers[i])
+		refused, endErr := o.endRefused(&p, answers[i])
 		if endErr != nil {
 			stopped = endErr
 			break
@@ -217,7 +217,7 @@ reservations:
 			continue
 		}
 		// While an apply fault is unproven the probe is one member:
-		// the other picks stay queued, untouched, for the batch after it
+		// the other picks stay queued, uncharged, for the batch after it
 		// applies. Refusals still end this turn.
 		if o.applyHold != nil && len(run) > 0 {
 			continue
@@ -230,7 +230,9 @@ reservations:
 		for !retryAt.IsZero() {
 			// A subnet can cover the fallback without covering the grant.
 			// The ledger has released its lock before this check.
-			members[i].ExpiresAt = retryAt
+			if stopped = o.setLifetime(&members[i], p, lease, retryAt); stopped != nil {
+				break reservations
+			}
 			recheck := o.checkForReservation(engine, members[i:i+1])
 			if recheck == nil {
 				stopped = o.deferBlocks(picks[i:], admission.ReasonEngineUnavailable)
@@ -244,7 +246,7 @@ reservations:
 			if retryAt.Sub(engine.LeaseNow()) < time.Millisecond {
 				check = firewall.BlockCheck{Refusal: firewall.BlockRefusedExpired}
 			}
-			if refused, err = o.endRefused(p, check); err != nil {
+			if refused, err = o.endRefused(&p, check); err != nil {
 				stopped = err
 				break reservations
 			}
@@ -490,12 +492,56 @@ func (o *Owner) memberOf(p execPick, lease time.Time) (firewall.BlockMember, boo
 	if err != nil {
 		return firewall.BlockMember{}, false, fmt.Errorf("naming the attempt of pick %s: %w", p.pick.ID, err)
 	}
-	expires, verified, err := o.capExpiry(p.c, lease, o.expiryOf(p.c, lease))
+	end := o.expiryOf(p.c, lease)
+	expires, verified, err := o.capExpiry(p.c, lease, end)
 	if err != nil {
 		return firewall.BlockMember{}, false, fmt.Errorf("reading the episode of pick %s: %w", p.pick.ID, err)
 	}
-	m := blockAction(next.ID, p.c.Key.Target)
-	return firewall.BlockMember{Action: m.Action, IP: m.IP, Net: m.Net, Reason: "CSM auto-block: " + p.c.Check, ExpiresAt: expires}, verified, nil
+	a := blockAction(next.ID, p.c.Key.Target)
+	m := firewall.BlockMember{Action: a.Action, IP: a.IP, Net: a.Net, Reason: "CSM auto-block: " + p.c.Check}
+	if err = o.setLifetime(&m, p, lease, end); err != nil {
+		return firewall.BlockMember{}, false, err
+	}
+	return capMember(m, expires), verified, nil
+}
+
+// A first attempt gets a fresh lease but only needs its lifetime from when
+// it was requested. A retry already has an absolute end, even when customer
+// standing shortens it. Never take queue time off that deadline.
+func (o *Owner) setLifetime(m *firewall.BlockMember, p execPick, lease, end time.Time) error {
+	m.ExpiresAt, m.Needed = end, end
+	if p.c.Attempts > 0 {
+		return nil
+	}
+	at, err := o.ledger.RequestedAt(p.c)
+	if err != nil {
+		return fmt.Errorf("dating the request of pick %s: %w", p.pick.ID, err)
+	}
+	queued := o.queuedLease[p.pick.ID]
+	if !queued.admission.Equal(at) {
+		queued = requestTime{admission: at, lease: lease.Add(-max(0, o.now.Sub(at)))}
+		if o.queuedLease == nil {
+			o.queuedLease = make(map[admission.CandidateID]requestTime)
+		}
+		o.queuedLease[p.pick.ID] = queued
+	}
+	m.Needed = end.Add(-max(0, lease.Sub(queued.lease)))
+	return nil
+}
+
+// The lease clock's lead over admission can change during the wait.
+type requestTime struct {
+	admission, lease time.Time
+}
+
+// An episode boundary is already fixed. It can cut either deadline,
+// without moving an earlier request forward or deducting its wait again.
+func capMember(m firewall.BlockMember, until time.Time) firewall.BlockMember {
+	m.ExpiresAt = until
+	if m.Needed.After(until) {
+		m.Needed = until
+	}
+	return m
 }
 
 // blockAction names the firewall row of action on target: an address's
@@ -603,7 +649,9 @@ func (o *Owner) liveMembers(picks []execPick, lease time.Time) ([]firewall.Block
 		if grant {
 			i := indices[k]
 			fallback[picks[i].pick.ID] = members[i].ExpiresAt
-			members[i].ExpiresAt = longAt
+			if err = o.setLifetime(&members[i], picks[i], lease, longAt); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	return members, fallback, nil
@@ -616,40 +664,67 @@ func (o *Owner) liveMembers(picks []execPick, lease time.Time) ([]firewall.Block
 // the reason is a deferral; the next check tries again. A refusal the
 // owner does not know (a repeated address) leaves the pick queued. Only a
 // failed write is an error.
-func (o *Owner) endRefused(p execPick, check firewall.BlockCheck) (bool, error) {
+func (o *Owner) endRefused(p *execPick, check firewall.BlockCheck) (bool, error) {
 	check = o.checkLifted(check)
-	switch {
-	case check.Refusal == firewall.BlockRefusedExisting:
-		if err := o.endExisting(p, linkOf(check.Existing)); err != nil {
+	switch check.Refusal {
+	case "":
+		return false, o.clearEngineWait(p)
+	case firewall.BlockRefusedPending:
+		if err := o.endPick(*p, admission.ReasonPendingRecovery); err != nil {
+			return true, err
+		}
+		if o.engineHeld == nil {
+			o.engineHeld = map[admission.CandidateID]bool{}
+		}
+		o.engineHeld[p.pick.ID] = true
+		return true, nil
+	case firewall.BlockRefusedExisting:
+		if err := o.endExisting(*p, linkOf(check.Existing)); err != nil {
 			reason, refused := admission.ReasonOf(err)
 			if !refused {
 				return true, err
 			}
 			if reason.Disposition() == admission.DispositionDeferred {
-				return true, o.endPick(p, reason)
+				return true, o.endPick(*p, reason)
 			}
+			return true, o.clearEngineWait(p)
 		} else if !o.forecasting() {
 			o.observeBlockRefusal(p.c.Entry, check.Refusal)
 		}
 		return true, nil
-	case check.Refusal != "":
-		if reason, account, known := o.refusalReason(p, check.Refusal); known {
-			forecast := o.forecasting()
-			if forecast && !p.countWithhold(reason) {
-				return true, o.endPick(p, reason)
-			}
-			err := o.endCounted(p, reason, 0)
-			if err == nil && !forecast {
-				o.observeBlockRefusal(p.c.Entry, check.Refusal)
-				if reason == admission.ReasonCustomerStanding {
-					o.noteWithhold(p.c, account)
-				}
-			}
-			return true, err
-		}
-		return true, nil
 	}
-	return false, nil
+	reason, account, known := o.refusalReason(*p, check.Refusal)
+	if !known {
+		return true, o.clearEngineWait(p)
+	}
+	forecast := o.forecasting()
+	if forecast && !p.countWithhold(reason) {
+		return true, o.endPick(*p, reason)
+	}
+	err := o.endCounted(*p, reason, 0)
+	if err == nil && !forecast {
+		o.observeBlockRefusal(p.c.Entry, check.Refusal)
+		if reason == admission.ReasonCustomerStanding {
+			o.noteWithhold(p.c, account)
+		}
+	}
+	return true, err
+}
+
+// A released pick can still wait for a verdict or another member's
+// isolated retry. A later check of the same pick, including a shorter
+// fallback this turn, must see the cleared reason too.
+func (o *Owner) clearEngineWait(p *execPick) error {
+	if p.c.Reason != admission.ReasonPendingRecovery {
+		return nil
+	}
+	c, err := o.ledger.ClearEngineWait(p.pick.ID)
+	if err != nil {
+		return fmt.Errorf("clearing the recovery wait of pick %s: %w", p.pick.ID, err)
+	}
+	p.c = c
+	delete(o.engineHeld, p.pick.ID)
+	return nil
 }
 
 // gateVerdicts asks the panel about the turn's picks before anything is
@@ -680,7 +755,7 @@ func (o *Owner) gateVerdicts(engine BlockEngine, picks []execPick, members []fir
 	var ready []execPick
 	var readyMembers []firewall.BlockMember
 	for i, p := range picks {
-		refused, err := o.endRefused(p, adm.Answers[i].BlockCheck)
+		refused, err := o.endRefused(&p, adm.Answers[i].BlockCheck)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -851,10 +926,10 @@ func (o *Owner) isolatedIndex(picks []execPick) int {
 	return -1
 }
 
-// A displaced, terminal or aged-out candidate cannot retry alone, nor wait
-// for a valid policy.
-func (o *Owner) forgetIsolated(snap *admission.QueueSnapshot) {
-	if len(o.isolated) == 0 && len(o.policyHeld) == 0 {
+// Displacement and age-out can end a candidate without an execution
+// result. Bound all per-pick state by the last published queue.
+func (o *Owner) pruneQueueState(snap *admission.QueueSnapshot) {
+	if len(o.isolated) == 0 && len(o.policyHeld) == 0 && len(o.engineHeld) == 0 && len(o.queuedLease) == 0 {
 		return
 	}
 	live := make(map[admission.CandidateID]bool, len(snap.Items))
@@ -869,6 +944,16 @@ func (o *Owner) forgetIsolated(snap *admission.QueueSnapshot) {
 	for id := range o.policyHeld {
 		if !live[id] {
 			delete(o.policyHeld, id)
+		}
+	}
+	for id := range o.engineHeld {
+		if !live[id] {
+			delete(o.engineHeld, id)
+		}
+	}
+	for id := range o.queuedLease {
+		if !live[id] {
+			delete(o.queuedLease, id)
 		}
 	}
 }
@@ -910,6 +995,9 @@ func (o *Owner) endPick(p execPick, reason admission.Reason) error {
 			return nil
 		}
 		_, err = o.ledger.Defer(p.pick.ID, reason)
+		if err == nil && reason != admission.ReasonPendingRecovery {
+			delete(o.engineHeld, p.pick.ID)
+		}
 	case admission.DispositionRefused, admission.DispositionWithheld, admission.DispositionDropped:
 		_, err = terminateLedger(o.ledger, p.pick.ID, reason)
 	default:

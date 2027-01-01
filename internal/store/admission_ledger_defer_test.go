@@ -479,3 +479,160 @@ func TestAdmissionLedgerNextWakeTracksChargedWorkBesideChallenges(t *testing.T) 
 		t.Fatalf("charged retry after refill = %+v", picks)
 	}
 }
+
+// A wait the engine reported is not the ledger's to clear: it ends when the
+// engine stops reporting it.
+func TestAdmissionLedgerScheduleKeepsAWaitTheEngineHolds(t *testing.T) {
+	f := newLedgerFixture(t)
+	f.begin()
+	id := f.criticalArrivals("192.0.2.10")[0]
+	before, err := f.l.Defer(id, admission.ReasonPendingRecovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := fullSchedule
+	held.Held = map[admission.CandidateID]bool{id: true}
+	for range 2 {
+		if picks := f.schedule(held); len(picks) != 1 || picks[0].ID != id {
+			t.Fatalf("picks = %+v, want the held work offered again", picks)
+		}
+		if c := f.candidateOf(id); !reflect.DeepEqual(c, before) {
+			t.Fatalf("schedule changed the engine's wait: %+v, want %+v", c, before)
+		}
+	}
+	f.schedule(fullSchedule)
+	if c := f.candidateOf(id); c.Reason != 0 {
+		t.Fatalf("released wait kept its reason %s", c.Reason)
+	}
+}
+
+// A later ledger wait owns its own ending, even when both waits are
+// reported as pending recovery. A failed schedule cannot transfer it.
+func TestAdmissionLedgerScheduleReplacesAnEngineWait(t *testing.T) {
+	for _, reason := range []admission.Reason{admission.ReasonCeiling, admission.ReasonSetFull, admission.ReasonPendingRecovery} {
+		t.Run(reason.String(), func(t *testing.T) {
+			f := liveLedgerFixture(t)
+			id := f.queued()
+			before, err := f.l.Defer(id, admission.ReasonPendingRecovery)
+			if err != nil {
+				t.Fatal(err)
+			}
+			limits := fullSchedule
+			limits.Held = map[admission.CandidateID]bool{id: true}
+			key := deferredKey(reason, f.entryTier(id))
+			count := f.count(key)
+			var release func()
+			switch reason {
+			case admission.ReasonCeiling:
+				f.leaveCeilingCredit(0, 0)
+				release = func() { f.leaveCeilingCredit(1, 0) }
+			case admission.ReasonSetFull:
+				f.l.SetOccupants(&admission.SetOccupancy{Limit: 2, Unclaimed: 2})
+				release = func() { f.l.SetOccupants(&admission.SetOccupancy{Limit: 2}) }
+			case admission.ReasonPendingRecovery:
+				_, a := f.admitted(time.Minute)
+				if _, _, _, err := f.l.Execute(a.Attempt.ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := f.l.Finish(a.Attempt.ID, admission.DispositionUnknown); err != nil {
+					t.Fatal(err)
+				}
+				release = func() {
+					f.ackAll()
+					f.tickAt(a.ExpiresAt)
+					if _, _, ok, err := f.l.RetireUnproven(a.Attempt.ID); err != nil || !ok {
+						t.Fatalf("retire = %v, %v", ok, err)
+					}
+				}
+			}
+			f.failNext("schedule")
+			if _, err := f.l.Schedule(limits, nil); err == nil || !limits.Held[id] || !reflect.DeepEqual(f.candidateOf(id), before) {
+				t.Fatalf("failed schedule lost the engine wait: %v, %v", limits.Held, err)
+			}
+			for range 2 {
+				if picks := f.schedule(limits); len(picks) != 0 {
+					t.Fatalf("picked during %s: %+v", reason, picks)
+				}
+				if len(limits.Held) != 0 {
+					t.Fatalf("committed %s wait kept engine markers %v", reason, limits.Held)
+				}
+				c := f.candidateOf(id)
+				if c.Reason != reason || c.Transitions != before.Transitions+1 || f.count(key) != count+1 {
+					t.Errorf("ledger wait = %s, transitions %d, count %d, want %s once", c.Reason, c.Transitions, f.count(key), reason)
+				}
+				if got, err := f.l.ClearEngineWait(id); err != nil || !reflect.DeepEqual(got, c) {
+					t.Fatalf("late engine release changed the ledger's %s wait: %+v, %v", reason, got, err)
+				}
+			}
+			release()
+			picks := f.schedule(limits)
+			if c := f.candidateOf(id); len(picks) != 1 || picks[0].ID != id || c.Reason != 0 || c.Transitions != before.Transitions+2 {
+				t.Fatalf("released wait = %s, transitions %d, picks %+v", c.Reason, c.Transitions, picks)
+			}
+		})
+	}
+}
+
+func TestAdmissionLedgerClearsEngineWaitOnce(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.begin()
+	id := f.criticalArrivals("192.0.2.10")[0]
+	before, err := f.l.Defer(id, admission.ReasonPendingRecovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts, notices := f.countersSnapshot(), f.notices()
+	f.failNext("clear_engine_wait")
+	if _, err := f.l.ClearEngineWait(id); err == nil || !reflect.DeepEqual(f.candidateOf(id), before) {
+		t.Fatalf("failed release lost the original wait: %v", err)
+	}
+	want := before
+	want.Reason = 0
+	want.Transitions++
+	for range 2 {
+		got, err := f.l.ClearEngineWait(id)
+		if err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(f.candidateOf(id), want) {
+			t.Fatalf("release = %+v, %v, want %+v", got, err, want)
+		}
+		if !reflect.DeepEqual(f.countersSnapshot(), counts) || !reflect.DeepEqual(f.notices(), notices) {
+			t.Fatal("clearing the wait changed counters or notices")
+		}
+	}
+}
+
+// The evidence behind the request that set the lifetime dates it. That needs
+// no new record, so an older build still opens the ledger.
+func TestAdmissionLedgerDatesTheEffectiveRequest(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetLifetime(func(admission.Candidate) time.Duration { return time.Hour })
+	requested := func(want time.Time) {
+		t.Helper()
+		c := f.candidateOf(f.queuedIDs()[0])
+		if at, err := f.l.RequestedAt(c); err != nil || !at.Equal(want) {
+			t.Fatalf("requested at %v, %v, want %v", at, err, want)
+		}
+	}
+	start := f.wall
+	first, id := f.enqueue(f.request("192.0.2.10", f.published(evidenceSpec{cursor: "first", finding: "00000000000000a1", age: time.Minute})))
+	requested(start)
+	f.tickAt(start.Add(10 * time.Minute))
+	again := f.request("192.0.2.10", f.published(evidenceSpec{cursor: "again", finding: "00000000000000a1"}))
+	if _, created, err := f.l.Enqueue(again); err != nil || created {
+		t.Fatalf("repeat created %t, %v", created, err)
+	}
+	requested(start)
+	longer := f.request("192.0.2.10", f.published(evidenceSpec{cursor: "longer", finding: "00000000000000b2"}))
+	longer.PreviewTTL = 2 * time.Hour
+	if _, created, err := f.l.Enqueue(longer); err != nil || created {
+		t.Fatalf("replacement created %t, %v", created, err)
+	}
+	requested(start.Add(10 * time.Minute))
+	f.reopen()
+	requested(start.Add(10 * time.Minute))
+	if c := f.candidateOf(id); !c.FirstQueued.Equal(first.FirstQueued) {
+		t.Fatalf("replacement moved the queue age to %v", c.FirstQueued)
+	}
+	if bits, _ := f.metaFeatures(); bits != featureLive {
+		t.Fatalf("dating a request changed the ledger layout, features %#x", bits)
+	}
+}
