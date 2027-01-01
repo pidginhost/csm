@@ -1818,6 +1818,8 @@ func FuzzNginxDirectives(f *testing.F) {
 		"http {\n server {\n location /a { root /x; }\n }\n}\nlog_format x\\\n 'a';",
 		"server { location ~ \"{\" { alias /y; } } # }",
 		`http { "" { a; } }`,
+		`http { map $a $b { "" close; } }`,
+		`http { types { '' txt; } }`,
 		"http { server { root /unfinished }\n server { listen 80; } }",
 	} {
 		f.Add(seed)
@@ -1826,7 +1828,11 @@ func FuzzNginxDirectives(f *testing.F) {
 		got, complete := parseNginxDirectives(text, "nginx.conf")
 		lines := strings.Count(text, "\n") + 1
 		for _, d := range got {
-			if d.Name == "" || d.File != "nginx.conf" || d.Line < 1 || d.Line > lines {
+			dataEntry := d.Context == "types" || d.Context == "map" && len(d.Args) == 1
+			if d.Name == "" && (d.Block || !dataEntry) {
+				t.Fatalf("unexpected empty name on %+v from %q", d, text)
+			}
+			if d.File != "nginx.conf" || d.Line < 1 || d.Line > lines {
 				t.Fatalf("directive %+v from %q", d, text)
 			}
 		}

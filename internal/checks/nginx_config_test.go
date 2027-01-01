@@ -103,13 +103,14 @@ func TestNginxDirectivesTokenBoundaries(t *testing.T) {
 	}
 }
 
-// A map may name the empty string as a source value. Anywhere else, and for
-// a block, nginx refuses an empty name.
-func TestNginxDirectivesEmptyMapKey(t *testing.T) {
+func TestNginxDirectivesEmptyFirstWord(t *testing.T) {
 	for _, text := range []string{
 		`map $http_upgrade $connection_upgrade { default upgrade; '' close; }`,
 		`http { map $a $b { default 0; "" 1; } server { root /srv/a; } }`,
 		`stream { map $a $b { "" 1; } }`,
+		`http { map $a $b { '' ""; } }`,
+		`http { types { "" txt log; } }`,
+		`types { ''; }`,
 	} {
 		if got, ok := parseNginxDirectives(text, "nginx.conf"); !ok {
 			t.Errorf("parseNginxDirectives(%q) = %+v, reported malformed", text, got)
@@ -120,11 +121,40 @@ func TestNginxDirectivesEmptyMapKey(t *testing.T) {
 		`http { "" 1; }`,
 		`map $a $b { "" { x 1; } }`,
 		`map $a $b { ; }`,
+		`map $a $b { ""; }`,
+		`stream { map $a $b { '' one two; } }`,
+		`types { "" { x 1; } }`,
+		`geo $a { "" 1; }`,
+		`split_clients $a $b { '' 1; }`,
+		`charset_map a b { "" 41; }`,
 		`map $a $b { default 0; } "" 1;`,
 	} {
-		if _, ok := parseNginxDirectives(text, "nginx.conf"); ok {
+		got, ok := parseNginxDirectives(text, "nginx.conf")
+		if ok {
 			t.Errorf("parseNginxDirectives(%q) reported complete", text)
 		}
+		for _, d := range got {
+			if d.Name == "" {
+				t.Errorf("parseNginxDirectives(%q) kept an invalid entry: %+v", text, d)
+			}
+		}
+	}
+}
+
+func TestNginxDirectivesIncludedEmptyKey(t *testing.T) {
+	dir := t.TempDir()
+	entry := writeRewriteFile(t, dir, "entry.conf", "\n'' close;\n")
+	main := writeRewriteFile(t, dir, "nginx.conf", `http {
+		map $http_upgrade $connection_upgrade { include entry.conf; }
+		server { root /srv/a; }
+	}`)
+	got, issues := nginxDirectivesDetailed(main)
+	if len(issues) != 0 || !reflect.DeepEqual(nginxNames(got), []string{"http", "map", "", "server", "root"}) {
+		t.Fatalf("directives = %+v, issues = %+v", got, issues)
+	}
+	want := nginxDirective{Args: []string{"close"}, File: entry, Line: 2, Module: "http", Context: "map", ParentID: got[1].BlockID}
+	if !reflect.DeepEqual(got[2], want) || got[3].ParentID != got[0].BlockID || got[4].ParentID != got[3].BlockID {
+		t.Fatalf("wrong entry or scope: %+v", got)
 	}
 }
 

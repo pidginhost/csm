@@ -1216,6 +1216,8 @@ If the selected Apache main file is absent, the state is unknown, even if a defa
 
 CSM treats malformed nginx blocks and unreadable includes as incomplete configuration. It still checks readable sibling blocks for client address rewrites.
 
+An empty quoted key in an nginx `map` needs exactly one result, which may also be empty. CSM accepts an empty quoted MIME type in `types`. These rules also apply to entries in included files.
+
 Limits of this check:
 
 - Files on disk can differ from what the web server loaded until it reloads.

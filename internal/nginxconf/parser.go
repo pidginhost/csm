@@ -7,7 +7,8 @@ import "strings"
 // configuration, tagged with the file and line that set it. BlockID numbers
 // a block directive (0 for a simple one) and ParentID names the enclosing
 // block (0 when detached or at top level). Block IDs are unique across
-// one expanded read.
+// one expanded read. In map and types entries Name holds the first
+// value, which may be empty.
 type Directive struct {
 	Name     string
 	Args     []string
@@ -40,8 +41,10 @@ func ParseBlocks(text, file string, inc *Directive, next, tokens *int) ([]Direct
 	statement := func(block bool) {
 		parent := scopes[len(scopes)-1]
 		child := scope{module: parent.module}
-		// A map can match the empty string; nginx refuses every other empty name.
-		if len(words) == 0 || words[0] == "" && (block || parent.context != "map") {
+		// nginx takes exactly one result per map key, but any number
+		// of extensions after a MIME type. Neither is a directive name.
+		allowEmpty := !block && (parent.context == "types" || parent.context == "map" && len(words) == 2)
+		if len(words) == 0 || words[0] == "" && !allowEmpty {
 			ok = false
 		} else {
 			d := Directive{
