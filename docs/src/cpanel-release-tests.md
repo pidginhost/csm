@@ -38,7 +38,9 @@ To include cPanel on `main`, open the manual `integration` job, add the variable
 
 The earlier `release-preflight` job cannot see variables entered on the manual job. The integration job checks again. If you skip cPanel, it logs the skip and records `cpanel_coverage: "absent"` without copying a release waiver into the report.
 
-If the licence is locked, the job stops before the tests and prints the reason cPanel gives, for example that the licence was activated too many times. Do not start the job again to retry. Ask cPanel customer service to unlock it. cPanel may want access to the server before it unlocks the same licence again.
+If the licence refresh fails, the job stops before the tests and reports the command's exit status. When a single cPanel reply confirms a refusal, the log shows up to 500 characters of the reason on one line. Without a clear refusal and a text reason, it says `cPanel gave no reason`. Other reply fields and the command's error output stay out of the log.
+
+Each activation counts toward cPanel's limit. If the licence is locked, do not restart the job to retry. Ask cPanel customer service to unlock it. cPanel may want access to the server before it unlocks the same licence again.
 
 ## Releasing without cPanel coverage
 

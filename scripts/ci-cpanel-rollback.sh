@@ -55,14 +55,23 @@ done
 
 # The snapshot holds the licence file of the day it was taken, which expires
 # within days; fetch the current one before any test relies on cPanel.
+# Keep the raw reply out of shell variables and logs. Only a confirmed
+# refresh returns a blank line. Handle jq failures here so pipefail reports
+# the status of the one activation attempt.
+no_reason="cPanel gave no reason"
 licence_rc=0
-reply=$(timeout "$timeout" ssh "${ssh_opts[@]}" phuser@"$ip" \
-    'sudo /usr/local/cpanel/bin/whmapi1 --output=json run_cpkeyclt') || licence_rc=$?
-if [[ "$licence_rc" != 0 ]] ||
-    ! jq -es 'length == 1 and .[0].metadata.result == 1' <<<"$reply" >/dev/null 2>&1; then
-    # Print only the reason: the rest of the reply may hold licence data.
-    reason=$(jq -rs '.[0].metadata.reason // "" | tostring | gsub("[[:cntrl:]]+"; " ") | .[:500]' \
-        <<<"$reply" 2>/dev/null) || reason=""
-    echo "ERROR: cPanel licence on test server ${server} did not refresh: ${reason:-cPanel gave no reason} (exit status ${licence_rc})" >&2
+reason=$(timeout "$timeout" ssh "${ssh_opts[@]}" phuser@"$ip" \
+    'sudo /usr/local/cpanel/bin/whmapi1 --output=json run_cpkeyclt' 2>/dev/null | {
+    jq -ers '
+        select(length == 1) | .[0].metadata |
+        if .result == 1 then ""
+        elif .result == 0 then
+            .reason | strings | gsub("[[:cntrl:]\u2028\u2029]+"; " ")
+            | .[:500] | select(test("[^[:space:]]"))
+        else empty end' 2>/dev/null || printf '%s\n' "$no_reason"
+}) || licence_rc=$?
+if [[ "$licence_rc" != 0 || -n "$reason" ]]; then
+    printf 'ERROR: cPanel licence on test server %s did not refresh: %s (exit status %s)\n' \
+        "$server" "${reason:-$no_reason}" "$licence_rc" >&2
     exit 1
 fi
