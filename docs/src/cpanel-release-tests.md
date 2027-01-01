@@ -7,22 +7,22 @@ The gate works like this:
 - `release-preflight` runs before builds.
 - Integration repeats the preflight before it touches any server.
 - On a tag, publication depends on integration succeeding. Package registry publication, repository publication and releases cannot proceed on a result that covers only AlmaLinux and Ubuntu, unless the missing cPanel coverage was acknowledged with a recorded reason.
-- Main-branch integration remains manual and may run without cPanel when no test server is configured.
+- Main-branch integration remains manual and skips cPanel unless you [ask for it](#running-the-cpanel-tests-on-main).
 
 ## The test server
 
-The cPanel licence is bound to one IPv4 address and allows one account, so the test server is a long-lived host, not a fresh server per run. Each run rolls it back to a clean snapshot instead. A rollback and boot takes about half a minute.
+The cPanel licence is bound to one IPv4 address and allows one account, so the test server is a long-lived host, not a fresh server per run. Each run that includes cPanel rolls it back to a clean snapshot instead. A rollback and boot takes about half a minute.
 
 Two protected GitLab variables point at it:
 
 - `INTEGRATION_CPANEL_SERVER` is the server ID.
 - `INTEGRATION_CPANEL_SNAPSHOT` is the name of the clean snapshot.
 
-Preflight requires both variables together. The CI account must see the requested server ID, its destroy protection and its public IPv4 address in canonical form. The named disk snapshot must be complete.
+Preflight requires both variables together, even when skipping cPanel. Cleanup still uses the server ID to protect the licensed host. When cPanel runs, preflight also checks the server ID, destroy protection, public IPv4 address and completed disk snapshot against the cloud inventory.
 
 The rollback timeout defaults to 600 seconds. Set `CPANEL_ROLLBACK_TIMEOUT` to a positive decimal integer in seconds. An invalid value stops the job before it requests the rollback.
 
-At the start of a run the job:
+When cPanel is included, the job:
 
 1. Rolls the server back to the snapshot.
 2. Waits until its uptime is shorter than the time since the rollback request and Exim, Dovecot and cPanel are active. The old system keeps answering for a few seconds after a rollback is queued; its uptime predates the request, so it is never mistaken for the restored one.
@@ -30,9 +30,19 @@ At the start of a run the job:
 
 The `cpanel-test-server` resource group keeps two integration jobs from using the server at once. A run leaves the server holding the candidate build until the next run restores it. Manual work on the server is lost at the next run; snapshot it first if it matters.
 
+## Running the cPanel tests on main
+
+cPanel can lock a licence after too many reboots. Only runs that include cPanel restore and boot the licensed server. Every run tests AlmaLinux and Ubuntu.
+
+To include cPanel on `main`, open the manual `integration` job, add the variable `INTEGRATION_CPANEL` with the value `1`, and run it. Do this before a release, or after a change to the WHM plugin, mail integration, packaging or upgrades. Otherwise a cPanel-only defect shows up first on the release tag.
+
+The earlier `release-preflight` job cannot see variables entered on the manual job. The integration job checks again. If you skip cPanel, it logs the skip and records `cpanel_coverage: "absent"` without copying a release waiver into the report.
+
+If the licence is locked, the job reports that the cPanel licence did not refresh. Ask cPanel customer service to unlock it. cPanel may want access to the server before it unlocks the same licence again.
+
 ## Releasing without cPanel coverage
 
-To release when the test server is unavailable, set the protected variable `CSM_RELEASE_WITHOUT_CPANEL` to a sentence stating why, for example `cPanel test server is down for maintenance`.
+Version tags ignore `INTEGRATION_CPANEL`. To release when the test server is unavailable, unset both server and snapshot variables and set the protected variable `CSM_RELEASE_WITHOUT_CPANEL` to a sentence stating why, for example `cPanel test server is down for maintenance`.
 
 The reason must:
 
