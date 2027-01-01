@@ -1283,6 +1283,14 @@ func TestSensitiveFileEventOfRemovedDirectory(t *testing.T) {
 }
 
 func TestSensitiveFileQueuedEventsOfRetargetedLink(t *testing.T) {
+	for _, reused := range []bool{false, true} {
+		t.Run(map[bool]string{false: "retired", true: "reused"}[reused], func(t *testing.T) {
+			queuedEventsOfRetargetedLink(t, reused)
+		})
+	}
+}
+
+func queuedEventsOfRetargetedLink(t *testing.T, reused bool) {
 	const cron = "cron.d/alice"
 	h := newRenameFixture(t, cron)
 	link, target := h.path("passwd"), h.write("cron.d/target", "root:x:0:0\n")
@@ -1298,9 +1306,19 @@ func TestSensitiveFileQueuedEventsOfRetargetedLink(t *testing.T) {
 	if err := os.Symlink(h.write("other", "root:x:0:0\n"), link+".new"); err != nil {
 		t.Fatal(err)
 	}
+	if reused {
+		if err := os.Link(target, h.path("saved")); err != nil {
+			t.Fatal(err)
+		}
+	}
 	id := h.id(target)
 	write := SensitiveFileEvent{PID: panelPID, UID: owner, Dev: id.Dev, Ino: id.Ino, Mask: 2}.sentFor(target)
 	rename := h.replace("cron.d/target", "changed", owner, otherPID).sentFor(target)
+	if reused {
+		if err := os.Rename(h.path("saved"), tab); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.Rename(link+".new", link); err != nil {
 		t.Fatal(err)
 	}

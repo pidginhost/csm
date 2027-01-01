@@ -37,9 +37,17 @@ type RootWatchLink struct {
 // "..". Keep the raw link texts: even a new spelling of the same target
 // changes the link. Stop at a watched unit so only it reports edits.
 func RootWatchLinks(paths []string) map[string]RootWatchLink {
+	return rootWatchLinks(paths, nil)
+}
+
+func rootWatchLinks(paths []string, alsoWatched map[string]SensitiveFileState) map[string]RootWatchLink {
 	watched := make(map[string]bool, len(paths))
 	for _, path := range paths {
 		watched[path] = true
+	}
+	isWatched := func(path string) bool {
+		_, known := alsoWatched[path]
+		return known || watched[path]
 	}
 	// The inventory lists top-level units before enabling links, the
 	// same order the inode map uses to select the writer's path.
@@ -53,7 +61,7 @@ func RootWatchLinks(paths []string) map[string]RootWatchLink {
 		if err != nil || info.Mode()&os.ModeSymlink == 0 {
 			continue
 		}
-		link := rootWatchLink(path, watched)
+		link := rootWatchLink(path, isWatched)
 		if link.resolved != "" {
 			if first := owners[link.resolved]; first != "" {
 				link.peer = first
@@ -66,7 +74,7 @@ func RootWatchLinks(paths []string) map[string]RootWatchLink {
 	return links
 }
 
-func rootWatchLink(path string, watched map[string]bool) RootWatchLink {
+func rootWatchLink(path string, isWatched func(string) bool) RootWatchLink {
 	var chain strings.Builder
 	dir := "/"
 	separator := func(r rune) bool { return r == '/' }
@@ -83,7 +91,7 @@ func rootWatchLink(path string, watched map[string]bool) RootWatchLink {
 			// watched unit is absent. Its return belongs to the unit.
 			reached, err := osFS.Stat(path)
 			target, targetErr := osFS.Stat(next)
-			if watched[next] && err == nil && targetErr == nil && os.SameFile(reached, target) ||
+			if isWatched(next) && err == nil && targetErr == nil && os.SameFile(reached, target) ||
 				os.IsNotExist(err) && os.IsNotExist(targetErr) {
 				link.Watched = next
 				break
