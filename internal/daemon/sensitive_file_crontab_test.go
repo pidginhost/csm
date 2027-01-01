@@ -5,6 +5,7 @@ package daemon
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 
