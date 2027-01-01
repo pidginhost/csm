@@ -9,96 +9,138 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Highlights
+
+- Dry run now also holds quarantine, cleaning, process, permission, WP-Cron and database changes. If your server relies on them, set `auto_response.dry_run: false` and reload.
+- If PHP Shield is on, it can start blocking requests on PHP from Debian, Ubuntu, RHEL-family and Remi packages. Before upgrading, allow its directory in `open_basedir`.
+- On Debian and Ubuntu servers with the PAM hook, run `csm pam install` once after upgrading, so system updates no longer break cron jobs and password logins.
+- Before a package downgrade, stop CSM and run `csm store prepare-downgrade`, or the older version can miss your latest blocks and allows.
+- GeoIP lookups and updates now need root and systemd, and stop working on RHEL 8 with SELinux enforcing. Country blocking keeps its current lists there.
+- With automatic quarantine on, CSM now quarantines more PHP web shells, droppers and WordPress plugins that create a hidden administrator.
+- CSM now checks WordPress plugins, Composer packages and npm packages against daily advisories by default and emails critical alerts for active plugins.
+- Travel, satellite or in-flight internet and Outlook's cloud sync no longer suspend a mailbox only because it was used from two new countries.
+
+### Security
+
+#### Malware and file changes
+
+- With automatic quarantine on, CSM now quarantines WordPress backdoor plugins that create a hidden administrator. Delete the unknown administrator yourself.
+- With automatic quarantine on, CSM now quarantines more PHP web shells and droppers that match its shipped YARA rules. Plugins that only store malware signatures stay in place.
+- CSM now reports small web shells that run a function or shell command chosen by the visitor, and quarantines them when automatic quarantine is on.
+- CSM catches more web shells in large PHP files and leaves uncertain matches for review without quarantining the file.
+- PHP content checks now report a web shell at the end of a large file, also after a long string, a comment or any heredoc.
+- PHP content checks now read files in any text encoding.
+- CSM reports more `.htaccess` rules that send only search engine crawlers to another site.
+- The priority PHP scan catches files changed during a clock correction across a container restart.
+- CSM now checks the address of a served WordPress site even when an unused copy shares its database.
+- Sensitive file alerts keep the right file name and writer through replacements, swaps and link changes, and tell control panel changes from others.
+- CSM reports users' own crontab edits at the next refresh and identifies who changed other sensitive files at the same time.
+
+#### PHP Shield
+
+- PHP Shield now also blocks scripts that copy, pad or pipe a function name from the visitor before calling it.
+- CSM keeps security plugins active when it cannot confirm that PHP Shield will load them on every PHP version.
+
+#### Mail
+
+- Mail filter checks now also report filters that send a copy of incoming mail outside in a new message or an automatic reply.
+- Forwarder checks now read the lists that aliases include and report external addresses and commands in them. Review any include reported as unchecked.
+- Mail scanning no longer mistakes text that the mail server stores with a queued message for its headers.
+- After a restart, old mail no longer triggers another suspension, and new abuse still counts after a clock change or a release outside CSM.
+
+#### Login attacks
+
+- CSM keeps separate PAM login failures distinct across container restarts even when their timestamps match.
+- In containers, CSM only alerts on FTP failures until it can confirm that pure-ftpd read the current settings.
+
+#### GeoIP, upgrades and exports
+
+- GeoIP updates and lookups now require root and systemd, with database parsing under an unprivileged account. They do not work on RHEL 8 with SELinux enforcing.
+- Standalone upgrades no longer wait for or stop unrelated programs that look like the CSM daemon.
+- Exports leave your previous backup and saved state intact if the destination is unsafe or the archive cannot be built.
+- Nginx configuration errors in CSM no longer expose directive values.
+- Install and deploy instructions now download scripts to a new private folder and run only a complete copy you reviewed.
+
 ### Added
 
 - CSM checks WordPress plugins, Composer packages and npm packages against daily advisories by default and emails critical alerts for active plugins. Set a public key for custom mirrors.
-- The daily summary counts each mailbox's first use of satellite, in-flight or Outlook networks without suspending mail or blocking addresses.
-- A public advisory page now lists CSM security problems with severity, affected and fixed versions, and what to do. Release pages link to it.
 - PHP Shield now covers web PHP from Debian, Ubuntu, RHEL-family and Remi packages, including versions installed later. Before upgrading with it enabled, allow its directory in `open_basedir`.
 - `csm action undo <id>` reverses a firewall change if nothing about its target changed since; `csm actions` shows the IDs.
-- Backups and store exports now keep the history of firewall changes.
-- After a crash, CSM tells you whether an interrupted firewall change took effect.
+- Backups and store exports keep the history of firewall changes, and after a crash CSM tells you whether an interrupted change took effect.
 - `csm doctor` warns when the PAM hook makes the server refuse correct passwords, or could after a system update.
+- The daily summary counts each mailbox's first use of satellite, in-flight or Outlook networks without suspending mail or blocking addresses.
+- A public advisory page now lists CSM security problems with severity, affected and fixed versions, and what to do. Release pages link to it.
 
 ### Changed
 
-- CSM reports each new mailbox country once across logins and sends, even when the activity spans midnight.
-- `csm disable --php-shield` now reports an error when a drop-in file still enables PHP Shield. Set it to false in that file.
 - Dry run now also previews file, process, permission, WP-Cron and database responses instead of making the change. To keep them active, set `auto_response.dry_run: false` and reload.
-- CSM warns when a firewall change or restart took effect but its log record is still pending.
 - A downgrade now checks that the older version keeps your blocks and allows. For package downgrades, stop CSM and run `csm store prepare-downgrade` first.
 - If an automatic rollback cannot keep your blocks and allows, CSM stays stopped, its firewall rules stay active and it prints what to run.
 - `csm store import --only=baseline` no longer changes blocks and allows, and `--only=firewall` is refused. Use a full import to restore them.
 - Stop CSM before editing its saved blocks and allows by hand. A running CSM overwrites the edit.
-- During a GeoIP outage, the log lists possible CDN edges whose automatic blocks are on hold.
+- CSM warns when a firewall change or restart took effect but its log record is still pending.
 - The CSM packages now recommend `nftables`, which `csm firewall apply-confirmed` and its rollback need on minimal servers.
+- `csm disable --php-shield` now reports an error when a drop-in file still enables PHP Shield. Set it to false in that file.
+- CSM reports each new mailbox country once across logins and sends, even when the activity spans midnight.
+- While GeoIP lookups do not work, CSM reports cPanel logins from countries in `trusted_countries`.
 
 ### Fixed
 
-- After an interrupted export, CSM reclaims temporary database copies at startup and leaves similarly named files alone.
-- Compaction now leaves the state database and any previous preview untouched when it finds damage.
-- A clean stop preserves the latest firewall changes for older versions, and CSM warns if the lists or clock fall behind.
+#### Firewall and blocking
+
+- CSM no longer sends a critical alert every minute when two detections block the same address within seconds.
+- Restarting a container or resetting the saved clock no longer delays automatic blocks or ends temporary blocks early.
+- During a GeoIP outage, CSM briefly holds automatic web blocks that could hit a CDN edge and lists the addresses in the log.
+- GeoIP reloads keep the latest locations, and updates leave unrelated files in the database folder alone.
+
+#### Backups and saved state
+
+- Damaged firewall data no longer means starting without blocks and allows when CSM can restore them from its copy. A critical alert says so.
 - Backups and interrupted restores keep firewall blocks, allows and expiry times together with the matching admission history.
 - A firewall change in progress can no longer overwrite the blocks and allows restored by a rollback.
-- Damaged firewall data no longer means starting without blocks and allows when CSM can restore them from its copy. A critical alert says so.
 - Backups and restores stop if the firewall database contains damaged address lists, an invalid clock or an unsupported format.
-- Older WordPress plugin findings now clear when their site checks clean, even if CSM cannot read another site.
-- One domain name that CSM cannot decode no longer keeps fixed findings listed on every account, and the scan warning now names the domain.
-- In dry run, the action log lists each package permission fix once a day instead of at every scan.
+- A clean stop preserves the latest firewall changes for older versions, and CSM warns if the lists or clock fall behind.
+- After an interrupted export, CSM reclaims temporary database copies at startup and leaves similarly named files alone.
+- Compaction now leaves the state database and any previous preview untouched when it finds damage.
+
+#### Mail and mailboxes
+
 - Travelling, satellite or in-flight internet and Outlook's cloud sync no longer suspend a mailbox only because it was used from two new countries.
-- Mailbox alerts now follow the times in the mail logs and keep new incidents separate from released ones.
 - After you release a mailbox, mail from a webmail session opened before the release no longer counts that old login as new evidence.
+- Mailbox alerts now follow the times in the mail logs and keep new incidents separate from released ones.
+- During short GeoIP interruptions, CSM no longer attributes webmail sends to a previous login.
+- Mail alerts report the same local delivery for every recipient of a large mailing list.
+- CSM no longer reports an empty mail queue or confirms removals when it cannot read the queue.
+
+#### Logins and logs
+
+- On Debian and Ubuntu, system updates no longer break cron jobs and password logins on servers with the PAM hook. Run `csm pam install` once.
+- On a quiet server, a mail, SSH, FTP or haproxy journal entry is no longer sometimes held back until another program logs something.
+- After a reboot and a clock correction, CSM no longer counts journal entries twice or misses new login attempts while catching up.
+
+#### Malware scans and findings
+
 - CSM no longer raises critical malware alerts for the public PHP developer tools PHPStan, ApiGen and Deployer.
 - CSM quarantines fewer clean large PHP files whose strings or page text near the end only look like a web shell.
 - CSM no longer quarantines plugins just for checking a callback or letting visitors choose between fixed commands.
-- PHP Shield lets more legitimate requests through when plugins store callbacks for later or reuse names in separate functions.
-- Mail alerts report the same local delivery for every recipient of a large mailing list.
 - CSM no longer pairs crawler checks with unrelated redirects in other sections.
-- On a quiet server, a mail, SSH, FTP or haproxy journal entry is no longer sometimes held back until another program logs something.
-- After a reboot and a clock correction, CSM no longer counts journal entries twice or misses new login attempts while catching up.
+- One domain name that CSM cannot decode no longer keeps fixed findings listed on every account, and the scan warning now names the domain.
+- Older WordPress plugin findings now clear when their site checks clean, even if CSM cannot read another site.
+- In dry run, the action log lists each package permission fix once a day instead of at every scan.
+
+#### PHP Shield
+
+- PHP Shield lets more legitimate requests through when plugins store callbacks for later or reuse names in separate functions.
 - Enabling or disabling PHP Shield restarts all affected PHP-FPM services that share their settings.
-- Restarting a container or resetting the saved clock no longer delays automatic blocks or ends temporary blocks early.
 - With SELinux enforcing, requests that PHP Shield blocks under PHP-FPM now raise findings.
+- CSM restarts only PHP-FPM services it can confirm belong to the host.
+- `csm doctor` no longer warns about PHP-FPM in containers or CSM's own download workers, and counts PHP-FPM pools that load PHP Shield themselves.
+
+#### Web server and ModSecurity
+
 - With SELinux enforcing, CSM now detects ModSecurity on Apache and Nginx and installs its rules, and web server configuration errors show their reason.
 - If configuration reports are missing, unclear or inconsistent, CSM keeps working ModSecurity rules and retries at the next check.
-- CSM no longer reports an empty mail queue or confirms removals when it cannot read the queue.
-- `csm doctor` no longer counts CSM's own download workers as CageFS accounts without the PHP Shield mount.
-- `csm doctor` no longer warns about PHP-FPM in containers, and counts PHP-FPM pools that load PHP Shield themselves.
-- CSM restarts only PHP-FPM services it can confirm belong to the host.
-- GeoIP reloads keep the latest locations, and updates leave unrelated files in the database folder alone.
-- During short GeoIP interruptions, CSM no longer attributes webmail sends to a previous login or automatically blocks possible CDN edges.
 - CSM no longer reports valid nginx configurations with empty map keys or empty MIME types as malformed.
-- CSM no longer sends a critical alert every minute when two detections block the same address within seconds.
-- On Debian and Ubuntu, system updates no longer break cron jobs and password logins on servers with the PAM hook. Run `csm pam install` once.
-
-### Security
-
-- Standalone upgrades no longer wait for or stop unrelated programs that look like the CSM daemon.
-- Exports leave your previous backup and saved state intact if the destination is unsafe or the archive cannot be built.
-- Nginx configuration errors in CSM no longer expose directive values.
-- After a restart, old mail no longer triggers another suspension, and new abuse still counts after a clock change or a release outside CSM.
-- CSM now checks the address of a served WordPress site even when an unused copy shares its database.
-- The priority PHP scan catches files changed during a clock correction across a container restart.
-- In containers, CSM only alerts on FTP failures until it can confirm that pure-ftpd read the current settings.
-- CSM keeps separate PAM login failures distinct across container restarts even when their timestamps match.
-- PHP content checks now read files in any text encoding.
-- PHP content checks now report a web shell at the end of a large file even when it follows a long string or comment.
-- PHP content checks now report a web shell that follows a heredoc with an accented name or with code inside it.
-- CSM catches more web shells in large PHP files and leaves uncertain matches for review without quarantining the file.
-- Install and deploy instructions now download scripts to a new private folder and run only a complete copy you reviewed.
-- With automatic quarantine on, CSM now quarantines WordPress backdoor plugins that create a hidden administrator. Delete the unknown administrator yourself.
-- CSM reports more `.htaccess` rules that send only search engine crawlers to another site.
-- With automatic quarantine on, CSM now quarantines more PHP web shells and droppers that match its shipped YARA rules. Plugins that only store malware signatures stay in place.
-- CSM now reports small web shells that run a function or shell command chosen by the visitor, and quarantines them when automatic quarantine is on.
-- Mail filter checks now also report filters that send a copy of incoming mail outside in a new message or an automatic reply.
-- Forwarder checks now read the lists that aliases include and report external addresses and commands in them. Review any include reported as unchecked.
-- Mail scanning no longer mistakes text that the mail server stores with a queued message for its headers.
-- PHP Shield now also blocks scripts that copy, pad or pipe a function name from the visitor before calling it.
-- CSM keeps security plugins active when it cannot confirm that PHP Shield will load them on every PHP version.
-- GeoIP updates and lookups now require root and systemd, with database parsing under an unprivileged account.
-- CSM reports users' own crontab edits at the next refresh and identifies who changed other sensitive files at the same time.
-- Sensitive file alerts keep the original file name and writer through link changes, file swaps and overlapping replacements.
-- Sensitive file alerts identify the writer during a refresh and distinguish control panel changes from replacements by other processes.
 
 ## [4.26.0] - 2026-12-30
 
