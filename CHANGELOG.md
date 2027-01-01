@@ -9,6 +9,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+## [4.27.0] - 2027-01-01
+
 ### Highlights
 
 - Dry run now also holds quarantine, cleaning, process, permission, WP-Cron and database changes. If your server relies on them, set `auto_response.dry_run: false` and reload.
