@@ -41,26 +41,11 @@ type CandidateRequest struct {
 	PreviewTTL time.Duration
 	// Preview asks for a block the legacy writer still applies.
 	Preview bool
-	// LeaseNow dates a block request and can rule out an expired link
-	// when the firewall clock leads admission time. It never advances
-	// the episode clock.
+	// LeaseNow can rule out an expired link when the firewall clock
+	// leads admission time. It never advances the episode clock.
 	LeaseNow time.Time
 	// Support lists further roots, such as independent corroboration.
 	Support []EvidenceID
-}
-
-// ValidateLifetime checks the times before an arrival can displace work.
-// A refused arrival commits alongside the other requests in its group.
-func (r CandidateRequest) ValidateLifetime() error {
-	if r.PreviewTTL < 0 {
-		return refuse(ReasonInvalid, "response lifetime is negative")
-	}
-	if !r.LeaseNow.IsZero() {
-		if _, ok := unixNano(r.LeaseNow); !ok {
-			return refuse(ReasonInvalid, "block request time is out of range")
-		}
-	}
-	return nil
 }
 
 // MaxArrivalGroup bounds the arrivals one ledger transaction persists, so

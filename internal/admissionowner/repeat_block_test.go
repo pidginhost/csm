@@ -397,20 +397,17 @@ func TestOwnerRetryNeedsTheShortenedDeadline(t *testing.T) {
 
 // A backward step leaves the lease ahead of admission. A later forward
 // correction can close the gap. Neither changes the deadline a saved
-// block had to meet when the request arrived.
+// block had to meet when the request was first checked.
 func TestOwnerJudgesRepeatsAcrossClockSteps(t *testing.T) {
 	const ip = "192.0.2.10"
 	const step = 10 * time.Minute
 	for _, tc := range []struct {
 		name          string
 		before, after time.Duration
-		legacy        bool
 		want          admission.Reason
 	}{
-		{"backward", 0, step, false, admission.ReasonExistingEffect},
-		{"forward correction", step, 0, false, admission.ReasonPendingRecovery},
-		{"backward after first check", 0, step, true, admission.ReasonExistingEffect},
-		{"forward correction after first check", step, 0, true, admission.ReasonPendingRecovery},
+		{"backward", 0, step, admission.ReasonExistingEffect},
+		{"forward correction", step, 0, admission.ReasonPendingRecovery},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := withTestRegistry(t)
@@ -419,21 +416,13 @@ func TestOwnerJudgesRepeatsAcrossClockSteps(t *testing.T) {
 			blocks.lease = func() time.Time { return f.host.now().Add(tc.before) }
 			o, _, mono := policyOwner(t, f, blocks, validPolicy(1))
 			start := f.host.now()
-			var id admission.CandidateID
-			wantChecks := 1
-			if tc.legacy {
-				// A record with no lease time gets its first reading
-				// at the engine check. Later checks must keep it.
-				id, _ = queuedAt(t, o, p, f.host, admission.SeverityHigh, ip)
-				blocks.set(func(b *fakeBlocks) { b.refuse[ip] = firewall.BlockRefusedPending })
-				turn(t, o)
-				if c := candidate(t, o, id); c.Reason != admission.ReasonPendingRecovery {
-					t.Fatalf("first check = %+v, want a wait", c)
-				}
-				wantChecks++
-			} else {
-				id = observe(t, o, p, f, ip, "offset=1")
+			id, _ := queuedAt(t, o, p, f.host, admission.SeverityHigh, ip)
+			blocks.set(func(b *fakeBlocks) { b.refuse[ip] = firewall.BlockRefusedPending })
+			turn(t, o)
+			if c := candidate(t, o, id); c.Reason != admission.ReasonPendingRecovery {
+				t.Fatalf("first check = %+v, want a wait", c)
 			}
+			const wantChecks = 2
 			blocks.set(func(b *fakeBlocks) {
 				b.held = map[string]time.Time{ip: start.Add(24 * time.Hour)}
 				b.lease = func() time.Time { return f.host.now().Add(tc.after) }

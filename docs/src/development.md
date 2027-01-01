@@ -1345,16 +1345,10 @@ A candidate takes its entry, check and finding link from its primary evidence. I
 
 Candidate records come in two versions:
 
-- A record without an existing-effect link keeps version 1.
+- A record without an existing-effect link keeps version 1 and its original encoding.
 - A refused existing-effect candidate can carry the block name and expiry in version 2.
 
 A candidate's maximum encoded size includes the link only when present. Attempts and audit rows keep their existing formats.
-
-A queued block can record the request's lease time. If the engine is unavailable, a replacement records its delay from queueing on the admission clock. An operator clock reset moves the lease time with the other deadlines and leaves a delay unchanged.
-
-The first stored lease time or nonzero delay sets the block request feature bit. Older readers refuse the ledger. Records without a request time keep their original encoding.
-
-The first reservation replaces the request time with a fixed expiry before charging history. Work that ends without a reservation drops the request time too.
 
 #### Settling after a restart
 
@@ -2057,7 +2051,7 @@ Forward steps can shorten restored leases. After a step back the lease clock sta
 - New rows record expiries that far ahead.
 - The engine logs the first lead beyond the readback slack once per engine.
 - The admission owner sets the first expiry on the engine's lease clock. The lead is then not lost from the block's lifetime, and a short block is not refused as already expired. A retry can only shorten the expiry for customer standing.
-- The ledger saves the lease time when it queues a block. A clock correction during the wait or a restart leaves the requested deadline in place. Without a lease reading, the first check converts the wait on the admission clock to lease time. Older records use the original queue age.
+- The first check converts the time of a waiting request from the admission clock to the lease clock. Later clock corrections leave the requested deadline in place. A restart converts it again.
 - The owner already defers while the admission clock is degraded, the only time the lease could trail it.
 
 ### Engine batch entry points
@@ -2081,8 +2075,8 @@ For an individual address block, the verified row and its kernel element must ag
 - Apply results also age existing-block proofs through the batch's writes.
 - A timed proof that can already have expired is not coverage, even if its row has time left within the readback slack.
 - A saved address block can answer a repeat if it ends at most 30 seconds before the requested deadline. The same comparison applies to a prefix answering a prefix. A range must still be live when member checks finish.
-- The first request needs its lifetime from queueing. A long grant needs the long lifetime. A fallback needs the shorter lifetime. A retry needs its reserved deadline, including any reduction for customer standing. An episode cap can shorten the required coverage in both live and dry-run checks.
-- A shorter block of the same address or prefix holds the target until it ends. The owner reports this wait once as `pending_recovery`. When the engine releases the target, the label clears even if the request still awaits a panel verdict. A later capacity or ledger hold counts as a separate wait.
+- A first attempt needs its lifetime from when it was requested. A long grant needs the long lifetime. A fallback needs the shorter lifetime. A retry needs its reserved deadline, including any reduction for customer standing. An episode cap can shorten the required coverage in both live and dry-run checks.
+- A shorter block of the same address or prefix holds the target until it ends. So does a row or kernel element that proves no enforced block. The owner reports this wait once as `pending_recovery`. When the engine releases the target, the label clears even if the request still awaits a panel verdict. A later capacity or ledger hold counts as a separate wait.
 
 An existing-effect refusal, at check or apply time, names the block that holds the address, with its expiry. The name is the admission action that wrote the row, or `eff_` and a digest of an operator or earlier row's identity. The same row gets the same name on every check and after a restart.
 
@@ -2772,7 +2766,7 @@ A first attempt uses the selected lifetime or the configured response lifetime, 
 - A policy whose `auto_response.block_expiry` is not positive is refused.
 - Retries keep that expiry unless customer standing shortens it.
 
-A queued preview that receives an executable request takes that request's entry, check, finding and lifetime. Before reservation, a longer executable local block replaces those fields. The owner counts the replacement's lifetime from its own arrival while keeping the original queue age. A tie keeps the earlier choice. A request without a selected lifetime uses the configured expiry.
+A queued preview that receives an executable request takes that request's entry, check, finding and lifetime. Before reservation, a longer executable local block replaces those fields. The owner counts the replacement's lifetime from the observation behind it while keeping the original queue age. A tie keeps the earlier choice. A request without a selected lifetime uses the configured expiry.
 
 #### Coalescing and entry bindings
 

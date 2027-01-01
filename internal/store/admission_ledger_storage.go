@@ -931,8 +931,6 @@ func (q *queueTx) retire(id admission.CandidateID, key []byte) error {
 // historyNeed is what reserving lc now would charge its lane's history,
 // the reserve room the reservation needs, and whether that fits.
 func (q *queueTx) historyNeed(lc liveCandidate, room uint64) (uint32, uint32, bool, error) {
-	// The reservation replaces the request time with a fixed expiry.
-	lc.c.RequestLease, lc.c.RequestDelay = time.Time{}, 0
 	cost, err := historyCostOf(q.tx, lc.c)
 	if err != nil {
 		return 0, 0, false, err
@@ -1147,11 +1145,10 @@ func (q *queueTx) remapHistoryRoots(c admission.Candidate, merged []admission.Ev
 	return putHistoryEntry(q.tx, id, h)
 }
 
-// trimQueueData drops the request time when work ends before reservation.
-// On a retry it returns unpaid roots to the loose ring. Paid evidence stays.
-func (q *queueTx) trimQueueData(c *admission.Candidate) error {
+// trimUnreservedRoots returns retry-only support to the loose ring when a
+// queued candidate ends without another reservation. Paid evidence stays.
+func (q *queueTx) trimUnreservedRoots(c *admission.Candidate) error {
 	if c.Attempts == 0 {
-		c.RequestLease, c.RequestDelay = time.Time{}, 0
 		return nil
 	}
 	id, _ := c.ID()

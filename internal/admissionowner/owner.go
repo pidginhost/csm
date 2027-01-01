@@ -336,8 +336,8 @@ type Owner struct {
 	// engineHeld is the work the engine last found held by a block that
 	// does not answer it. A new wait in the ledger takes its place.
 	engineHeld map[admission.CandidateID]bool
-	// queuedLease keeps the first conversion to lease time for
-	// requests queued without a reading from the firewall.
+	// queuedLease keeps when each waiting request was made on the lease
+	// clock, as first converted, so a later clock step cannot move it.
 	queuedLease map[admission.CandidateID]requestTime
 	// Only a selection reports customer standing or collateral through the
 	// refusal callback. Keep those committed endings until the ledger
@@ -1059,7 +1059,7 @@ func (o *Owner) drainHeld() (err error) {
 		for i := range items {
 			items[i].SelectLifetime(o.expiry)
 			s := items[i].Submission
-			if executesKind(s.Kind) && !items[i].ReportsOnly && (o.mayExecute() || o.forecasting()) {
+			if s.Preview && s.Kind == admission.KindBlockIP && !items[i].ReportsOnly && o.mayExecute() {
 				if leaseNow.IsZero() {
 					if engine := o.opts.Blocks(); engine != nil {
 						leaseNow = engine.LeaseNow()

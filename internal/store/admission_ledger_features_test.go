@@ -11,7 +11,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-const unknownLedgerFeature uint64 = 1 << 13
+const unknownLedgerFeature uint64 = 1 << 12
 
 // metaFeatures reads the ledger's feature bits as stored, or false when the
 // key is absent.

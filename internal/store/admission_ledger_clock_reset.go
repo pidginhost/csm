@@ -122,7 +122,7 @@ func redateLedger(tx *bolt.Tx, move func(time.Time) time.Time, from, to time.Tim
 			if err != nil {
 				return nil, nil, err
 			}
-			each(&c.FirstQueued, &c.AgeOut, &c.RequestLease, &c.ExpiresAt, &c.NotBefore, &c.Link.ExpiresAt)
+			each(&c.FirstQueued, &c.AgeOut, &c.ExpiresAt, &c.NotBefore, &c.Link.ExpiresAt)
 			v, err = c.MarshalBinary()
 			return k, v, err
 		}},

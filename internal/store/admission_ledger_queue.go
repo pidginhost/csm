@@ -368,7 +368,7 @@ func (q *queueTx) end(lc liveCandidate, reason admission.Reason) (admission.Cand
 		return lc.c, admission.ErrTransitionConflict
 	}
 	c := lc.c
-	if err := q.trimQueueData(&c); err != nil {
+	if err := q.trimUnreservedRoots(&c); err != nil {
 		return c, err
 	}
 	c.State, c.Disposition, c.Reason, c.NotBefore = state, reason.Disposition(), reason, time.Time{}
@@ -1399,6 +1399,33 @@ func (l *AdmissionLedger) ClearEngineWait(id admission.CandidateID) (admission.C
 		c.Reason = 0
 		return true, nil
 	})
+}
+
+// RequestedAt is when the request that set queued block c's lifetime was
+// made, on the admission clock. A longer request replaces an earlier one
+// but keeps its queue age, so the observation behind it dates it. A later
+// report of the same finding moves nothing.
+func (l *AdmissionLedger) RequestedAt(c admission.Candidate) (time.Time, error) {
+	var at time.Time
+	err := l.db.bolt.View(func(tx *bolt.Tx) error {
+		for _, root := range c.Roots {
+			e, err := loadStoredEvidence(tx, root)
+			if err != nil {
+				return err
+			}
+			if e.Check() != c.Check || e.FindingID() != c.FindingID {
+				continue
+			}
+			if seen := e.ObservedAt(); at.IsZero() || seen.Before(at) {
+				at = seen
+			}
+		}
+		return nil
+	})
+	if at.Before(c.FirstQueued) {
+		at = c.FirstQueued
+	}
+	return at, err
 }
 
 // scheduleLimits lowers the caller's lane bounds to what the ceiling can

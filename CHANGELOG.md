@@ -95,7 +95,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - GeoIP updates and lookups now require root and systemd, with database parsing under an unprivileged account.
 - CSM reports users' own crontab edits at the next refresh and identifies who changed other sensitive files at the same time.
 - Sensitive file alerts keep the original file name and writer through link changes, file swaps and overlapping replacements.
-- CSM keeps longer block requests queued when an existing block ends too soon and reports each new reason for waiting.
 
 ## [4.26.0] - 2026-12-30
 

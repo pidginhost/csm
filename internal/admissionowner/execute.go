@@ -230,7 +230,9 @@ reservations:
 		for !retryAt.IsZero() {
 			// A subnet can cover the fallback without covering the grant.
 			// The ledger has released its lock before this check.
-			o.setLifetime(&members[i], p, lease, retryAt)
+			if stopped = o.setLifetime(&members[i], p, lease, retryAt); stopped != nil {
+				break reservations
+			}
 			recheck := o.checkForReservation(engine, members[i:i+1])
 			if recheck == nil {
 				stopped = o.deferBlocks(picks[i:], admission.ReasonEngineUnavailable)
@@ -497,34 +499,34 @@ func (o *Owner) memberOf(p execPick, lease time.Time) (firewall.BlockMember, boo
 	}
 	a := blockAction(next.ID, p.c.Key.Target)
 	m := firewall.BlockMember{Action: a.Action, IP: a.IP, Net: a.Net, Reason: "CSM auto-block: " + p.c.Check}
-	o.setLifetime(&m, p, lease, end)
+	if err = o.setLifetime(&m, p, lease, end); err != nil {
+		return firewall.BlockMember{}, false, err
+	}
 	return capMember(m, expires), verified, nil
 }
 
-// A first attempt gets a fresh lease but only needs its lifetime from
-// queueing. A retry already has an absolute end, even when customer
+// A first attempt gets a fresh lease but only needs its lifetime from when
+// it was requested. A retry already has an absolute end, even when customer
 // standing shortens it. Never take queue time off that deadline.
-func (o *Owner) setLifetime(m *firewall.BlockMember, p execPick, lease, end time.Time) {
+func (o *Owner) setLifetime(m *firewall.BlockMember, p execPick, lease, end time.Time) error {
 	m.ExpiresAt, m.Needed = end, end
 	if p.c.Attempts > 0 {
-		return
+		return nil
 	}
-	start := p.c.RequestLease
-	if start.IsZero() {
-		// Older records and requests queued without an engine have
-		// only admission time. Convert once, at the first check.
-		at := p.c.FirstQueued.Add(p.c.RequestDelay)
-		queued := o.queuedLease[p.pick.ID]
-		if !queued.admission.Equal(at) {
-			queued = requestTime{admission: at, lease: lease.Add(-max(0, o.now.Sub(at)))}
-			if o.queuedLease == nil {
-				o.queuedLease = make(map[admission.CandidateID]requestTime)
-			}
-			o.queuedLease[p.pick.ID] = queued
+	at, err := o.ledger.RequestedAt(p.c)
+	if err != nil {
+		return fmt.Errorf("dating the request of pick %s: %w", p.pick.ID, err)
+	}
+	queued := o.queuedLease[p.pick.ID]
+	if !queued.admission.Equal(at) {
+		queued = requestTime{admission: at, lease: lease.Add(-max(0, o.now.Sub(at)))}
+		if o.queuedLease == nil {
+			o.queuedLease = make(map[admission.CandidateID]requestTime)
 		}
-		start = queued.lease
+		o.queuedLease[p.pick.ID] = queued
 	}
-	m.Needed = end.Add(-max(0, lease.Sub(start)))
+	m.Needed = end.Add(-max(0, lease.Sub(queued.lease)))
+	return nil
 }
 
 // The lease clock's lead over admission can change during the wait.
@@ -647,7 +649,9 @@ func (o *Owner) liveMembers(picks []execPick, lease time.Time) ([]firewall.Block
 		if grant {
 			i := indices[k]
 			fallback[picks[i].pick.ID] = members[i].ExpiresAt
-			o.setLifetime(&members[i], picks[i], lease, longAt)
+			if err = o.setLifetime(&members[i], picks[i], lease, longAt); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	return members, fallback, nil
