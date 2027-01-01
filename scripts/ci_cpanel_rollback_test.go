@@ -238,7 +238,7 @@ func TestCPanelRollbackLicenceReason(t *testing.T) {
 		{
 			name:   "successful refresh is silent",
 			reply:  `{"metadata":{"result":1,"reason":"private"},"data":"private"}`,
-			stderr: "private diagnostic\n",
+			stderr: "command warning\n",
 		},
 		{
 			name:  "cPanel gives a reason",
@@ -248,7 +248,7 @@ func TestCPanelRollbackLicenceReason(t *testing.T) {
 		{
 			name:   "refusal despite a nonzero command exit",
 			reply:  `{"metadata":{"result":0,"reason":"Locked","details":"private"}}`,
-			stderr: "private diagnostic\n",
+			stderr: "command warning\n",
 			rc:     1,
 			want:   "Locked",
 		},
@@ -282,7 +282,7 @@ func TestCPanelRollbackLicenceReason(t *testing.T) {
 		{name: "NUL in result key", reply: `{"metadata":{"resu` + "\x00" + `lt":1}}`, want: noReason},
 		{name: "reply is not JSON", reply: "private text", want: noReason},
 		{name: "empty reply", want: noReason},
-		{name: "failed connection", rc: 255, want: noReason},
+		{name: "failed connection", stderr: "connection refused\n", rc: 255, want: noReason},
 		{
 			name:  "success message on a failed call",
 			reply: `{"metadata":{"result":1,"reason":"OK"}}`,
@@ -313,9 +313,9 @@ func TestCPanelRollbackLicenceReason(t *testing.T) {
 			if string(output) != "cPanel test server restored from fixture-base after 1s\n" {
 				t.Errorf("unexpected stdout %q", output)
 			}
-			want := ""
+			want := tc.stderr
 			if tc.want != "" {
-				want = fmt.Sprintf("ERROR: cPanel licence on test server 91 did not refresh: %s (exit status %d)\n", tc.want, tc.rc)
+				want += fmt.Sprintf("ERROR: cPanel licence on test server 91 did not refresh: %s (exit status %d)\n", tc.want, tc.rc)
 			}
 			if got := diagnostics.String(); got != want {
 				t.Errorf("stderr %q, want %q", got, want)

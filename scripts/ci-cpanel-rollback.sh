@@ -57,11 +57,12 @@ done
 # within days; fetch the current one before any test relies on cPanel.
 # Keep the raw reply out of shell variables and logs. Only a confirmed
 # refresh returns a blank line. Handle jq failures here so pipefail reports
-# the status of the one activation attempt.
+# the status of the one activation attempt. The command's own errors stay
+# visible: a call that fails early returns no reply to take a reason from.
 no_reason="cPanel gave no reason"
 licence_rc=0
 reason=$(timeout "$timeout" ssh "${ssh_opts[@]}" phuser@"$ip" \
-    'sudo /usr/local/cpanel/bin/whmapi1 --output=json run_cpkeyclt' 2>/dev/null | {
+    'sudo /usr/local/cpanel/bin/whmapi1 --output=json run_cpkeyclt' | {
     jq -ers '
         select(length == 1) | .[0].metadata |
         if .result == 1 then ""
