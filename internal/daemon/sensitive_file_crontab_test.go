@@ -962,6 +962,7 @@ func queuedRenamesOfReusedInode(t *testing.T, timing string) {
 	h := newRenameFixture(t, "passwd", cron)
 	path, tab := h.path("passwd"), h.path(cron)
 	uid := h.setNonRootOwner(tab)
+	h.s.digests = h.s.refreshDigests([]string{path, tab}, false)
 	watches := h.crontabWatchesFor(tab, uid)
 	h.refreshWatches(watches.snapshot(), path, tab)
 	before := watches.snapshot()
@@ -976,6 +977,7 @@ func queuedRenamesOfReusedInode(t *testing.T, timing string) {
 		watches.testSensitiveWatches[bpfprog.SensitiveFileFileid{Dev: ev.Dev, Ino: ev.Ino}] = watchValue(path, nil)
 		events = append(events, ev.sentFor(path))
 	}
+	h.setNonRootOwner(freed)
 	if err := os.Rename(freed, tab); err != nil {
 		t.Fatal(err)
 	}
