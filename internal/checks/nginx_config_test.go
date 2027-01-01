@@ -103,6 +103,31 @@ func TestNginxDirectivesTokenBoundaries(t *testing.T) {
 	}
 }
 
+// A map may name the empty string as a source value. Anywhere else, and for
+// a block, nginx refuses an empty name.
+func TestNginxDirectivesEmptyMapKey(t *testing.T) {
+	for _, text := range []string{
+		`map $http_upgrade $connection_upgrade { default upgrade; '' close; }`,
+		`http { map $a $b { default 0; "" 1; } server { root /srv/a; } }`,
+		`stream { map $a $b { "" 1; } }`,
+	} {
+		if got, ok := parseNginxDirectives(text, "nginx.conf"); !ok {
+			t.Errorf("parseNginxDirectives(%q) = %+v, reported malformed", text, got)
+		}
+	}
+	for _, text := range []string{
+		`'' close;`,
+		`http { "" 1; }`,
+		`map $a $b { "" { x 1; } }`,
+		`map $a $b { ; }`,
+		`map $a $b { default 0; } "" 1;`,
+	} {
+		if _, ok := parseNginxDirectives(text, "nginx.conf"); ok {
+			t.Errorf("parseNginxDirectives(%q) reported complete", text)
+		}
+	}
+}
+
 // ndRow is the identity of one directive: where it came from and how it
 // nests, with parents named by the line of their block.
 type ndRow struct {

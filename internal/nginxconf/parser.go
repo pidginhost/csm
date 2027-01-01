@@ -40,7 +40,8 @@ func ParseBlocks(text, file string, inc *Directive, next, tokens *int) ([]Direct
 	statement := func(block bool) {
 		parent := scopes[len(scopes)-1]
 		child := scope{module: parent.module}
-		if len(words) == 0 || words[0] == "" {
+		// A map can match the empty string; nginx refuses every other empty name.
+		if len(words) == 0 || words[0] == "" && (block || parent.context != "map") {
 			ok = false
 		} else {
 			d := Directive{
