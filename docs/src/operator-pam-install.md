@@ -49,6 +49,8 @@ Failed logins need one more line. A PAM module cannot see whether the modules be
 auth     optional   pam_csm.so authfail # managed-by-csm
 ```
 
+On Debian and Ubuntu, `pam-auth-update` maintains `common-auth`, and system updates run it. There the installer adds the hook as a profile, `/usr/share/pam-configs/csm`, so updates keep it in the right place. The line then has no `# managed-by-csm` comment.
+
 Each attempt that reaches this denial is reported once, whichever service ran it. Earlier failures that return before it are not reported by this hook.
 
 The installer refuses this edit when it cannot prove the placement is safe. See [When the installer refuses the failure hook](#when-the-installer-refuses-the-failure-hook).
@@ -70,10 +72,11 @@ The module passes on the remote host that sshd reports. With `UseDNS yes` that i
 
 ## When to run the installer again
 
-Run `csm pam install` again in these two cases:
+Run `csm pam install` again in these cases:
 
 - You upgraded a host that was installed before the failure hook existed. Such a host reports successful logins only. The new run adds the failure hook and leaves the existing lines alone.
-- On Debian or Ubuntu, you ran `pam-auth-update --force`. It regenerates `common-auth` and drops every CSM line.
+- On Debian or Ubuntu, `csm doctor` warns about `pam login hook`. Older versions added the failure hook by hand, and a system update can then make PAM refuse correct passwords. Cron jobs, `su` and other password logins fail; SSH keys keep working. The new run repairs this.
+- On Debian or Ubuntu, you ran `pam-auth-update --force`. It regenerates `common-auth` and drops the lines that report successful logins.
 
 ## Uninstall
 
@@ -84,7 +87,7 @@ sudo csm pam uninstall --keep-module   # only edits, leave .so in place
 
 Uninstall is idempotent. It does the following:
 
-- It removes only lines marked `# managed-by-csm`.
+- It removes only lines marked `# managed-by-csm` and, on Debian and Ubuntu, the CSM profile.
 - It restores any jump count that install widened.
 - It creates one fresh `.csm-backup-` per file it edits.
 - It leaves files with no managed hooks alone.
@@ -131,7 +134,7 @@ This section is reference material for the failure hook's placement rules and fo
 
 ### Jumps that skip the denial
 
-Some stacks hold a jump that skips `pam_deny.so` on success, such as Debian's `[success=1 default=ignore] pam_unix.so`. The installer widens that jump by one, so it skips the hook too. Uninstall narrows it back, including jumps to or past the end.
+Some stacks hold a jump that skips `pam_deny.so` on success, such as Debian's `[success=1 default=ignore] pam_unix.so`. The installer widens that jump by one, so it skips the hook too. Uninstall narrows it back, including jumps to or past the end. With the profile, `pam-auth-update` sets the jump itself.
 
 ### When the installer refuses the failure hook
 

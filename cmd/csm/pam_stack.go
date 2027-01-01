@@ -27,6 +27,7 @@ var (
 	errPAMMalformedLine     = errors.New("the file has a line this editor cannot parse")
 	errPAMSymlinkedStack    = errors.New("the file is a symlink; authselect-managed stacks are rewritten by authselect and need a custom profile")
 	errPAMNoSharedStack     = errors.New("no shared auth stack found")
+	errPAMHookRefusesLogins = errors.New("a success jump skips the failed-login hook but lands on pam_deny.so, so correct passwords are refused; correct the jump by hand")
 )
 
 // pamStackRefusals are the reasons the failure hook is not placed. The file
@@ -39,6 +40,8 @@ var pamStackRefusals = []error{
 	errPAMLineContinuation,
 	errPAMMalformedLine,
 	errPAMSymlinkedStack,
+	errPAMHookRefusesLogins,
+	errPAMProfileNotApplied,
 }
 
 func pamStackRefusal(err error) bool {
@@ -76,6 +79,18 @@ func (l *pamLine) hasArg(arg string) bool {
 		}
 	}
 	return false
+}
+
+func (l *pamLine) isFailureHook() bool {
+	return l != nil && l.kind == "auth" && filepath.Base(l.module) == "pam_csm.so" && l.hasArg(pamFailureHookArg)
+}
+
+// isDeny reports a pam_deny.so line that fails the login.
+func (l *pamLine) isDeny() bool {
+	if l == nil || l.kind != "auth" || l.opaque || filepath.Base(l.module) != "pam_deny.so" {
+		return false
+	}
+	return strings.EqualFold(l.control, "required") || strings.EqualFold(l.control, "requisite")
 }
 
 // parsePAMLine parses one line. It returns nil for blank and comment lines.
@@ -241,6 +256,33 @@ func (s *pamStack) jumpOutcome(kind string, from, n, pivot int) (skipsPivot, pas
 	return skipsPivot, true, nil
 }
 
+// denyAfter returns the pam_deny.so line that directly follows line hook in
+// the auth stack, or -1.
+func (s *pamStack) denyAfter(hook int) int {
+	for i := hook + 1; i < len(s.parsed); i++ {
+		if line := s.parsed[i]; line != nil && (line.kind == "auth" || line.kind == "") {
+			if line.isDeny() {
+				return i
+			}
+			return -1
+		}
+	}
+	return -1
+}
+
+// jumpLandsOnDeny reports whether a jump from line from skips the failure
+// hook and then runs the pam_deny.so after it.
+func (s *pamStack) jumpLandsOnDeny(from int, count string, hook int) bool {
+	deny := s.denyAfter(hook)
+	n, err := strconv.ParseInt(count, 10, 32)
+	if deny < 0 || err != nil {
+		return false
+	}
+	skipsHook, _, hookErr := s.jumpOutcome("auth", from, int(n), hook)
+	skipsDeny, _, denyErr := s.jumpOutcome("auth", from, int(n), deny)
+	return hookErr == nil && denyErr == nil && skipsHook && !skipsDeny
+}
+
 var (
 	pamJumpAction  = regexp.MustCompile(`([A-Za-z_]+[[:space:]]*=[[:space:]]*)([0-9]+)`)
 	pamResetAction = regexp.MustCompile(`[A-Za-z_]+[[:space:]]*=[[:space:]]*reset`)
@@ -272,6 +314,10 @@ func (s *pamStack) shiftJumps(i, pivot, delta int) error {
 			return action
 		}
 		if !skips || (delta < 0 && pastEnd && !removed.hasArg(pamFailureHookArg)) {
+			return action
+		}
+		if delta < 0 && removed.isFailureHook() && s.jumpLandsOnDeny(i, parts[2], pivot) {
+			// pam-auth-update already reset this jump to skip only pam_deny.so.
 			return action
 		}
 		if delta > 0 && n == 1<<31-1 {
@@ -307,10 +353,7 @@ func pamInsertFailureHook(data []byte) ([]byte, error) {
 	}
 	deny := -1
 	for i, line := range stack.parsed {
-		if line == nil || line.kind != "auth" || line.opaque || filepath.Base(line.module) != "pam_deny.so" {
-			continue
-		}
-		if control := strings.ToLower(line.control); control != "required" && control != "requisite" {
+		if !line.isDeny() {
 			continue
 		}
 		if deny >= 0 {
@@ -353,9 +396,21 @@ func pamInsertFailureHook(data []byte) ([]byte, error) {
 // pamRemoveManagedLines drops every line install wrote and narrows the jumps
 // that skipped them, so uninstall restores the stack's original control flow.
 func pamRemoveManagedLines(data []byte) ([]byte, int, error) {
+	return pamRemoveMatchingLines(data, pamManagedLine)
+}
+
+// pamRemoveManagedFailureHook drops only the failure hook install wrote.
+func pamRemoveManagedFailureHook(data []byte) ([]byte, int, error) {
+	return pamRemoveMatchingLines(data, func(raw string) bool {
+		line, err := parsePAMLine(raw)
+		return err == nil && line.isFailureHook() && pamManagedLine(raw)
+	})
+}
+
+func pamRemoveMatchingLines(data []byte, match func(string) bool) ([]byte, int, error) {
 	managedLine := false
 	for _, raw := range strings.Split(string(data), "\n") {
-		if pamManagedLine(raw) {
+		if match(raw) {
 			managedLine = true
 			break
 		}
@@ -371,7 +426,7 @@ func pamRemoveManagedLines(data []byte) ([]byte, int, error) {
 	for {
 		managed := -1
 		for i, raw := range stack.raw {
-			if pamManagedLine(raw) {
+			if match(raw) {
 				managed = i
 				break
 			}
@@ -401,16 +456,15 @@ func pamRemoveManagedLines(data []byte) ([]byte, int, error) {
 func pamHasFailureHook(data []byte) bool {
 	for _, raw := range strings.Split(string(data), "\n") {
 		line, err := parsePAMLine(raw)
-		if err == nil && line != nil && line.kind == "auth" &&
-			filepath.Base(line.module) == "pam_csm.so" && line.hasArg(pamFailureHookArg) {
+		if err == nil && line.isFailureHook() {
 			return true
 		}
 	}
 	return false
 }
 
-// pamEnsureFailureHook adds the failure hook to a shared auth stack. A refusal
-// leaves the file untouched.
+// pamEnsureFailureHook adds the failure hook to a shared auth stack, or repairs
+// it. A refusal leaves the file untouched.
 func pamEnsureFailureHook(path string, dryRun bool) (bool, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -423,10 +477,23 @@ func pamEnsureFailureHook(path string, dryRun bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if pamHasFailureHook(data) {
-		return false, nil
+	if pamProfileManaged(path, data) {
+		return pamEnsureProfile(path, data, dryRun)
 	}
-	out, err := pamInsertFailureHook(data)
+	stack := data
+	if pamHasFailureHook(data) {
+		if !pamHookRefusesLogins(data) {
+			return false, nil
+		}
+		// Placing the hook again repairs the jump.
+		if stack, _, err = pamRemoveManagedFailureHook(data); err != nil {
+			return false, err
+		}
+		if pamHasFailureHook(stack) {
+			return false, errPAMHookRefusesLogins
+		}
+	}
+	out, err := pamInsertFailureHook(stack)
 	if err != nil {
 		return false, err
 	}
@@ -460,6 +527,9 @@ func pamFailureHookState(path string) string {
 	data, err := os.ReadFile(path) // #nosec G304 -- path is one of pamSharedAuthStacks.
 	if err != nil {
 		return fmt.Sprintf("error reading: %v", err)
+	}
+	if pamHookRefusesLogins(data) {
+		return "BROKEN, correct passwords are refused (run csm pam install)"
 	}
 	if pamHasFailureHook(data) {
 		return "reported"
