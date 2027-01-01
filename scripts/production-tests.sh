@@ -50,8 +50,33 @@ fi
 # Stream the machine-readable log to the artifact, not to the job log: the
 # full -json transcript exceeds GitLab's 4 MB capture limit, which truncated
 # the output exactly where a failure would be reported. Print the failures.
+go_test() {
+  local events=$1
+  shift
+  go test -json -race -count=1 -timeout=30m -tags "$tags" "$@" > "$artifacts/$events"
+}
 status=0
-go test -json -race -count=1 -p="$parallel" -timeout=30m -tags "$tags" -run "$pattern" "${packages[@]}" > "$artifacts/tests.jsonl" || status=$?
+if [[ "$mode" == portable ]] && (( parallel > 2 )); then
+  # internal/checks alone came close to the package timeout, so it runs in two
+  # parts of similar length. The second takes every test, fuzz seed and example
+  # the first does not match. Both count toward the package cap.
+  first_part='^Test[P-R]'
+  listed=$(go list -tags "$tags" "${packages[@]}")
+  checks=$(grep '/internal/checks$' <<< "$listed")
+  # go test starts packages in this order. These two are slow and late in the
+  # alphabet, and would otherwise finish long after the rest.
+  slow='/internal/(store|yara)$'
+  mapfile -t rest < <(grep -E "$slow" <<< "$listed" || true; grep -vE "$slow|/internal/checks\$" <<< "$listed")
+  go_test checks-1.jsonl -run "$first_part" "$checks" & first=$!
+  go_test checks-2.jsonl -skip "$first_part" "$checks" & second=$!
+  go_test rest.jsonl -p="$(( parallel - 2 ))" "${rest[@]}" || status=$?
+  wait "$first" || status=$?
+  wait "$second" || status=$?
+  cat "$artifacts"/{rest,checks-1,checks-2}.jsonl > "$artifacts/tests.jsonl"
+  rm "$artifacts"/{rest,checks-1,checks-2}.jsonl
+else
+  go_test tests.jsonl -p="$parallel" -run "$pattern" "${packages[@]}" || status=$?
+fi
 go run ./scripts/testgate -failures "$artifacts/tests.jsonl"
 # Match the checkout's ownership before any early exit, so a root container run
 # never leaves results the CI runner cannot collect or clean up on its next job.

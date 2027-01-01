@@ -425,6 +425,31 @@ func TestCountEventsRequiresCompleteUniqueTests(t *testing.T) {
 	}
 }
 
+// The production job runs internal/checks in two processes, each with its own
+// share of the tests.
+func TestCountEventsAddsThePartsOfAPackage(t *testing.T) {
+	first := events("pkg", "pass", "skip")
+	second := strings.NewReplacer("TestA", "TestC", "TestB", "TestD").Replace(events("pkg", "pass", "pass"))
+	got, err := countEvents(strings.NewReader(first + events("other", "pass") + second))
+	if err != nil || got != (counts{passed: 4, skipped: 1}) {
+		t.Fatalf("counts = %+v, error = %v", got, err)
+	}
+	for label, stream := range map[string]string{
+		"test in both parts":  first + events("pkg", "pass"),
+		"overlapping parts":   strings.SplitN(first, "\n", 2)[0] + "\n" + second,
+		"second part cut":     first + second[:strings.LastIndex(strings.TrimSpace(second), "\n")+1],
+		"result without part": first + `{"Action":"pass","Package":"pkg"}` + "\n",
+	} {
+		if result, err := countEvents(strings.NewReader(stream)); err == nil {
+			t.Errorf("%s: passed with %+v", label, result)
+		}
+	}
+	failedPart := strings.NewReplacer("TestA", "TestC").Replace(events("pkg", "fail"))
+	if got, err := countEvents(strings.NewReader(failedPart + first)); err != nil || got.failed != 1 {
+		t.Errorf("failed first part: counts = %+v, error = %v", got, err)
+	}
+}
+
 func TestSummaryProtectsPrivateWaiverDetails(t *testing.T) {
 	for _, detail := range []string{"privateaccount", "private-sample-case", "2001:db8::1", "192.0.2.1", "host.example.invalid", "/private", strings.Repeat("a", 64), "[link](file)", "<b>maintenance</b>"} {
 		reports := passingReports()

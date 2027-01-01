@@ -90,7 +90,9 @@ func readReport(dir, name string) ([]byte, error) {
 
 // The jobs use -count=1. A second run or result is ambiguous, even if the
 // last attempt passed. Track subtests too, but count only top-level tests.
+// A package may run in parts. Its test names stay, so no test counts twice.
 type testRun struct {
+	done      bool
 	tests     map[string]string
 	open      int
 	subFailed bool
@@ -136,7 +138,6 @@ func (r *testRun) record(test, action string) error {
 
 func countEvents(events io.Reader) (counts, error) {
 	var total counts
-	// A nil entry marks a finished package. Release its test names promptly.
 	packages := make(map[string]*testRun)
 	reader := bufio.NewReader(events)
 	for {
@@ -159,13 +160,18 @@ func countEvents(events io.Reader) (counts, error) {
 		if e.Package == "" {
 			return counts{}, errors.New("event without package")
 		}
-		run, seen := packages[e.Package]
+		run := packages[e.Package]
+		idle := run == nil || run.done
 		switch {
-		case e.Action == "start" && !seen && e.Test == "":
-			packages[e.Package] = &testRun{}
-		case e.Action == failed && e.Test == "" && run == nil:
+		case e.Action == "start" && idle && e.Test == "":
+			next := &testRun{}
+			if run != nil {
+				next.tests = run.tests
+			}
+			packages[e.Package] = next
+		case e.Action == failed && e.Test == "" && idle:
 			return counts{failed: 1}, nil
-		case run == nil:
+		case idle:
 			return counts{}, errors.New("event outside a package run")
 		case e.Action == "output":
 			continue
@@ -188,13 +194,13 @@ func countEvents(events io.Reader) (counts, error) {
 			total.passed += run.counts.passed
 			total.skipped += run.counts.skipped
 			total.failed += run.counts.failed
-			packages[e.Package] = nil
+			run.done = true
 		default:
 			return counts{}, errors.New("invalid package event")
 		}
 	}
 	for _, run := range packages {
-		if run != nil {
+		if !run.done {
 			return counts{}, errors.New("a package has no result")
 		}
 	}

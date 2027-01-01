@@ -2,6 +2,7 @@ package scripts
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -110,6 +111,77 @@ func TestProductionRunnerEnforcesQueueInventory(t *testing.T) {
 	}
 }
 
+// internal/checks runs in two processes. Together they must run every test,
+// fuzz seed and example once, and a failure in either one must fail the job.
+func TestProductionRunnerSplitsChecks(t *testing.T) {
+	goBinary, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolDir := t.TempDir()
+	for _, name := range []string{"queuegate", "testgate"} {
+		command := exec.Command(goBinary, "build", "-o", filepath.Join(toolDir, name), "./"+name)
+		if output, buildErr := command.CombinedOutput(); buildErr != nil {
+			t.Fatalf("build %s: %v\n%s", name, buildErr, output)
+		}
+	}
+	runner, err := os.ReadFile("production-tests.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pkg = "github.com/pidginhost/csm/internal/checks"
+	for _, tc := range []struct {
+		name, parallel, fail string
+		runs                 int
+	}{
+		{name: "two parts", parallel: "3", runs: 2},
+		{name: "too few slots for parts", parallel: "2", runs: 1},
+		{name: "first part fails", parallel: "3", fail: "TestPHPCase"},
+		{name: "second part fails", parallel: "3", fail: "TestOther"},
+		{name: "other package fails", parallel: "3", fail: "TestBaseline"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := queueRunnerFixture(t, toolDir, string(runner), "portable", tc.name)
+			command := exec.Command("bash", filepath.Join(root, "scripts", "production-tests.sh"), "portable")
+			command.Env = append(os.Environ(),
+				"PATH="+filepath.Join(root, "bin")+":"+os.Getenv("PATH"),
+				"CSM_QUEUE_FIXTURE_GO="+goBinary,
+				"CSM_QUEUE_FIXTURE_TOOLS="+toolDir,
+				"CSM_QUEUE_FIXTURE_FAIL="+tc.fail,
+				"CSM_TEST_PARALLEL_PACKAGES="+tc.parallel,
+				"GOWORK=off")
+			output, runErr := command.CombinedOutput()
+			if tc.fail != "" {
+				if runErr == nil || !strings.Contains(string(output), tc.fail) {
+					t.Fatalf("failure of %s not reported: %v\n%s", tc.fail, runErr, output)
+				}
+				return
+			}
+			if runErr != nil {
+				t.Fatalf("runner failed: %v\n%s", runErr, output)
+			}
+			data, err := os.ReadFile(filepath.Join(root, "production-results/portable/tests.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			passed := make(map[string]int)
+			for line := range strings.Lines(string(data)) {
+				var event struct{ Action, Package, Test string }
+				if err := json.Unmarshal([]byte(line), &event); err != nil {
+					t.Fatal(err)
+				}
+				if event.Action == "pass" && event.Package == pkg {
+					passed[event.Test]++
+				}
+			}
+			want := map[string]int{"": tc.runs, "TestPHPCase": 1, "TestRunnerCase": 1, "TestOther": 1, "FuzzPHPSeed": 1, "FuzzPHPSeed/seed#0": 1, "ExamplePrint": 1}
+			if !maps.Equal(passed, want) {
+				t.Fatalf("completed = %v, want %v", passed, want)
+			}
+		})
+	}
+}
+
 func queueRunnerPassedEvents(t *testing.T, name string, want []string) {
 	t.Helper()
 	data, err := os.ReadFile(name)
@@ -162,7 +234,7 @@ exec "$CSM_QUEUE_FIXTURE_GO" "$@"
 	write("internal/example/source.go", source)
 	commonTests := `package example
 import ("os"; "testing")
-func TestBaseline(t *testing.T) { if cap(pending()) != bound { t.Fatal("capacity") } }
+func TestBaseline(t *testing.T) { if os.Getenv("CSM_QUEUE_FIXTURE_FAIL")=="TestBaseline" { t.Fatal("failing fixture") }; if cap(pending()) != bound { t.Fatal("capacity") } }
 func TestPublication(t *testing.T) { if cap(pending()) != 4 { t.Fatal("capacity") }; skipOwner(t) }
 func TestLifecycle(t *testing.T) {
  q:=pending(); q<-7; close(q)
@@ -186,6 +258,18 @@ func TestKernelOwner(t *testing.T) { if cap(pending()) != 4 { t.Fatal("capacity"
 	}
 	write("internal/example/source_test.go", commonTests)
 	write("internal/example/source_kernel_test.go", kernelTests)
+	write("internal/checks/checks_test.go", `package checks
+import ("fmt"; "os"; "testing")
+func check(t *testing.T) { if os.Getenv("CSM_QUEUE_FIXTURE_FAIL")==t.Name() { t.Fatal("failing fixture") } }
+func TestPHPCase(t *testing.T) { check(t) }
+func TestRunnerCase(t *testing.T) { check(t) }
+func TestOther(t *testing.T) { check(t) }
+func FuzzPHPSeed(f *testing.F) { f.Add("seed"); f.Fuzz(func(*testing.T, string) {}) }
+func ExamplePrint() {
+	fmt.Println("example")
+	// Output: example
+}
+`)
 	command := exec.Command(filepath.Join(toolsDir, "queuegate"), "-root", root, "-scan")
 	output, err := command.CombinedOutput()
 	if err != nil {

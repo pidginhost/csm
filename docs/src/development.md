@@ -78,7 +78,7 @@ The additional required production job runs:
 CSM_TEST_PARALLEL_PACKAGES=8 bash scripts/production-tests.sh portable
 ```
 
-That script selects all packages with `yara,journal,bpf`, `-race`, `-count=1` and `-timeout=30m`. CI runs up to eight packages at once. Without the override the script uses up to four. It retains JSON execution evidence and checks the test inventory. The job then repeats the [rule scan timing checks](#rule-scan-time-budget) on their own. See [production and kernel tests](production-tests.md) for the builder and kernel requirements.
+That script selects all packages with `yara,journal,bpf`, `-race`, `-count=1` and `-timeout=30m`. CI runs up to eight packages at once. Without the override the script uses up to four. With three or more, `internal/checks` runs in two parts at the same time, and both count toward that number. The second part takes every test the first does not match. If one part grows much longer than the other, move the split in `scripts/production-tests.sh`. It retains JSON execution evidence and checks the test inventory. The job then repeats the [rule scan timing checks](#rule-scan-time-budget) on their own. See [production and kernel tests](production-tests.md) for the builder and kernel requirements.
 
 ### PHP Shield with Apache
 
