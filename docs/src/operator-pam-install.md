@@ -18,7 +18,8 @@ Test from a second SSH session before you close the one that ran the install. [S
 ## Safety rails
 
 - The `optional` control flag is mandatory: a CSM outage **must not** block authentication. The installer marks each CSM hook `optional`.
-- Test from a second SSH session before closing the one that installed. If SSH or sudo breaks, rename the `.csm-backup-` file back over the broken target and run `csm pam uninstall --keep-module` on the live session.
+- Keep the original session open. Test a password login and sudo in a second session. An SSH key alone does not test password authentication.
+- If login breaks, use a known working backup from the original session. A backup taken during a repair can contain the broken configuration.
 - The PAM module never reads or modifies passwords, never decides whether to permit auth, and never writes to disk. It opens a Unix socket, writes one line, closes.
 
 ## What the installer changes
@@ -51,6 +52,8 @@ auth     optional   pam_csm.so authfail # managed-by-csm
 
 On Debian and Ubuntu, `pam-auth-update` maintains `common-auth`, and system updates run it. There the installer adds the hook as a profile, `/usr/share/pam-configs/csm`, so updates keep it in the right place. The line then has no `# managed-by-csm` comment.
 
+The profile runs after providers with priority zero. Check `csm doctor` after enabling another login provider. If a provider runs between the hook and `pam_deny.so`, a successful login can look like a failure. Give the provider a higher priority than the CSM profile and run `csm pam install` again.
+
 Each attempt that reaches this denial is reported once, whichever service ran it. Earlier failures that return before it are not reported by this hook.
 
 The installer refuses this edit when it cannot prove the placement is safe. See [When the installer refuses the failure hook](#when-the-installer-refuses-the-failure-hook).
@@ -75,7 +78,7 @@ The module passes on the remote host that sshd reports. With `UseDNS yes` that i
 Run `csm pam install` again in these cases:
 
 - You upgraded a host that was installed before the failure hook existed. Such a host reports successful logins only. The new run adds the failure hook and leaves the existing lines alone.
-- On Debian or Ubuntu, `csm doctor` warns about `pam login hook`. Older versions added the failure hook by hand, and a system update can then make PAM refuse correct passwords. Cron jobs, `su` and other password logins fail; SSH keys keep working. The new run repairs this.
+- On Debian or Ubuntu, `csm doctor` warns about an older or missing login hook. Older versions added the failure hook by hand, and a system update can then make PAM refuse correct passwords. Cron jobs, `su` and other password logins can fail. The new run repairs recognized password jumps.
 - On Debian or Ubuntu, you ran `pam-auth-update --force`. It regenerates `common-auth` and drops the lines that report successful logins.
 
 ## Uninstall
@@ -136,6 +139,8 @@ This section is reference material for the failure hook's placement rules and fo
 
 Some stacks hold a jump that skips `pam_deny.so` on success, such as Debian's `[success=1 default=ignore] pam_unix.so`. The installer widens that jump by one, so it skips the hook too. Uninstall narrows it back, including jumps to or past the end. With the profile, `pam-auth-update` sets the jump itself.
 
+Install and uninstall check that the updated stack preserves the other directives and their jump targets. If the updater fails or the result differs, CSM restores `common-auth`. If a known password jump was already broken, CSM recovers without the failure hook. Correct the reported problem and retry. If automatic recovery fails, the error names the recovery copy to restore from your open session.
+
 ### When the installer refuses the failure hook
 
 The installer refuses the failure-hook edit when it cannot prove the placement is safe. Any shared stack that refuses it makes the command exit non-zero, even if another stack was hooked. Success hooks may already have been added to service files or the shared stack.
@@ -148,6 +153,7 @@ Placement is refused in each of these cases:
 - An auth `include` or `@include` comes before the denial. Its own jumps can escape into this stack.
 - A `required` denial is followed by an auth `reset` action, or by an expanded auth include that could clear its failure.
 - A jump cannot be adjusted within PAM's integer range.
+- The installer cannot tell whether a jump to the denial was intentional, or the CSM profile contains local changes.
 - The file uses line continuations or syntax the editor cannot parse.
 
 ### authselect on RHEL 8 and later

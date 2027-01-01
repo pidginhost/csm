@@ -8,8 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
+
+	"github.com/pidginhost/csm/internal/atomicio"
 )
 
 // pam-auth-update owns common-auth on Debian and Ubuntu. Package updates run
@@ -22,163 +26,400 @@ var (
 	runPAMAuthUpdate  = func(args ...string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, pamAuthUpdatePath, args...) // #nosec G204 -- fixed path, literal arguments.
-		cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("pam-auth-update: %w: %s", err, bytes.TrimSpace(out))
-		}
-		return nil
+		return execPAMAuthUpdate(ctx, args...)
 	}
 )
 
-// The lowest priority puts the hook after every login module, directly
-// before pam_deny.so.
+func execPAMAuthUpdate(ctx context.Context, args ...string) error {
+	cmd := exec.CommandContext(ctx, pamAuthUpdatePath, args...) // #nosec G204 -- fixed path, literal arguments.
+	cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+	// Debconf may re-exec the updater as a child. Stop the whole group
+	// before rollback so a surviving writer cannot undo the restore.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	// Diagnostics can quote private module arguments.
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("pam-auth-update: %w", errors.Join(err, ctx.Err()))
+	}
+	return nil
+}
+
+// Run after even priority-zero providers. Still check the actual order:
+// another profile can have an equal or lower priority.
 const pamProfile = `Name: CSM failed login reporting
 Default: yes
-Priority: 0
+Priority: -1
 Auth-Type: Primary
 Auth:
 	optional	pam_csm.so authfail
 `
 
-var errPAMProfileNotApplied = errors.New("pam-auth-update did not place the failed-login hook directly before pam_deny.so")
+var errPAMProfileNotApplied = errors.New("cannot verify a single failed-login hook directly before pam_deny.so with the original login policy")
 
-// pamProfileManaged reports whether pam-auth-update maintains this stack.
+// The marker still matters when the updater is temporarily unavailable:
+// a direct edit would break on the next package update.
 func pamProfileManaged(path string, data []byte) bool {
-	if filepath.Base(path) != "common-auth" || !bytes.Contains(data, []byte(`(the "Primary" block)`)) {
-		return false
-	}
-	_, err := os.Stat(pamAuthUpdatePath)
-	return err == nil
+	return filepath.Base(path) == "common-auth" && bytes.Contains(data, []byte(pamPrimaryMarker))
 }
 
-// pamEnsureProfile adds the failure hook through pam-auth-update and replaces
-// the line an older install wrote. On failure the stack is put back.
-func pamEnsureProfile(path string, data []byte, dryRun bool) (bool, error) {
-	installed, err := os.ReadFile(pamProfilePath)
-	if err != nil && !os.IsNotExist(err) {
-		return false, err
+const pamPrimaryMarker = `# here are the per-package modules (the "Primary" block)`
+
+// An adjacent hook after the fallback comment is outside the block the
+// updater counts. It will survive the next regeneration as an extra line.
+func pamHookInPrimary(data []byte) bool {
+	_, primary, ok := bytes.Cut(data, []byte(pamPrimaryMarker))
+	if !ok {
+		return false
 	}
-	hadProfile := err == nil
-	stripped, removed, err := pamRemoveManagedFailureHook(data)
+	primary, _, ok = bytes.Cut(primary, []byte("# here's the fallback if no module succeeds"))
+	return ok && pamHasFailureHook(primary)
+}
+
+func pamReadProfile() ([]byte, error) {
+	info, err := os.Lstat(pamProfilePath)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", pamProfilePath)
+	}
+	data, err := os.ReadFile(pamProfilePath) // #nosec G304 -- fixed profile path.
+	if err != nil {
+		return nil, err
+	}
+	if string(data) != pamProfile && string(data) != strings.Replace(pamProfile, "Priority: -1", "Priority: 0", 1) {
+		return nil, fmt.Errorf("refusing to change an unrecognized profile at %s", pamProfilePath)
+	}
+	return data, nil
+}
+
+func pamEnsureProfile(path string, data []byte, dryRun bool) (bool, error) {
+	installed, err := pamReadProfile()
 	if err != nil {
 		return false, err
 	}
-	if !hadProfile && pamHasFailureHook(stripped) {
-		// An operator wrote this hook.
+	return pamChangeProfile(path, data, installed, true, dryRun)
+}
+
+func pamRemoveProfile(path string) (bool, error) {
+	installed, err := pamReadProfile()
+	if err != nil || installed == nil {
+		return false, err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return false, errPAMSymlinkedStack
+	}
+	data, err := os.ReadFile(path) // #nosec G304 -- path is one of pamSharedAuthStacks.
+	if err != nil {
+		return false, err
+	}
+	if !pamProfileManaged(path, data) {
+		return false, fmt.Errorf("%s is not managed by pam-auth-update", path)
+	}
+	return pamChangeProfile(path, data, installed, false, false)
+}
+
+// Derive the only acceptable policy change independently of the updater.
+// It can exit successfully without making any change, or regenerate more
+// than the CSM line. Neither is evidence that the new stack is safe.
+func pamChangeProfile(path string, data, installed []byte, enable, dryRun bool) (bool, error) {
+	base, count, err := pamRemoveMatchingLines(data, func(raw string) bool {
+		line, err := parsePAMLine(raw)
+		return err == nil && line.isFailureHook() && line.control == "optional" &&
+			line.module == "pam_csm.so" && len(line.args) == 1 && (installed != nil || pamManagedLine(raw))
+	})
+	if err != nil {
+		return false, err
+	}
+	if pamHasFailureHook(base) {
+		// An operator's hook is not ours to remove or replace.
 		if pamHookRefusesLogins(data) {
 			return false, errPAMHookRefusesLogins
 		}
+		if installed != nil || !pamHookBeforeDeny(data) {
+			return false, errPAMProfileNotApplied
+		}
 		return false, nil
 	}
-	if removed == 0 && string(installed) == pamProfile && pamHookBeforeDeny(data) {
-		return false, nil
+	if count > 1 {
+		return false, errPAMProfileNotApplied
+	}
+	expected := base
+	if enable {
+		expected, err = pamInsertFailureHook(base)
+		if err != nil {
+			return false, err
+		}
+		if string(installed) == pamProfile && pamHookInPrimary(data) && pamSamePolicy(data, expected) {
+			return false, nil
+		}
+	}
+	if _, err := os.Stat(pamAuthUpdatePath); err != nil {
+		return false, err
 	}
 	if dryRun {
 		return true, nil
 	}
-	backup, err := writePAMBackup(path, data)
-	if err != nil {
-		return false, err
-	}
-	err = pamApplyProfile(path, stripped, removed > 0)
-	if err == nil {
-		return true, nil
-	}
-	// #nosec G306 -- /etc/pam.d files are standard 0644; see pamEnsureLines.
-	if restoreErr := writeFileAtomic(path, data, 0o644); restoreErr != nil {
-		err = errors.Join(err, fmt.Errorf("restoring %s from %s: %w", path, backup, restoreErr))
-	}
-	if !hadProfile {
-		err = errors.Join(err, os.Remove(pamProfilePath))
-	}
-	return false, err
+
+	err = pamUpdateProfile(path, data, base, expected, installed, enable)
+	return err == nil, err
 }
 
-func pamApplyProfile(path string, stripped []byte, rewrite bool) error {
-	// #nosec G306 -- pam-configs profiles are public, like the PAM stacks.
-	if err := writeFileAtomic(pamProfilePath, []byte(pamProfile), 0o644); err != nil {
-		return err
-	}
-	if rewrite {
-		// #nosec G306 -- /etc/pam.d files are standard 0644; see pamEnsureLines.
-		if err := writeFileAtomic(path, stripped, 0o644); err != nil {
-			return err
-		}
-	}
-	if err := runPAMAuthUpdate("--package", "--enable", "csm"); err != nil {
-		return err
-	}
-	data, err := os.ReadFile(path) // #nosec G304 -- path is one of pamSharedAuthStacks.
+func pamUpdateProfile(path string, data, base, expected, installed []byte, enable bool) error {
+	// The stack inode changes on each rename. Lock its directory across
+	// the entire update, including any rollback, and reject stale reads.
+	dir, err := os.Open(filepath.Dir(path)) // #nosec G304 -- fixed PAM directory.
 	if err != nil {
 		return err
 	}
-	if !pamHookBeforeDeny(data) {
-		return errPAMProfileNotApplied
+	defer func() { _ = dir.Close() }()
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("locking the PAM directory: %w", err)
+	}
+	current, err := os.ReadFile(path) // #nosec G304 -- fixed shared auth stack.
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(current, data) {
+		return fmt.Errorf("%s changed during update", path)
+	}
+	if err := pamCheckProfile(installed); err != nil {
+		return err
+	}
+
+	// Do not roll back to a known lockout. Keep the original in the
+	// timestamped backup, but recover to the stack without the broken hook.
+	recovery := data
+	if pamHookRefusesLogins(data) {
+		recovery = base
+	}
+	rollback, err := pamPrepareRollback(path, data, recovery)
+	if err != nil {
+		return err
+	}
+	// Only keep the recovery copy if its rename fails.
+	keepRollback := false
+	defer func() {
+		if !keepRollback {
+			_ = os.Remove(rollback)
+		}
+	}()
+
+	changeProfile := enable && string(installed) != pamProfile
+	if changeProfile {
+		// #nosec G306 -- pam-configs profiles are public, like PAM stacks.
+		err = atomicio.ReplaceConfig(pamProfilePath, installed, []byte(pamProfile), 0o644)
+	}
+	if err == nil && enable && !bytes.Equal(data, base) {
+		// Strip the old hook and adjust the jumps in the same rename.
+		// #nosec G306 -- preserve the existing PAM stack mode.
+		err = atomicio.ReplaceConfig(path, data, base, 0o644)
+	}
+	// Only restore after starting the updater. A failed precondition
+	// above can mean that an unrelated edit is already in place.
+	if err == nil {
+		err = pamApplyProfile(path, installed, expected, enable)
+		if err == nil {
+			return nil
+		}
+		if restoreErr := os.Rename(rollback, path); restoreErr != nil {
+			keepRollback = true
+			err = errors.Join(err, fmt.Errorf("restore %s from %s: %w", path, rollback, restoreErr))
+		} else {
+			err = errors.Join(err, dir.Sync())
+		}
+	}
+	if changeProfile {
+		err = errors.Join(err, pamRestoreProfile(installed))
+	}
+	return err
+}
+
+func pamRestoreProfile(installed []byte) error {
+	current, err := pamReadProfile()
+	if err != nil || bytes.Equal(current, installed) {
+		return err
+	}
+	if string(current) != pamProfile {
+		return fmt.Errorf("%s changed during update", pamProfilePath)
+	}
+	if installed == nil {
+		return os.Remove(pamProfilePath)
+	}
+	// #nosec G306 -- restore the public profile with its original mode.
+	return atomicio.ReplaceConfig(pamProfilePath, current, installed, 0o644)
+}
+
+func pamCheckProfile(expected []byte) error {
+	current, err := pamReadProfile()
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(current, expected) {
+		return fmt.Errorf("%s changed during update", pamProfilePath)
 	}
 	return nil
 }
 
-// pamRemoveProfile takes the profile out of the stack and deletes it.
-func pamRemoveProfile(path string) (bool, error) {
-	if _, err := os.Stat(pamProfilePath); err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	data, err := os.ReadFile(path) // #nosec G304 -- path is one of pamSharedAuthStacks.
+// Prepare an independent, synced copy before the updater can exhaust disk
+// space or truncate the file. Recovery then needs only a rename.
+func pamPrepareRollback(path string, original, recovery []byte) (string, error) {
+	info, err := os.Stat(path)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	if _, err := writePAMBackup(path, data); err != nil {
-		return false, err
+	backup, err := writePAMBackup(path, original)
+	if err != nil {
+		return "", err
 	}
-	if err := runPAMAuthUpdate("--package", "--remove", "csm"); err != nil {
-		return false, err
+	rollback := backup + ".rollback"
+	if err := atomicio.ReplaceConfig(rollback, nil, recovery, info.Mode().Perm()); err != nil {
+		return "", err
 	}
-	return true, os.Remove(pamProfilePath)
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		if err := os.Chown(rollback, int(stat.Uid), int(stat.Gid)); err != nil {
+			_ = os.Remove(rollback)
+			return "", err
+		}
+	}
+	return rollback, nil
 }
 
-// pamHookDoctorChecks reports a hook that refuses correct passwords, or that
-// the next system update would turn into one.
+func pamApplyProfile(path string, installed, expected []byte, enable bool) error {
+	action := "--remove"
+	if enable {
+		action = "--enable"
+		installed = []byte(pamProfile)
+	}
+	if err := runPAMAuthUpdate("--package", action, "csm"); err != nil {
+		return err
+	}
+	result, err := os.ReadFile(path) // #nosec G304 -- path is one of pamSharedAuthStacks.
+	if err != nil {
+		return err
+	}
+	if !pamProfileManaged(path, result) || (enable && !pamHookInPrimary(result)) || !pamSamePolicy(result, expected) {
+		if !enable {
+			return errors.New("pam-auth-update did not remove the hook while preserving the original login policy")
+		}
+		return errPAMProfileNotApplied
+	}
+	if err := pamCheckProfile(installed); err != nil {
+		return err
+	}
+	if !enable {
+		return os.Remove(pamProfilePath)
+	}
+	return nil
+}
+
+// Ignore comments and column spacing. Keep grouped arguments, controls,
+// module order and the ownership markers of the plain hooks intact.
+func pamSamePolicy(data, expected []byte) bool {
+	got, err := parsePAMStack(data)
+	if err != nil {
+		return false
+	}
+	want, err := parsePAMStack(expected)
+	if err != nil {
+		return false
+	}
+	j := 0
+	for i, line := range got.parsed {
+		if line == nil {
+			continue
+		}
+		for j < len(want.parsed) && want.parsed[j] == nil {
+			j++
+		}
+		if j == len(want.parsed) {
+			return false
+		}
+		other := want.parsed[j]
+		marked := !other.isFailureHook() && pamManagedLine(want.raw[j])
+		if pamManagedLine(got.raw[i]) != marked || line.kind != other.kind ||
+			(line.ctlStart < 0) != (other.ctlStart < 0) || line.control != other.control ||
+			line.module != other.module || !slices.Equal(line.args, other.args) {
+			return false
+		}
+		j++
+	}
+	for _, line := range want.parsed[j:] {
+		if line != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// Never "fail": that would roll back the upgrade that brings the repair.
 func pamHookDoctorChecks(stacks []string) []DoctorCheck {
 	var checks []DoctorCheck
 	for _, path := range stacks {
 		data, err := os.ReadFile(path) // #nosec G304 -- path is one of pamSharedAuthStacks.
-		if err != nil || !pamHasFailureHook(data) {
+		if err != nil {
 			continue
 		}
-		check := DoctorCheck{Name: "pam login hook", Status: "ok"}
-		_, legacy, _ := pamRemoveManagedFailureHook(data)
-		// Never "fail": that would roll back the upgrade that brings the repair.
+		managed := pamProfileManaged(path, data)
+		hasHook := pamHasFailureHook(data)
+		if !hasHook {
+			if !managed {
+				continue
+			}
+			if _, err := os.Lstat(pamProfilePath); os.IsNotExist(err) {
+				continue
+			}
+		}
+		check := DoctorCheck{Name: "pam login hook", Status: "warn", Fix: "run `csm pam install`"}
+		_, legacy, removeErr := pamRemoveManagedFailureHook(data)
 		switch {
+		case !hasHook:
+			check.Message = "the CSM profile is present but its failed-login hook is missing from " + path
 		case pamHookRefusesLogins(data):
-			check.Status = "warn"
-			check.Message = "correct passwords are refused through " + path + ", so cron jobs, su and other password logins fail"
-			check.Fix = "run `csm pam install`"
-		case legacy > 0 && pamProfileManaged(path, data):
-			check.Status = "warn"
-			check.Message = "the CSM line in " + path + " is an older form; the next system update can make cron jobs and password logins fail"
-			check.Fix = "run `csm pam install`"
+			check.Message = "correct passwords may be refused through " + path + ", so cron jobs, su and other password logins can fail"
+			if removeErr != nil {
+				check.Fix = "check the success jumps in " + path + " before changing the failed-login hook"
+			}
+		case !pamHookBeforeDeny(data):
+			check.Message = "cannot verify the failed-login hook placement in " + path + ", so successful logins may be reported as failures"
+		case managed && (legacy > 0 || !pamHookInPrimary(data)):
+			check.Message = "the CSM line in " + path + " is an older form. The next system update can make cron jobs and password logins fail"
+		default:
+			check.Status, check.Fix = "ok", ""
 		}
 		checks = append(checks, check)
 	}
 	return checks
 }
 
-// pamHookBeforeDeny reports a failure hook that only failed logins reach.
 func pamHookBeforeDeny(data []byte) bool {
 	stack, err := parsePAMStack(data)
 	if err != nil {
 		return false
 	}
+	found := false
 	for i, line := range stack.parsed {
 		if line.isFailureHook() {
-			return stack.denyAfter(i) >= 0 && !pamHookRefusesLogins(data)
+			if found || stack.denyAfter(i) < 0 {
+				return false
+			}
+			found = true
 		}
 	}
-	return false
+	return found && !pamHookRefusesLogins(data)
 }
 
 // pamHookRefusesLogins reports a success jump that skips the failure hook but
@@ -198,8 +439,7 @@ func pamHookRefusesLogins(data []byte) bool {
 				continue
 			}
 			for _, action := range pamJumpAction.FindAllStringSubmatch(from.control, -1) {
-				name, _, _ := strings.Cut(action[1], "=")
-				if strings.TrimSpace(name) == "success" && stack.jumpLandsOnDeny(i, action[2], hook) {
+				if from.loginSuccess(action[1]) && stack.jumpLandsOnDeny(i, action[2], hook) {
 					return true
 				}
 			}

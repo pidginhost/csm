@@ -30,8 +30,7 @@ var (
 	errPAMHookRefusesLogins = errors.New("a success jump skips the failed-login hook but lands on pam_deny.so, so correct passwords are refused; correct the jump by hand")
 )
 
-// pamStackRefusals are the reasons the failure hook is not placed. The file
-// is left untouched in every case.
+// pamStackRefusals are the reasons the failure hook cannot be placed safely.
 var pamStackRefusals = []error{
 	errPAMNoDenyLine,
 	errPAMSeveralDenyLines,
@@ -91,6 +90,12 @@ func (l *pamLine) isDeny() bool {
 		return false
 	}
 	return strings.EqualFold(l.control, "required") || strings.EqualFold(l.control, "requisite")
+}
+
+// A conditional success can deliberately target a denial.
+func (l *pamLine) loginSuccess(action string) bool {
+	name, _, _ := strings.Cut(action, "=")
+	return strings.TrimSpace(name) == "success" && filepath.Base(l.module) != "pam_succeed_if.so"
 }
 
 // parsePAMLine parses one line. It returns nil for blank and comment lines.
@@ -273,14 +278,26 @@ func (s *pamStack) denyAfter(hook int) int {
 // jumpLandsOnDeny reports whether a jump from line from skips the failure
 // hook and then runs the pam_deny.so after it.
 func (s *pamStack) jumpLandsOnDeny(from int, count string, hook int) bool {
-	deny := s.denyAfter(hook)
 	n, err := strconv.ParseInt(count, 10, 32)
-	if deny < 0 || err != nil {
+	if err != nil {
 		return false
 	}
-	skipsHook, _, hookErr := s.jumpOutcome("auth", from, int(n), hook)
-	skipsDeny, _, denyErr := s.jumpOutcome("auth", from, int(n), deny)
-	return hookErr == nil && denyErr == nil && skipsHook && !skipsDeny
+	// A later profile may have moved between the hook and pam_deny.
+	// Count to the actual destination, stopping at an opaque include.
+	for i := from + 1; i < len(s.parsed); i++ {
+		line := s.parsed[i]
+		if line == nil || (line.kind != "auth" && line.kind != "") {
+			continue
+		}
+		if n == 0 {
+			return i > hook && line.isDeny()
+		}
+		if line.opaque || line.isDeny() {
+			return false
+		}
+		n--
+	}
+	return false
 }
 
 var (
@@ -289,7 +306,7 @@ var (
 )
 
 // shiftJumps adds delta to every jump of line i that skips line pivot. On
-// removal, jumps over the failure hook are always narrowed, including jumps
+// removal, narrow jumps widened for the failure hook, including jumps
 // to or past the end. The plain hooks were appended without widening jumps,
 // so their removal leaves end jumps alone to restore the original count.
 func (s *pamStack) shiftJumps(i, pivot, delta int) error {
@@ -316,9 +333,17 @@ func (s *pamStack) shiftJumps(i, pivot, delta int) error {
 		if !skips || (delta < 0 && pastEnd && !removed.hasArg(pamFailureHookArg)) {
 			return action
 		}
-		if delta < 0 && removed.isFailureHook() && s.jumpLandsOnDeny(i, parts[2], pivot) {
-			// pam-auth-update already reset this jump to skip only pam_deny.so.
-			return action
+		// Only a password provider's success jump can be a reset. Keeping
+		// the count on a failure or policy branch would skip the denial.
+		if delta < 0 && removed.isFailureHook() && line.loginSuccess(parts[1]) && s.jumpLandsOnDeny(i, parts[2], pivot) {
+			switch filepath.Base(line.module) {
+			case "pam_unix.so", "pam_sss.so", "pam_ldap.so", "pam_winbind.so", "pam_krb5.so":
+				return action
+			default:
+				// We cannot infer whether this module checked credentials.
+				shiftErr = errPAMHookRefusesLogins
+				return action
+			}
 		}
 		if delta > 0 && n == 1<<31-1 {
 			shiftErr = errPAMMalformedLine
@@ -463,8 +488,7 @@ func pamHasFailureHook(data []byte) bool {
 	return false
 }
 
-// pamEnsureFailureHook adds the failure hook to a shared auth stack, or repairs
-// it. A refusal leaves the file untouched.
+// pamEnsureFailureHook adds or repairs the failure hook in a shared auth stack.
 func pamEnsureFailureHook(path string, dryRun bool) (bool, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -483,6 +507,9 @@ func pamEnsureFailureHook(path string, dryRun bool) (bool, error) {
 	stack := data
 	if pamHasFailureHook(data) {
 		if !pamHookRefusesLogins(data) {
+			if !pamHookBeforeDeny(data) {
+				return false, errPAMProfileNotApplied
+			}
 			return false, nil
 		}
 		// Placing the hook again repairs the jump.
@@ -532,6 +559,9 @@ func pamFailureHookState(path string) string {
 		return "BROKEN, correct passwords are refused (run csm pam install)"
 	}
 	if pamHasFailureHook(data) {
+		if !pamHookBeforeDeny(data) {
+			return "BROKEN, check the failed-login hook placement"
+		}
 		return "reported"
 	}
 	return "not reported (run csm pam install)"

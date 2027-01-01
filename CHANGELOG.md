@@ -71,6 +71,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- Failed PAM hook changes now restore password checks without undoing a login repair.
 - Standalone upgrades no longer wait for or stop unrelated programs that look like the CSM daemon.
 - Exports leave your previous backup and saved state intact if the destination is unsafe or the archive cannot be built.
 - Nginx configuration errors in CSM no longer expose directive values.
