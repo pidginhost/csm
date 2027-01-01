@@ -12,6 +12,7 @@ depends:
 recommends:
   - audit
   - logrotate
+  - nftables
 
 contents:
   - src: dist/csm-linux-${ARCH}
@@ -204,9 +205,11 @@ overrides:
     recommends:
       - audit
       - logrotate
+      - nftables
   deb:
     depends:
       - systemd
     recommends:
       - auditd
       - logrotate
+      - nftables

@@ -390,6 +390,7 @@ The daemon runs as one executable plus packaged UI, rule, profile, and PAM asset
 | `auditd` | All | Recent write access to [watched files](detection-realtime.md#who-changed-a-file) by program and login user, and AF_ALG socket detection without BPF |
 | `debsums` | Debian/Ubuntu | Cleaner system binary integrity output vs. `dpkg --verify` fallback |
 | `logrotate` | All | Rotation of `/var/log/csm/audit.jsonl`, the archived action log and the PHP Shield event log. The daemon's own log is in the journal: `journalctl -u csm.service` |
+| `nftables` | All | The `nft` command, which `csm firewall apply-confirmed` and its rollback need. CSM loads its firewall rules without it |
 | `wp-cli` | Optional | WordPress core integrity check; its absence is reported when WordPress sites are found or discovery is incomplete |
 | ModSecurity | All | WAF enforcement checks (see platform-specific install below) |
 

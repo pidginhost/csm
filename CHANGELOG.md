@@ -31,6 +31,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - `csm store import --only=baseline` no longer changes blocks and allows, and `--only=firewall` is refused. Use a full import to restore them.
 - Stop CSM before editing its saved blocks and allows by hand. A running CSM overwrites the edit.
 - During a GeoIP outage, the log lists possible CDN edges whose automatic blocks are on hold.
+- The CSM packages now recommend `nftables`, which `csm firewall apply-confirmed` and its rollback need on minimal servers.
 
 ### Fixed
 
