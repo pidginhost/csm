@@ -65,6 +65,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM restarts only PHP-FPM services it can confirm belong to the host.
 - GeoIP reloads keep the latest locations, and updates leave unrelated files in the database folder alone.
 - During short GeoIP interruptions, CSM no longer attributes webmail sends to a previous login or automatically blocks possible CDN edges.
+- CSM no longer reports valid nginx configurations with empty map keys or empty MIME types as malformed.
 
 ### Security
 
