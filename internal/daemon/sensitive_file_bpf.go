@@ -208,7 +208,7 @@ func regularTargets(paths []string) (hooked map[fileid]string, present []string,
 			continue
 		}
 		present = append(present, p)
-		if crontabTemp(p) {
+		if crontabTemp(p) && singleRegularFile(&st) {
 			// It becomes a user's crontab in a moment, and a watch on it
 			// would not know the owner. Its rename over a crontab counts.
 			continue
@@ -219,13 +219,38 @@ func regularTargets(paths []string) (hooked map[fileid]string, present []string,
 		}
 		if st.Mode&syscall.S_IFMT == syscall.S_IFREG {
 			id := fileid{Dev: kernelDeviceID(uint64(st.Dev)), Ino: st.Ino}
-			// A write belongs to the file, not to a link that enables it.
-			if _, taken := hooked[id]; !taken || !linked {
-				hooked[id] = p
-			}
+			selectWatchTarget(hooked, id, p, !linked)
 		}
 	}
 	return hooked, present, complete
+}
+
+// A crontab name describes only a regular file with no other hard links.
+// The hook also follows writes to the target of a symbolic link.
+func singleRegularFile(st *syscall.Stat_t) bool {
+	return st.Mode&syscall.S_IFMT == syscall.S_IFREG && st.Nlink == 1
+}
+
+func directCrontab(path string) bool {
+	var st syscall.Stat_t
+	return syscall.Lstat(path, &st) == nil && singleRegularFile(&st)
+}
+
+func ownerCrontabRename(path string, uid uint32) bool {
+	return ownCrontab(path, uid) && directCrontab(path)
+}
+
+// Prefer a listed file over an enabling link or a retained path. A shared
+// inode must keep the watch that reports every writer, in either order.
+func selectWatchTarget(hooked map[fileid]string, id fileid, path string, direct bool) {
+	current := hooked[id]
+	if current == "" || !deferredCrontab(path) && (direct || deferredCrontab(current)) {
+		hooked[id] = path
+	}
+}
+
+func deferredCrontab(path string) bool {
+	return crontabTemp(path) || crontabOwnerUID(path) != 0
 }
 
 func (s *sensitiveFileBPF) watchTargets(paths []string, complete bool) (map[fileid]string, []string) {
@@ -239,7 +264,7 @@ func (s *sensitiveFileBPF) watchTargets(paths []string, complete bool) (map[file
 			listed[path] = true
 		}
 		for id, path := range s.paths {
-			if listed[path] {
+			if listed[path] || crontabTemp(path) && directCrontab(path) {
 				continue
 			}
 			var st syscall.Stat_t
@@ -247,9 +272,7 @@ func (s *sensitiveFileBPF) watchTargets(paths []string, complete bool) (map[file
 			switch {
 			case err == nil && st.Mode&syscall.S_IFMT == syscall.S_IFREG:
 				current := fileid{Dev: kernelDeviceID(uint64(st.Dev)), Ino: st.Ino}
-				if _, found := hooked[current]; !found {
-					hooked[current] = path
-				}
+				selectWatchTarget(hooked, current, path, false)
 			case err != nil && !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ENOTDIR):
 				if _, found := hooked[id]; !found {
 					hooked[id] = path
@@ -280,13 +303,53 @@ func (s *sensitiveFileBPF) lookupWatch(id fileid) (bpfprog.SensitiveFileWatchedF
 	return value, err == nil, err
 }
 
-// watch reports whether id still names the file at path. Pin the inode
+// Installation and retirement must agree on the directory and owner. For
+// a missing name we only have its former path to compare with the map.
+func watchValue(path string, entry *syscall.Stat_t) bpfprog.SensitiveFileWatchedFile {
+	var value bpfprog.SensitiveFileWatchedFile
+	switch {
+	case entry == nil || singleRegularFile(entry):
+		value.Owner = uint64(crontabOwnerUID(path))
+	case entry.Mode&syscall.S_IFMT == syscall.S_IFLNK:
+		target, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return value
+		}
+		path = target
+	}
+	var dir syscall.Stat_t
+	if syscall.Stat(filepath.Dir(path), &dir) == nil {
+		value.Dir = dir.Ino
+	}
+	return value
+}
+
+// watch reports whether id still names a live target at path. Pin the inode
 // through the last check so a temporary file cannot reuse its number while
 // we put the watch in place or take it back.
 func (s *sensitiveFileBPF) watch(id fileid, path string) (bool, error) {
-	fd, err := unix.Open(path, unix.O_PATH|unix.O_CLOEXEC, 0)
+	// Account lookup can block. Verify the inode after the lookup, before
+	// changing a slot the hook may have assigned to a different file.
+	var entry syscall.Stat_t
+	if err := syscall.Lstat(path, &entry); err != nil {
+		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
+			return false, s.unwatchIfUnchanged(id, watchValue(path, nil))
+		}
+		return false, err
+	}
+	value := watchValue(path, &entry)
+	if value.Owner == 0 && singleRegularFile(&entry) && crontabTemp(path) {
+		return false, s.unwatchIfUnchanged(id, value)
+	}
+	flags, stat := unix.O_PATH|unix.O_CLOEXEC, syscall.Stat
+	if entry.Mode&syscall.S_IFMT != syscall.S_IFLNK {
+		// A symlink to the same inode is a watch on a different name.
+		flags |= unix.O_NOFOLLOW
+		stat = syscall.Lstat
+	}
+	fd, err := unix.Open(path, flags, 0)
 	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
-		return false, s.unwatchDisplaced(id, path)
+		return false, s.unwatchIfUnchanged(id, value)
 	}
 	if err != nil {
 		return false, err
@@ -296,32 +359,24 @@ func (s *sensitiveFileBPF) watch(id fileid, path string) (bool, error) {
 	if err := syscall.Fstat(fd, &file); err != nil {
 		return false, err
 	}
-	if file.Mode&syscall.S_IFMT != syscall.S_IFREG || !id.matches(&file) {
-		return false, s.unwatchDisplaced(id, path)
-	}
-	var dir syscall.Stat_t
-	if target, err := filepath.EvalSymlinks(path); err != nil || syscall.Stat(filepath.Dir(target), &dir) != nil {
-		dir.Ino = 0
-	}
-	value := bpfprog.SensitiveFileWatchedFile{Dir: dir.Ino}
-	stat := syscall.Stat
-	var entry syscall.Stat_t
-	if owner := crontabOwnerUID(path); owner != 0 && syscall.Lstat(path, &entry) == nil && entry.Mode&syscall.S_IFMT == syscall.S_IFREG {
-		value.Owner = uint64(owner)
-		// A symlink to the same inode is a watch on a different name.
-		stat = syscall.Lstat
+	if file.Mode&syscall.S_IFMT != syscall.S_IFREG || !id.matches(&file) || value.Owner != 0 && file.Nlink != 1 {
+		return false, s.unwatchIfUnchanged(id, value)
 	}
 	if ok, err := s.putWatch(id, path, value); !ok {
 		return false, err
 	}
 	statErr := stat(path, &entry)
-	if statErr == nil && id.matches(&entry) {
+	if statErr == nil && id.matches(&entry) && (value.Owner == 0 || entry.Nlink == 1) {
 		return true, nil
 	}
-	if errors.Is(statErr, unix.ENOENT) || errors.Is(statErr, unix.ENOTDIR) {
-		statErr = nil // a missing name is a normal inventory change
+	return false, s.undoWatch(id, value, statErr)
+}
+
+func (s *sensitiveFileBPF) undoWatch(id fileid, value bpfprog.SensitiveFileWatchedFile, err error) error {
+	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
+		err = nil // a missing name is a normal inventory change
 	}
-	return false, errors.Join(statErr, s.unwatch(id))
+	return errors.Join(err, s.unwatchIfUnchanged(id, value))
 }
 
 func (s *sensitiveFileBPF) putWatch(id fileid, path string, value bpfprog.SensitiveFileWatchedFile) (bool, error) {
@@ -344,13 +399,13 @@ func (s *sensitiveFileBPF) putWatch(id fileid, path string, value bpfprog.Sensit
 		return true, nil
 	}
 	if err := waitForCrontabRename(path); err != nil {
-		return false, errors.Join(err, s.unwatch(id))
+		return false, s.undoWatch(id, value, err)
 	}
 	// The hook also runs for a rename that ultimately fails. In
 	// that case the path still matches but the watch can be gone.
 	current, ok, err := s.lookupWatch(id)
 	if err != nil {
-		return false, errors.Join(err, s.unwatch(id))
+		return false, errors.Join(err, s.unwatchIfUnchanged(id, value))
 	}
 	return ok && current == value, nil
 }
@@ -371,19 +426,11 @@ func waitForCrontabRename(path string) error {
 	return err
 }
 
-// Before we could pin the file, the hook may have freed its number and
-// installed a watch for a different directory or crontab under the same key.
-func (s *sensitiveFileBPF) unwatchDisplaced(id fileid, path string) error {
+// Even a pinned inode can move to another watched path during verification.
+func (s *sensitiveFileBPF) unwatchIfUnchanged(id fileid, before bpfprog.SensitiveFileWatchedFile) error {
 	current, ok, err := s.lookupWatch(id)
-	if !ok {
+	if !ok || current != before {
 		return err
-	}
-	var dir syscall.Stat_t
-	if current.Dir != 0 && syscall.Stat(filepath.Dir(path), &dir) == nil && current.Dir != dir.Ino {
-		return nil
-	}
-	if uint64(crontabOwnerUID(path)) != current.Owner {
-		return nil
 	}
 	return s.unwatch(id)
 }
@@ -441,14 +488,8 @@ func (s *sensitiveFileBPF) refreshPaths(watched sensitiveWatchset, paths []strin
 		if _, ok := next[id]; ok {
 			continue
 		}
-		// A rename can already have assigned this slot to another path.
-		current, ok, err := s.lookupWatch(id)
-		if err != nil {
-			updateErr = fmt.Errorf("lookup watched inode: %w", err)
-		} else if ok && before == current {
-			if err := s.unwatch(id); err != nil {
-				updateErr = fmt.Errorf("delete watched inode: %w", err)
-			}
+		if err := s.unwatchIfUnchanged(id, before); err != nil {
+			updateErr = fmt.Errorf("retire watched inode: %w", err)
 		}
 	}
 	// Write known inodes again too: a rename can add one to both maps while
@@ -747,10 +788,19 @@ func (s *sensitiveFileBPF) receive(writes sensitiveWrites, ev SensitiveFileEvent
 // retire removes an obsolete mapping from both generations. A burst can
 // already be several renames ahead of the event being consumed.
 func (s *sensitiveFileBPF) retire(id fileid) {
+	path := s.paths[id]
+	if path == "" {
+		path = s.previousPaths[id]
+	}
 	delete(s.paths, id)
 	delete(s.previousPaths, id)
-	if s.objs != nil {
-		if err := s.unwatch(id); err != nil {
+	if s.objs != nil && path != "" {
+		var entry syscall.Stat_t
+		info := &entry
+		if syscall.Lstat(path, info) != nil {
+			info = nil
+		}
+		if err := s.unwatchIfUnchanged(id, watchValue(path, info)); err != nil {
 			csmlog.Warn("sensitive_file bpf: cannot retire watch", "err", err)
 		}
 	}
@@ -857,13 +907,18 @@ func (s *sensitiveFileBPF) recordRename(path string, p pendingRename) {
 	id, writer := p.next, p.writer
 	// A provisional name can belong to a different file by the time
 	// the event arrives. Judge ownership only after settling the name.
-	if writer.PID != 0 && ownCrontab(path, writer.UID) {
+	if writer.PID != 0 && ownerCrontabRename(path, writer.UID) {
 		writer = checks.SensitiveWriter{UID: writer.UID}
 	}
 	// Retiring an earlier inode can race with the kernel reusing its
 	// number for this replacement. Restore the watch on the current file.
 	if s.objs != nil && sensitivePathMatchesFileID(path, id) {
-		if _, err := s.watch(id, path); err != nil {
+		if crontabTemp(path) && directCrontab(path) {
+			// A queued event can still name a login the refresh retired.
+			if s.paths[id] == path {
+				s.retire(id)
+			}
+		} else if _, err := s.watch(id, path); err != nil {
 			csmlog.Warn("sensitive_file bpf: cannot watch replacement", "err", err)
 		}
 	}
@@ -1188,7 +1243,7 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 			if s.paths[known] != path {
 				return "" // queued on the displaced inode
 			}
-		case overNext && id == p.old && ev.PID == p.pid && ev.UID == p.writer.UID && !ownCrontab(path, ev.UID):
+		case overNext && id == p.old && ev.PID == p.pid && ev.UID == p.writer.UID && !ownerCrontabRename(path, ev.UID):
 			// A same-directory exchange can report its reverse hook on
 			// the provisional watch. Both events can also arrive late.
 			return path

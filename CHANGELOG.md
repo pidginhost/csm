@@ -91,7 +91,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP Shield now also blocks scripts that copy, pad or pipe a function name from the visitor before calling it.
 - CSM keeps security plugins active when it cannot confirm that PHP Shield will load them on every PHP version.
 - GeoIP updates and lookups now require root and systemd, with database parsing under an unprivileged account.
-- CSM reports users' changes to their own crontabs at the next refresh, without false critical alerts.
+- CSM reports users' own crontab edits at the next refresh and monitors other sensitive files in real time.
 
 ## [4.26.0] - 2026-12-30
 

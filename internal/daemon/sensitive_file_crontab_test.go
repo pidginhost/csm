@@ -53,6 +53,12 @@ func (h *renameFixture) crontabWatches(path string) (*changingSensitiveWatches, 
 	return watches, uid
 }
 
+func (h *renameFixture) markCrontabTemp(path string) {
+	old := crontabTemp
+	h.Cleanup(func() { crontabTemp = old })
+	crontabTemp = func(p string) bool { return p == path }
+}
+
 func TestSensitiveFileRefreshRacingCrontabReplacement(t *testing.T) {
 	const cron = "cron.d/alice"
 	h := newRenameFixture(t, cron)
@@ -156,6 +162,37 @@ func TestSensitiveFileRefreshCrontabBecomesLink(t *testing.T) {
 	}
 }
 
+func TestSensitiveFileCrontabLinkTracksTarget(t *testing.T) {
+	for _, name := range []string{"alice", "tmp.Xyz123"} {
+		t.Run(name, func(t *testing.T) {
+			h := newRenameFixture(t)
+			tab, target := h.path("cron.d/"+name), h.write("target", "original")
+			if err := os.Symlink(target, tab); err != nil {
+				t.Fatal(err)
+			}
+			watches, uid := h.crontabWatches(h.path("cron.d/alice"))
+			h.markCrontabTemp(h.path("cron.d/tmp.Xyz123"))
+			checkWatch := func() {
+				t.Helper()
+				id := h.id(target)
+				if got := watches.snapshot(); len(got) != 1 || got[id].Dir != h.id(h.dir).Ino ||
+					got[id].Owner != 0 || len(h.s.paths) != 1 || h.s.paths[id] != tab {
+					t.Fatalf("want just the target watched for all writers: %v, %v", got, h.s.paths)
+				}
+			}
+			if err := h.s.refreshPaths(nil, []string{tab}, true, false); err != nil {
+				t.Fatal(err)
+			}
+			checkWatch()
+			h.s.digests = h.s.refreshDigests(h.s.initialPaths, false)
+			h.receive(h.replace("target", "different", uid, otherPID))
+			checkWatch()
+			h.refresh("cron.d/" + name)
+			h.expect("replacement of link target", name+" CRITICAL other")
+		})
+	}
+}
+
 func TestSensitiveFileStaleCrontabLookupKeepsReusedSlot(t *testing.T) {
 	const cron = "cron.d/alice"
 	h := newRenameFixture(t, cron, "passwd")
@@ -182,6 +219,40 @@ func TestSensitiveFileStaleCrontabLookupKeepsReusedSlot(t *testing.T) {
 	}
 }
 
+func TestSensitiveFileCrontabMovesDuringOwnerLookup(t *testing.T) {
+	t.Run("removed", func(t *testing.T) { crontabMovesDuringLookup(t, false) })
+	t.Run("symlink to same inode", func(t *testing.T) { crontabMovesDuringLookup(t, true) })
+}
+
+func crontabMovesDuringLookup(t *testing.T, linked bool) {
+	h := newRenameFixture(t, "cron.d/alice", "passwd")
+	tab := h.path("cron.d/alice")
+	watches, _ := h.crontabWatches(tab)
+	id := h.id(tab)
+	key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
+	want := bpfprog.SensitiveFileWatchedFile{Dir: h.id(h.dir).Ino}
+	lookup := crontabOwnerUID
+	crontabOwnerUID = func(path string) uint32 {
+		crontabOwnerUID = lookup
+		if err := os.Rename(tab, h.path("passwd")); err != nil {
+			t.Fatal(err)
+		}
+		if linked {
+			if err := os.Symlink(h.path("passwd"), tab); err != nil {
+				t.Fatal(err)
+			}
+		}
+		watches.testSensitiveWatches[key] = want
+		return lookup(path)
+	}
+	if ok, err := h.s.watch(id, tab); ok || err != nil {
+		t.Fatalf("moved crontab: installed=%v, err=%v", ok, err)
+	}
+	if got := watches.testSensitiveWatches[key]; got != want {
+		t.Fatalf("passwd watch = %+v, want %+v", got, want)
+	}
+}
+
 func TestSensitiveFileRefreshKeepsNewKernelWatch(t *testing.T) {
 	const cron = "cron.d/alice"
 	h := newRenameFixture(t, cron, "passwd")
@@ -200,6 +271,61 @@ func TestSensitiveFileRefreshKeepsNewKernelWatch(t *testing.T) {
 	}
 	if got := watches.testSensitiveWatches[key]; got != want {
 		t.Fatalf("the refresh retired the new passwd watch: got %+v, want %+v", got, want)
+	}
+}
+
+func TestSensitiveFileCleanupKeepsReassignedCrontabWatch(t *testing.T) {
+	for _, timing := range []string{"during verification", "before queued rename"} {
+		t.Run(timing, func(t *testing.T) {
+			h := newRenameFixture(t, "passwd", "cron.d/alice")
+			path, tab := h.path("passwd"), h.path("cron.d/alice")
+			watches, uid := h.crontabWatches(tab)
+			id := h.id(path)
+			key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
+			want := bpfprog.SensitiveFileWatchedFile{Dir: h.id(h.path("cron.d")).Ino, Owner: uint64(uid)}
+			// The kernel has followed this inode to the crontab before
+			// userspace finishes with its former name.
+			move := func(src string) {
+				if err := os.Rename(src, tab); err != nil {
+					t.Fatal(err)
+				}
+				watches.testSensitiveWatches[key] = want
+			}
+			if timing == "during verification" {
+				watches.afterPut = func() { move(path) }
+				if ok, err := h.s.watch(id, path); ok || err != nil {
+					t.Fatalf("moved file: installed=%v, err=%v", ok, err)
+				}
+			} else {
+				saved := h.path("saved")
+				if err := os.Link(path, saved); err != nil {
+					t.Fatal(err)
+				}
+				ev := h.replace("passwd", "updated", 0, otherPID)
+				move(saved)
+				h.receive(ev)
+			}
+			if got := watches.testSensitiveWatches[key]; got != want {
+				t.Fatalf("crontab watch = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestSensitiveFileCrontabSpoolMovesDuringStartup(t *testing.T) {
+	h := newRenameFixture(t, "cron.d/alice")
+	tab := h.path("cron.d/alice")
+	watches, _ := h.crontabWatches(tab)
+	watches.afterPut = func() {
+		if err := os.Rename(h.path("cron.d"), h.path("saved")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.s.refreshPaths(nil, []string{tab}, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.s.paths) != 0 || len(watches.testSensitiveWatches) != 0 {
+		t.Fatalf("unexpected startup watches: %v, %v", watches.testSensitiveWatches, h.s.paths)
 	}
 }
 
@@ -436,13 +562,120 @@ func TestSensitiveFileWatchRechecksReplacedCrontab(t *testing.T) {
 // The refresh can find the temporary file of crontab(1). A watch on it would
 // follow the file into place without knowing the owner.
 func TestSensitiveFileRefreshSkipsCrontabTemp(t *testing.T) {
-	h := newRenameFixture(t, "cron.d/alice", "cron.d/tmp.x")
-	old := crontabTemp
-	t.Cleanup(func() { crontabTemp = old })
-	temp := h.path("cron.d/tmp.x")
-	crontabTemp = func(path string) bool { return path == temp }
+	h := newRenameFixture(t, "cron.d/alice", "cron.d/tmp.Xyz123")
+	temp := h.path("cron.d/tmp.Xyz123")
+	h.markCrontabTemp(temp)
 	hooked, present, complete := regularTargets([]string{h.path("cron.d/alice"), temp})
 	if len(hooked) != 1 || hooked[h.id(h.path("cron.d/alice"))] == "" || len(present) != 2 || !complete {
 		t.Fatalf("hooked %v, present %v, complete %v", hooked, present, complete)
+	}
+}
+
+func TestSensitiveFileCrontabTempStillCompared(t *testing.T) {
+	const cron, temp = "cron.d/alice", "cron.d/tmp.Xyz123"
+	h := newRenameFixture(t, cron, temp)
+	tab, file := h.path(cron), h.path(temp)
+	watches, uid := h.crontabWatches(tab)
+	h.markCrontabTemp(file)
+
+	// A previous inventory may have known the name as a login. Even a
+	// partial refresh must respect the current classification.
+	for _, complete := range []bool{false, true} {
+		h.write(temp, "updated")
+		if err := h.s.refreshPaths(watches.snapshot(), []string{tab, file}, complete, true); err != nil {
+			t.Fatal(err)
+		}
+		if len(h.s.paths) != 1 || h.s.paths[h.id(tab)] != tab ||
+			len(watches.testSensitiveWatches) != 1 || watches.snapshot()[h.id(tab)].Owner != uint64(uid) {
+			t.Fatalf("complete=%v: watches %v, paths %v", complete, watches.testSensitiveWatches, h.s.paths)
+		}
+		if h.s.digests[file].ContentDigest == "" {
+			t.Fatal("temporary file missing from the refresh")
+		}
+		if complete {
+			h.expect("unchanged")
+		} else {
+			h.expect("changed", "tmp.Xyz123 HIGH unknown")
+		}
+	}
+
+	// The owner's rename deletes the watch. A later replacement has no
+	// event either, so the refresh must compare and watch the final file.
+	old := h.id(tab)
+	delete(watches.testSensitiveWatches, bpfprog.SensitiveFileFileid{Dev: old.Dev, Ino: old.Ino})
+	if err := os.Rename(file, tab); err != nil {
+		t.Fatal(err)
+	}
+	h.replace(cron, "later edit", uid+1, otherPID)
+	if err := h.s.refreshPaths(watches.snapshot(), []string{tab}, true, true); err != nil {
+		t.Fatal(err)
+	}
+	h.expect("after installation", "alice HIGH unknown")
+	id := h.id(tab)
+	if len(h.s.paths) != 1 || h.s.paths[id] != tab || len(watches.testSensitiveWatches) != 1 || watches.snapshot()[id].Owner != uint64(uid) {
+		t.Fatalf("final crontab watch: %v, %v", h.s.paths, watches.snapshot())
+	}
+	h.refresh(cron)
+	h.expect("final edit already reported")
+}
+
+func TestSensitiveFileCrontabSharesWatchedInode(t *testing.T) {
+	for _, name := range []string{"alice", "tmp.Xyz123"} {
+		t.Run(name, func(t *testing.T) { sharedCrontabInode(t, name) })
+	}
+}
+
+func sharedCrontabInode(t *testing.T, name string) {
+	h := newRenameFixture(t, "passwd")
+	tab, path := h.path("cron.d/"+name), h.path("passwd")
+	if err := os.Link(path, tab); err != nil {
+		t.Fatal(err)
+	}
+	watches, uid := h.crontabWatches(h.path("cron.d/alice"))
+	h.markCrontabTemp(h.path("cron.d/tmp.Xyz123"))
+	id := h.id(path)
+	if ok, err := h.s.watch(id, tab); err != nil || !ok || len(watches.testSensitiveWatches) != 1 || watches.snapshot()[id].Owner != 0 {
+		t.Fatalf("shared inode should report all writers: installed=%v, err=%v, watches=%v", ok, err, watches.snapshot())
+	}
+	for _, paths := range [][]string{{path, tab}, {tab, path}} {
+		if err := h.s.refreshPaths(watches.snapshot(), paths, true, false); err != nil {
+			t.Fatal(err)
+		}
+		if w, ok := watches.snapshot()[id]; !ok || w.Owner != 0 || w.Dir != h.id(h.dir).Ino || h.s.paths[id] != path {
+			t.Fatalf("shared inode lost its system file watch: %+v, %v", w, h.s.paths)
+		}
+	}
+	if next, _ := h.s.watchTargets([]string{tab}, false); next[id] != path {
+		t.Fatalf("partial inventory displaced the system file: %v", next)
+	}
+	h.write("passwd", "updated")
+	h.receive(SensitiveFileEvent{PID: otherPID, UID: uid, Dev: id.Dev, Ino: id.Ino, Mask: 2})
+	h.expect("write to shared file", "passwd CRITICAL other")
+}
+
+func TestSensitiveFileQueuedRenameDoesNotRearmCrontabTemp(t *testing.T) {
+	const temp = "cron.d/tmp.Xyz123"
+	h := newRenameFixture(t, temp)
+	file := h.path(temp)
+	watches, _ := h.crontabWatches(h.path("cron.d/alice"))
+	ev := h.replace(temp, "updated", 0, otherPID)
+	h.markCrontabTemp(file)
+	if err := h.s.refreshPaths(watches.snapshot(), []string{file}, true, true); err != nil {
+		t.Fatal(err)
+	}
+	h.expect("refresh", "tmp.Xyz123 HIGH unknown")
+	h.receive(ev)
+	if len(watches.testSensitiveWatches) != 0 || len(h.s.paths) != 0 {
+		t.Fatalf("queued event brought back temporary watch: %v, %v", watches.testSensitiveWatches, h.s.paths)
+	}
+}
+
+func TestSensitiveFileRechecksCrontabTempBeforeInstall(t *testing.T) {
+	h := newRenameFixture(t, "cron.d/tmp.Xyz123")
+	file := h.path("cron.d/tmp.Xyz123")
+	watches, _ := h.crontabWatches(h.path("cron.d/alice"))
+	h.markCrontabTemp(file)
+	if ok, err := h.s.watch(h.id(file), file); ok || err != nil || len(watches.testSensitiveWatches) != 0 {
+		t.Fatalf("temporary watch: installed=%v, err=%v, map=%v", ok, err, watches.testSensitiveWatches)
 	}
 }

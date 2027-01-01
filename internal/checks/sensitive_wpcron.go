@@ -246,48 +246,67 @@ func IsOwnCrontab(path string, uid uint32) bool {
 // usually belongs to that account, but another writer can replace it.
 // Zero means the entry has no confirmed non-root owner.
 func CrontabOwnerUID(path string) uint32 {
-	owner, ok := cronSpoolOwner(path)
-	if !ok {
+	name := cronSpoolLogin(path)
+	if name == "" {
 		return 0
 	}
+	uid, err := crontabLoginUID(name)
+	if err != nil {
+		return 0
+	}
+	return uid
+}
+
+func crontabLoginUID(name string) (uint32, error) {
 	if _, accounts, current := defaultUIDCache.accounts(); current {
-		if uid, ok := accounts[owner]; ok {
-			return uid
+		if uid, ok := accounts[name]; ok {
+			return uid, nil
 		}
 	}
 	// NSS can also supply logins that are absent from the local file.
-	u, err := user.Lookup(owner)
+	u, err := user.Lookup(name)
 	if err != nil {
-		return 0
+		return 0, err
 	}
 	id, err := strconv.ParseUint(u.Uid, 10, 32)
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	return uint32(id)
+	return uint32(id), nil
 }
 
-// IsCrontabTemp reports whether path is the file crontab(1) writes before it
-// renames it into place. Cron runs only files named after an account.
+// Debian cron uses tmp.XXXXXX. Cronie includes the host name and supplies
+// ten Xs to mkstemp, which replaces only the last six.
+var crontabTempName = regexp.MustCompile(`^(tmp\.|#tmp\..+\.XXXX)[a-zA-Z0-9]{6}$`)
+
+// IsCrontabTemp requires a temporary name and a confirmed absent login.
+// A real account can have the same spelling, including a UID 0 alias.
 func IsCrontabTemp(path string) bool {
-	name := filepath.Base(path)
-	if !strings.HasPrefix(name, "tmp.") || filepath.Clean(filepath.Dir(path)) != filepath.Clean(cronSpoolDir()) {
+	name := cronSpoolLogin(path)
+	if !crontabTempName.MatchString(name) {
 		return false
 	}
-	_, err := user.Lookup(name)
+	_, err := crontabLoginUID(name)
 	return errors.As(err, new(user.UnknownUserError))
 }
 
-func cronSpoolOwner(path string) (string, bool) {
+// The watcher covers system logins too. Only managed jobs and cleanup
+// require a hosting account name.
+func cronSpoolLogin(path string) string {
 	clean := filepath.ToSlash(filepath.Clean(path))
 	if filepath.ToSlash(filepath.Dir(clean)) != filepath.ToSlash(filepath.Clean(cronSpoolDir())) {
-		return "", false
+		return ""
 	}
 	owner := filepath.Base(clean)
-	if owner == "." || owner == "/" || owner == "" {
-		return "", false
+	if owner == "." || owner == "/" || owner == "root" {
+		return ""
 	}
-	if owner == "root" || !validCPUser.MatchString(owner) {
+	return owner
+}
+
+func cronSpoolOwner(path string) (string, bool) {
+	owner := cronSpoolLogin(path)
+	if !validCPUser.MatchString(owner) {
 		return "", false
 	}
 	return owner, true
