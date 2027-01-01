@@ -5,6 +5,12 @@ set -euo pipefail
 fail() { echo "ERROR: $1" >&2; exit 1; }
 [[ "${CSM_FIREWALL_DOWNGRADE_TEST:-}" = 1 ]] || fail "disposable server marker required"
 [[ "$(id -u)" = 0 ]] || fail "test requires root"
+# Shows where the test stopped when its connection is lost.
+if [[ -n "${CSM_TEST_TRACE:-}" ]]; then
+    exec 9> "$CSM_TEST_TRACE"
+    BASH_XTRACEFD=9 PS4='+ $EPOCHSECONDS '
+    set -x
+fi
 new=$(realpath -e "${1:?usage: ci-firewall-downgrade-test.sh <package> <SSH peer>}")
 # The remote shell knows which connection must survive the firewall. sudo
 # need not preserve SSH_CONNECTION, and a guessed peer can lock out the job.
