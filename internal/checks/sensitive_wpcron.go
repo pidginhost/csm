@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"errors"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -264,6 +265,17 @@ func CrontabOwnerUID(path string) uint32 {
 		return 0
 	}
 	return uint32(id)
+}
+
+// IsCrontabTemp reports whether path is the file crontab(1) writes before it
+// renames it into place. Cron runs only files named after an account.
+func IsCrontabTemp(path string) bool {
+	name := filepath.Base(path)
+	if !strings.HasPrefix(name, "tmp.") || filepath.Clean(filepath.Dir(path)) != filepath.Clean(cronSpoolDir()) {
+		return false
+	}
+	_, err := user.Lookup(name)
+	return errors.As(err, new(user.UnknownUserError))
 }
 
 func cronSpoolOwner(path string) (string, bool) {

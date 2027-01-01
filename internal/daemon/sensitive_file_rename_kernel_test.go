@@ -424,6 +424,10 @@ func TestKernelSensitiveFileOwnCrontabFlood(t *testing.T) {
 		return got
 	}
 
+	// A removed crontab's number can come back for the next temporary file.
+	if err := asUser(alice, 0, func() error { return os.WriteFile(crontab, []byte("reused\n"), 0o600) }); err != nil {
+		t.Fatal(err)
+	}
 	// Far more than the queue behind the ring holds, with nobody reading it.
 	for i := range 5000 {
 		replace(crontab, fmt.Sprintf("%d\n", i), alice)

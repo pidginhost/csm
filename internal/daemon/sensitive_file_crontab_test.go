@@ -432,3 +432,17 @@ func TestSensitiveFileWatchRechecksReplacedCrontab(t *testing.T) {
 		})
 	}
 }
+
+// The refresh can find the temporary file of crontab(1). A watch on it would
+// follow the file into place without knowing the owner.
+func TestSensitiveFileRefreshSkipsCrontabTemp(t *testing.T) {
+	h := newRenameFixture(t, "cron.d/alice", "cron.d/tmp.x")
+	old := crontabTemp
+	t.Cleanup(func() { crontabTemp = old })
+	temp := h.path("cron.d/tmp.x")
+	crontabTemp = func(path string) bool { return path == temp }
+	hooked, present, complete := regularTargets([]string{h.path("cron.d/alice"), temp})
+	if len(hooked) != 1 || hooked[h.id(h.path("cron.d/alice"))] == "" || len(present) != 2 || !complete {
+		t.Fatalf("hooked %v, present %v, complete %v", hooked, present, complete)
+	}
+}

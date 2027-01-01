@@ -133,6 +133,12 @@ static __always_inline int report(struct fileid *key, __u32 mask, __u64 replaced
     return 1;
 }
 
+// Users can change their own crontab without end, and the events would crowd out
+// those of other files. The refresh finds such a change.
+static __always_inline int by_crontab_owner(struct watched_file *file) {
+    return file->owner && file->owner == (bpf_get_current_uid_gid() & 0xffffffff);
+}
+
 SEC("lsm/file_permission")
 int BPF_PROG(csm_file_perm, struct file *file, int mask, int ret) {
     if (ret != 0) {
@@ -151,7 +157,10 @@ int BPF_PROG(csm_file_perm, struct file *file, int mask, int ret) {
     key.ino = BPF_CORE_READ(inode, i_ino);
     key.dev = BPF_CORE_READ(inode, i_sb, s_dev);
 
-    if (bpf_map_lookup_elem(&watched, &key)) {
+    // The number of a removed crontab can come back for the temporary file of
+    // the next one.
+    struct watched_file *found = bpf_map_lookup_elem(&watched, &key);
+    if (found && !by_crontab_owner(found)) {
         report(&key, (__u32)mask, 0);
     }
     return 0; // detection-only
@@ -183,11 +192,8 @@ int BPF_PROG(csm_file_rename, struct inode *old_dir, struct dentry *old_dentry,
     }
 
     struct watched_file watch = *found;
-    // Users can replace their own crontab without end, and the events would
-    // crowd out those of other files. The refresh finds the change and watches
-    // the new file. The old inode's number can come back for the next
-    // temporary file, whose writes are no news either.
-    if (watch.owner && watch.owner == (bpf_get_current_uid_gid() & 0xffffffff)) {
+    // The refresh watches the new file. Userspace could not name it before.
+    if (by_crontab_owner(&watch)) {
         bpf_map_delete_elem(&watched, &key);
         return 0;
     }

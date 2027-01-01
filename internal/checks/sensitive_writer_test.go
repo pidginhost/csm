@@ -140,6 +140,22 @@ func TestIsOwnCrontabCachedAlias(t *testing.T) {
 	}
 }
 
+func TestIsCrontabTemp(t *testing.T) {
+	spool := cronSpoolDir()
+	for path, want := range map[string]bool{
+		filepath.Join(spool, "tmp.BJbc0a"):   true,
+		filepath.Join(spool, "daemon"):       false,
+		filepath.Join(spool, "nosuchuser"):   false,
+		filepath.Join(spool, "tmp"):          false,
+		"/etc/cron.d/tmp.BJbc0a":             false,
+		filepath.Join(spool, "x/tmp.BJbc0a"): false,
+	} {
+		if got := IsCrontabTemp(path); got != want {
+			t.Errorf("%s: got %v, want %v", path, got, want)
+		}
+	}
+}
+
 func TestSensitiveWriterOversizedScheduledFinding(t *testing.T) {
 	own, _ := OversizedFileFinding("crond_change", "/etc/cron.d/job", errAccountFileTooLarge)
 	seen := SensitiveWriter{UID: 1001, PID: 7, Comm: "tool"}.Attribute(own, nil, false)

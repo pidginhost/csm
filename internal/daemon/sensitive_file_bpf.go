@@ -208,6 +208,11 @@ func regularTargets(paths []string) (hooked map[fileid]string, present []string,
 			continue
 		}
 		present = append(present, p)
+		if crontabTemp(p) {
+			// It becomes a user's crontab in a moment, and a watch on it
+			// would not know the owner. Its rename over a crontab counts.
+			continue
+		}
 		linked := st.Mode&syscall.S_IFMT == syscall.S_IFLNK
 		if linked && (links[p].Watched != "" || syscall.Stat(p, &st) != nil) {
 			continue
@@ -758,6 +763,7 @@ var (
 	renameAncestry   = liveRenameAncestry
 	ownCrontab       = checks.IsOwnCrontab
 	crontabOwnerUID  = checks.CrontabOwnerUID
+	crontabTemp      = checks.IsCrontabTemp
 	ownPID           = uint32(os.Getpid())
 )
 
