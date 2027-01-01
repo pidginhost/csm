@@ -339,6 +339,7 @@ func firewallReferenceCount(refs []string, name string) int {
 // must name the automatic entry it acts for, or why it needs none, so a new
 // path that changes the firewall cannot bypass admission unnoticed.
 func TestFirewallCallSitesNameTheirEntry(t *testing.T) {
+	parallelWithoutCoverage(t)
 	classes := map[string]bool{siteManual: true, siteCleanup: true, siteExecutor: true, siteFunnel: true}
 	entries := map[string]bool{}
 	for e := admission.EntryScan; e.Valid(); e++ {

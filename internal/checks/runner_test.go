@@ -1232,6 +1232,7 @@ func TestRunnerFindingNamesIncludesOutboundEvaluatorChecks(t *testing.T) {
 // by a realtime daemon path, the CLI account scan, or the scan-job manager, add
 // it to nonScheduledEmitters below with a one-line reason.
 func TestRunnerPurgeMapCoversEmittedCheckNames(t *testing.T) {
+	parallelWithoutCoverage(t)
 	// Emitted only outside the scheduled-tier purge/merge flow. Each is stored
 	// (or intentionally not stored in the latest set) through its own path, so
 	// runnerFindingNames does not and should not own it.

@@ -37,3 +37,13 @@ func TestMain(m *testing.M) {
 	_ = os.RemoveAll(undoRoot)
 	os.Exit(code)
 }
+
+// Use parallelWithoutCoverage only if the test and its helpers avoid mutable
+// package state and timing assertions. Shared coverage counters make these
+// tests faster one at a time.
+func parallelWithoutCoverage(t *testing.T) {
+	t.Helper()
+	if testing.CoverMode() == "" {
+		t.Parallel()
+	}
+}
