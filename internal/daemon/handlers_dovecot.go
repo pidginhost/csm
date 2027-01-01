@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
@@ -30,7 +31,7 @@ var geoLookupAll = func(ips []string) []geoip.Info { return getGeoIPDB().LookupA
 
 // parseDovecotLogLine handles Dovecot login lines from /var/log/maillog.
 // It tracks per-mailbox login countries and alerts on new-country logins.
-func parseDovecotLogLine(line string, cfg *config.Config, trusted bool) []alert.Finding {
+func parseDovecotLogLine(line string, cfg *config.Config, trusted bool, position ...alert.Observation) []alert.Finding {
 	// Only process successful login lines. dovecotLoginSucceeded accepts both
 	// the classic "Login: user=<" and the production "Logged in: user=<"
 	// formats so this detector is not silently dead on whichever one the host
@@ -43,7 +44,11 @@ func parseDovecotLogLine(line string, cfg *config.Config, trusted bool) []alert.
 	if user == "" || ip == "" {
 		return nil
 	}
-	return observeMailboxLoginGeo(cfg, user, ip, customerLoginTime(line, logNow()), false, trusted)
+	login := mailboxLogin{user: user, ip: ip, at: customerLoginTime(line, logNow()), record: trusted}
+	if len(position) != 0 {
+		login.obs = position[0]
+	}
+	return login.observe(cfg)
 }
 
 // unverifiedGeoAlerts holds when each mailbox last had a suspicious-geo
@@ -76,37 +81,79 @@ func webmailLogin(line string) (user, ip string, at time.Time, ok bool) {
 // login through a network that hides the country counts as a login, and its
 // first use is an email_unlocated_network notice.
 func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, webmail, record bool) []alert.Finding {
+	return mailboxLogin{user: user, ip: ip, at: at, webmail: webmail, record: record}.observe(cfg)
+}
+
+type mailboxLogin struct {
+	user, ip             string
+	at, readAt           time.Time
+	webmail, record      bool
+	replayed, noticeOnly bool
+	obs                  alert.Observation
+	order                uint64
+	place                *loginPlace
+}
+
+// A nil place means the worker could not answer. An empty place means the
+// login has no location, including an address excluded from lookups.
+type loginPlace struct {
+	country, name, network string
+}
+
+func placeOfLogin(info geoip.Info, network string) *loginPlace {
+	if info.Unavailable {
+		return nil
+	}
+	return &loginPlace{country: info.Country, name: info.CountryName, network: network}
+}
+
+func (l mailboxLogin) observe(cfg *config.Config) []alert.Finding {
 	db := store.Global()
 	if db == nil {
 		return nil
 	}
-	var info geoip.Info
-	var network string
-	if !skipSourceAddress(ip) && !isInfraIPDaemon(ip, cfg.InfraIPs) {
-		info, network = mailboxLocation(ip)
+	l.readAt = logNow()
+	if l.at.After(l.readAt) {
+		l.at = l.readAt
 	}
-	country := info.Country
-	now := logNow()
-	if at.After(now) {
-		at = now
+	l.replayed, l.noticeOnly = logReplaying(), replayTooOldToAct(l.at)
+	if skipSourceAddress(l.ip) || isInfraIPDaemon(l.ip, cfg.InfraIPs) {
+		l.place = &loginPlace{}
+	} else {
+		l.place = placeOfLogin(mailboxLocation(l.ip))
 	}
-	if info.Unavailable {
-		if !record {
+	if !l.record {
+		if l.place == nil {
 			return nil
 		}
-		if !at.IsZero() {
-			unplacedLogins.add(user, ip, at, webmail)
-		}
+		report, _ := l.learn(db, cfg)
+		return report.findings(db, cfg)
+	}
+	return processMailboxLogins(db, cfg, l)
+}
+
+// History must be visible to concurrent sends before an outage note can
+// retire. Owner lookup and mail response can wait until after that handoff.
+type loginReport struct {
+	mailboxLogin
+	history                  store.GeoHistory
+	novel, earlier, firstUse bool
+}
+
+func (l mailboxLogin) learn(db *store.DB, cfg *config.Config) (loginReport, bool) {
+	user, ip, at, webmail, record := l.user, l.ip, l.at, l.webmail, l.record
+	now := l.readAt
+	var country, network string
+	if l.place != nil {
+		country, network = l.place.country, l.place.network
+	} else if webmail {
 		// Invalidate an existing origin without creating empty history.
-		if !webmail {
-			return nil
-		}
 		if h, _ := db.GetGeoHistory(user); h.Webmail == nil {
-			return nil
+			return loginReport{}, true
 		}
 	}
 	if country == "" && !webmail && network == "" {
-		return nil
+		return loginReport{}, true
 	}
 	if at.IsZero() {
 		at, country, network = now, "", ""
@@ -159,9 +206,9 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 		}
 		// A newer unlocated session invalidates the last webmail origin.
 		if webmail && (h.Webmail == nil || !at.Before(h.Webmail.At)) {
-			if info.Unavailable {
+			if l.place == nil {
 				h.Webmail = nil
-			} else if !unplacedLogins.superseded(user, at) {
+			} else if !unplacedLogins.superseded(user, ip, at) {
 				h.Webmail = &store.WebmailLogin{IP: ip, Country: country, At: at, New: novel}
 			}
 		}
@@ -169,18 +216,52 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Warning: failed to record geo login for %s: %v\n", ts(), user, err)
+		return loginReport{}, false
+	}
+	return loginReport{mailboxLogin: l, history: result.History,
+		novel: novel && (record || result.Notify), earlier: record && earlier, firstUse: record && firstUse}, true
+}
+
+func (r loginReport) findings(db *store.DB, cfg *config.Config) []alert.Finding {
+	if r.earlier {
+		correctCountryLogin(db, r.user, r.history)
+	}
+	if !r.firstUse && !r.novel {
 		return nil
 	}
-	if record && firstUse {
-		return unlocatedNetworkFinding(user, ip, network, "login")
+	if r.order != 0 && (r.firstUse || r.noticeOnly || time.Since(r.at) > mailboxEvidenceTTL) {
+		// Notices bypass the ledger write. Check both release cutoffs
+		// here as well, including a suspension from before the ledger.
+		mailbox := store.MailboxEvidenceKey(r.user)
+		e, _ := db.GetMailboxEvidence(mailbox)
+		response := evidenceResponse{id: evidenceAddressLock(activeMailBackend.name(), mailbox)}
+		released, _ := response.lastRelease(db, mailbox)
+		if !r.at.After(maxTime(e.ClearedAt, released)) {
+			return nil
+		}
 	}
-	if record && earlier {
-		correctCountryLogin(db, user, result.History)
+	var got []alert.Finding
+	if r.firstUse {
+		got = unlocatedNetworkFinding(r.user, r.ip, r.place.network, "login", r.readAt)
+	} else {
+		got = r.countryFindings(cfg)
 	}
-	if !novel || !record && !result.Notify {
-		return nil
+	if r.order != 0 {
+		for i := range got {
+			got[i].DeferredLog = true
+			got[i].Observation = r.obs
+			if r.replayed {
+				got[i].Timestamp = r.readAt
+				markReplayed(&got[i], admission.ProducerID(r.obs.Producer), r.at)
+			}
+		}
 	}
-	countryName := info.CountryName
+	return got
+}
+
+func (r loginReport) countryFindings(cfg *config.Config) []alert.Finding {
+	user, ip, at, webmail := r.user, r.ip, r.at, r.webmail
+	country, countryName := r.place.country, r.place.name
 	if countryName == "" {
 		countryName = country
 	}
@@ -188,11 +269,11 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 	if webmail {
 		via = "webmail"
 	}
-	history := result.History
+	history := r.history
 
-	// Build "previously seen" country list
+	// The alert key includes the list, so its order must be stable.
 	var knownCountries []string
-	for c := range history.Countries {
+	for _, c := range sortedKeys(history.Countries) {
 		if c != country {
 			knownCountries = append(knownCountries, c)
 		}
@@ -211,17 +292,18 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 			via, user, countryName, ip, previousList),
 		Details: fmt.Sprintf("Country: %s (%s)\nIP: %s\nLogin count: %d\nPreviously seen countries: %s",
 			country, countryName, ip, history.LoginCount, previousList),
-		SourceIP:  ip,
-		Mailbox:   mailbox,
-		Domain:    domain,
-		TenantID:  tenant,
-		Timestamp: now,
+		SourceIP:    ip,
+		Mailbox:     mailbox,
+		Domain:      domain,
+		TenantID:    tenant,
+		Timestamp:   r.readAt,
+		DeferredLog: r.order != 0,
 	}
-	if !record {
+	if !r.record {
 		return []alert.Finding{finding}
 	}
 	return observeMailboxSignal(cfg, user, mailboxSignal{
-		kind: signalNewCountry, key: country, at: at, summary: finding,
+		kind: signalNewCountry, key: country, at: at, noticeOnly: r.noticeOnly, summary: finding,
 		detail: fmt.Sprintf("%s login from %s (%s)", via, countryName, ip),
 	})
 }

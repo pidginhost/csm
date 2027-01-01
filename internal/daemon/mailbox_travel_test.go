@@ -57,9 +57,13 @@ func withTravelPlaces(t *testing.T, places map[string]geoip.Info) {
 // travel replays the steps through the log parsers and returns the findings.
 func travel(t *testing.T, steps ...travelStep) []alert.Finding {
 	t.Helper()
+	return travelAt(t, time.Now(), steps...)
+}
+
+func travelAt(t *testing.T, now time.Time, steps ...travelStep) []alert.Finding {
+	t.Helper()
 	cfg := eximAutoHoldConfig()
 	d := sessionLogDaemon(cfg)
-	now := time.Now()
 	var out []alert.Finding
 	for _, s := range steps {
 		at := now.Add(-s.ago)

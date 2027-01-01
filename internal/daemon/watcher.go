@@ -720,12 +720,14 @@ func (w *LogWatcher) mailLine(raw string, start int64, dated bool, at time.Time)
 
 func (w *LogWatcher) emitLineFindings(findings []alert.Finding, line string, obs alert.Observation, now time.Time) {
 	for _, f := range findings {
-		if w.backlog != nil || f.Timestamp.IsZero() {
-			f.Timestamp = now
-		}
-		f.Observation = obs
-		if w.backlog != nil {
-			setReplayIdentity(&f, w.producer, now)
+		if !f.DeferredLog || checkpolicy.ProducerWritableLog(w.producer) {
+			if w.backlog != nil || f.Timestamp.IsZero() {
+				f.Timestamp = now
+			}
+			f.Observation = obs
+			if w.backlog != nil {
+				setReplayIdentity(&f, w.producer, now)
+			}
 		}
 		if !w.enqueueLineFinding(f, line) {
 			// Queue health counts every loss. Keep stderr bounded when a

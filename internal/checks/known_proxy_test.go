@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -314,5 +315,86 @@ func TestQueuedRecheckNeverCallsTheWorker(t *testing.T) {
 	})
 	if BlocksAProxy(cfg, c, nil, func() []admission.Evidence { return nil }) {
 		t.Error("an outage ended a queued block")
+	}
+}
+
+// An operator must see why an attacker is not blocked during an outage.
+func TestHeldBlocksAreLogged(t *testing.T) {
+	withKnownProxyPrefixes(t)
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	config.SetActive(nil)
+	listed := &config.Config{}
+	listed.Thresholds.HTTPASNCrawlReverseProxyASNs = []uint{64512}
+	listed.AutoResponse.Enabled, listed.AutoResponse.BlockIPs = true, true
+	unlisted := &config.Config{AutoResponse: listed.AutoResponse}
+	for _, tc := range []struct {
+		name  string
+		cfg   *config.Config
+		known bool
+		want  bool
+	}{
+		{"outage", listed, false, true},
+		{"answered", listed, true, false},
+		{"no network listed", unlisted, false, false},
+	} {
+		SetASNResolver(func(string) (uint, string, bool) { return 0, "", tc.known })
+		got := captureStderr(t, func() { scanNetworks(tc.cfg, []alert.Finding{httpPeerFinding("203.0.113.9")}) })
+		if strings.Contains(got, "no new block for now") != tc.want || strings.Contains(got, "203.0.113.9") != tc.want {
+			t.Errorf("%s: logged %q", tc.name, got)
+		}
+	}
+}
+
+func TestHeldBlocksLogOnlyCandidates(t *testing.T) {
+	withKnownProxyPrefixes(t)
+	cfg := &config.Config{}
+	cfg.Thresholds.HTTPASNCrawlReverseProxyASNs = []uint{64512}
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.BlockIPs = true, true
+	cfg.InfraIPs = []string{"192.0.2.1"}
+	cfg.WebServer.TrustedProxies = []string{"192.0.2.2"}
+	SetASNResolver(func(string) (uint, string, bool) { return 0, "", false })
+	ignored := []alert.Finding{
+		httpPeerFinding("192.0.2.1"), httpPeerFinding("192.0.2.2"),
+		{Check: "http_asn_crawl", Severity: alert.Warning, CIDRs: []string{"192.0.2.0/24"},
+			SprayConstituents: []alert.SprayConstituent{{Address: "192.0.2.3"}}},
+		{Check: "http_asn_crawl", Severity: alert.Critical,
+			SprayConstituents: []alert.SprayConstituent{{Address: "192.0.2.4"}}},
+	}
+	if got := captureStderr(t, func() { scanNetworks(cfg, ignored) }); got != "" {
+		t.Errorf("reported a hold where no block was requested: %q", got)
+	}
+	// A held range names the affected constituents. Repeated addresses
+	// count once, and the limit on the log must not limit protection.
+	f := alert.Finding{Check: "http_asn_crawl", Severity: alert.Critical, CIDRs: []string{"203.0.113.0/24"}}
+	for i := 21; i >= 10; i-- {
+		f.SprayConstituents = append(f.SprayConstituents, alert.SprayConstituent{Address: fmt.Sprintf("203.0.113.%d", i)})
+	}
+	var networks proxyNetworks
+	got := captureStderr(t, func() { networks = scanNetworks(cfg, []alert.Finding{f, f}) })
+	want := "(12): 203.0.113.10, 203.0.113.11, 203.0.113.12, 203.0.113.13, 203.0.113.14, 203.0.113.15, 203.0.113.16, 203.0.113.17, 203.0.113.18, 203.0.113.19\n"
+	if !strings.HasSuffix(got, want) || strings.Count(got, "\n") != 1 {
+		t.Errorf("held addresses = %q", got)
+	}
+	if _, known := networks.peer("203.0.113.21", proxyASNs(cfg)); known {
+		t.Error("the log limit also limited the hold")
+	}
+}
+
+// A crawl prefix without any matching constituent uses the finding's
+// own address for admission, even when a sibling prefix has constituents.
+func TestHeldBlocksResolveCrawlFallback(t *testing.T) {
+	withKnownProxyPrefixes(t)
+	cfg := &config.Config{}
+	cfg.Thresholds.HTTPASNCrawlReverseProxyASNs = []uint{64512}
+	SetASNResolver(func(string) (uint, string, bool) { return 64513, "", true })
+	f := alert.Finding{
+		Check: "http_asn_crawl", Severity: alert.Critical, SourceIP: "192.0.2.1",
+		CIDRs:             []string{"192.0.2.0/24", "203.0.113.0/24"},
+		SprayConstituents: []alert.SprayConstituent{{Address: "203.0.113.1"}},
+	}
+	networks := scanNetworks(cfg, []alert.Finding{f})
+	if len(networks) != 2 || networks[f.SourceIP] != 64513 || networks["203.0.113.1"] != 64513 {
+		t.Errorf("missing an admission address: %v", networks)
 	}
 }
