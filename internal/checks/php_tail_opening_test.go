@@ -45,19 +45,23 @@ func (s phpTailStart) large(shift int, after string) string {
 }
 
 func TestPHPTailIsJudgedWhereverItStarts(t *testing.T) {
+	parallelWithoutCoverage(t)
 	for _, start := range phpTailStarts {
-		for _, shift := range []int{0, 1, 13, 29} {
-			for _, after := range []string{"", tailRequestShell, tailHiddenCall} {
-				small := analyzePHPString(t, start.source(0, 2, after))
-				if (small.severity >= 0) != (after != "") {
-					t.Fatalf("%s: the small file gives %v for %q", start.name, small.indicators, after)
-				}
-				if got := analyzePHPString(t, start.large(shift, after)); got.severity != small.severity || got.details != small.details {
-					t.Errorf("%s, shift %d, %q: severity %v %q, want %v %q", start.name, shift, after,
-						got.severity, got.indicators, small.severity, small.indicators)
+		t.Run(start.name, func(t *testing.T) {
+			parallelWithoutCoverage(t)
+			for _, shift := range []int{0, 1, 13, 29} {
+				for _, after := range []string{"", tailRequestShell, tailHiddenCall} {
+					small := analyzePHPString(t, start.source(0, 2, after))
+					if (small.severity >= 0) != (after != "") {
+						t.Fatalf("the small file gives %v for %q", small.indicators, after)
+					}
+					if got := analyzePHPString(t, start.large(shift, after)); got.severity != small.severity || got.details != small.details {
+						t.Errorf("shift %d, %q: severity %v %q, want %v %q", shift, after,
+							got.severity, got.indicators, small.severity, small.indicators)
+					}
 				}
 			}
-		}
+		})
 	}
 }
 
@@ -89,6 +93,7 @@ func (f *phpFilledFile) ReadAt(p []byte, off int64) (int, error) {
 // Nobody knows how the tail opens here. It must be reported, but the readings
 // are guesses, and only a Critical finding can move the file.
 func TestPHPTailBehindTheReadLimitStaysHigh(t *testing.T) {
+	parallelWithoutCoverage(t)
 	// Every guess reads this as the start of a comment.
 	const junk = "*/ ?> ' ?> \" ?> <?php /*\n"
 	for _, start := range append([]phpTailStart{{"built against every guess", "$s = <<<TXT\n", junk, "TXT;\n"}}, phpTailStarts...) {
@@ -114,6 +119,7 @@ func TestPHPTailBehindTheReadLimitStaysHigh(t *testing.T) {
 // Servers do not agree on these openings. The tail must not hide in what one
 // of them reads as text, and Critical needs all of them to see the shell.
 func TestPHPTailIsReadAsEachServerDoes(t *testing.T) {
+	parallelWithoutCoverage(t)
 	for name, tc := range map[string]struct {
 		open     string
 		severity alert.Severity
@@ -142,6 +148,7 @@ func TestPHPTailIsReadAsEachServerDoes(t *testing.T) {
 // Changing a setting can change the reading on either side of the cut.
 // Each server has to see enough evidence in its own two windows.
 func TestPHPLargeFileDialectAcrossWindows(t *testing.T) {
+	parallelWithoutCoverage(t)
 	const eval = "eval() directly wrapping encoding/compression function"
 	for name, tc := range map[string]struct {
 		head, before, tail string
@@ -187,6 +194,7 @@ func (f phpGapReadError) ReadAt(buf []byte, off int64) (int, error) {
 }
 
 func TestPHPTailContextReadError(t *testing.T) {
+	parallelWithoutCoverage(t)
 	for _, readErr := range []error{io.ErrClosedPipe, io.EOF} {
 		for _, end := range []string{"", tailRequestShell} {
 			src := "<?php " + strings.Repeat(" ", phpContentReadSize+phpLexChunk+phpContentTailSize) + end
@@ -218,6 +226,7 @@ func (f *changingPHPGap) ReadAt(buf []byte, off int64) (int, error) {
 }
 
 func TestPHPTailChangedDuringScan(t *testing.T) {
+	parallelWithoutCoverage(t)
 	src := "<?php ?><? ?><?php " + strings.Repeat(" ", phpContentReadSize+phpContentTailSize) + tailRequestShell
 	stable := strings.NewReader(src)
 	got := analyzePHPContentReaderAt("", stable, stable.Size())
@@ -250,6 +259,7 @@ func TestPHPPaddingKeepsShellInHeadCritical(t *testing.T) {
 // Changing where the lexer batches ordinary bytes cannot move an
 // indicator from the unscored gap into the tail.
 func TestPHPTailIgnoresCodeBeforeWindow(t *testing.T) {
+	parallelWithoutCoverage(t)
 	const middle = "eval(base64_decode(0));"
 	for _, shift := range []int{0, 5, 28, 63} {
 		src := "<?php " + strings.Repeat(" ", phpContentReadSize+shift) + middle +
@@ -264,6 +274,7 @@ func TestPHPTailIgnoresCodeBeforeWindow(t *testing.T) {
 // Archive data may itself contain PHP examples. It does not prove that
 // the containing file runs them. Similarly named methods are ordinary PHP.
 func TestPHPTailAfterCompilerHalt(t *testing.T) {
+	parallelWithoutCoverage(t)
 	const halt = "__halt_compiler();"
 	for name, tc := range map[string]struct {
 		head, gap, tail string
@@ -288,6 +299,7 @@ func TestPHPTailAfterCompilerHalt(t *testing.T) {
 }
 
 func TestPHPTailReadLimitIncludesLookahead(t *testing.T) {
+	parallelWithoutCoverage(t)
 	file := &phpFilledFile{start: "<?php ?><? ?><?php ", end: tailRequestShell, fill: ' ', size: phpTailLexBytes/2 + phpContentTailSize}
 	got := analyzePHPContentReaderAt("", file, file.size)
 	if limit := int64(phpContentReadSize + phpContentTailSize + phpTailLexBytes); got.severity != alert.Critical || file.read > limit {
@@ -297,6 +309,7 @@ func TestPHPTailReadLimitIncludesLookahead(t *testing.T) {
 
 // All readings of a file share one limit.
 func TestPHPTailReadingsAreBoundedTogether(t *testing.T) {
+	parallelWithoutCoverage(t)
 	file := &phpFilledFile{start: "<?php ?><? /* */ #[A] ?><?php ", end: tailRequestShell, fill: ' ', size: phpTailLexBytes * 3 / 4}
 	got := analyzePHPContentReaderAt("", file, file.size)
 	if limit := int64(phpContentReadSize + phpContentTailSize + phpTailLexBytes); got.severity != alert.High || file.read > limit {

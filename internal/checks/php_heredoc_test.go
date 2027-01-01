@@ -149,6 +149,7 @@ func indexToken(s, tok string) int {
 // PHP runs the last line of each source. A heredoc read differently leaves its
 // quote open and hides that line.
 func TestCodeBehindAnyHeredocIsJudged(t *testing.T) {
+	parallelWithoutCoverage(t)
 	const want = "eval() directly wrapping encoding/compression function"
 	for name, heredoc := range map[string]string{
 		"label in UTF-8":           "<<<\xc3\x89\nit's\n\xc3\x89",
@@ -270,6 +271,7 @@ func TestPHPHeredocConsumers(t *testing.T) {
 }
 
 func TestPHPTailHeredocExamples(t *testing.T) {
+	parallelWithoutCoverage(t)
 	const (
 		examples = "include $_GET['p']; assert($_POST['x']); `echo $_GET[0]`;"
 		end      = "\nEXAMPLE;\n"
@@ -294,6 +296,7 @@ func TestPHPTailHeredocExamples(t *testing.T) {
 }
 
 func TestPHPTailHeredocCallable(t *testing.T) {
+	parallelWithoutCoverage(t)
 	const (
 		build     = `$name = "\x65"."\x78"."\x65";` + "\n"
 		call      = "call_user_func($name, 1);"

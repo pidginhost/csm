@@ -39,6 +39,7 @@ import (
 // test failure message points at the callsite so it is obvious what to
 // do.
 func TestCheckRegistryCoversProductionCode(t *testing.T) {
+	parallelWithoutCoverage(t)
 	repoRoot := repoRootFromSource(t)
 	scanDirs := []string{
 		filepath.Join(repoRoot, "internal", "checks"),
