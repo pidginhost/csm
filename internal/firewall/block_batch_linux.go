@@ -724,7 +724,7 @@ func (snap blockSnapshot) subnetHolding(m BlockMember) (BlockRefusal, SubnetEntr
 		if !ok || p.Bits() > m.Net.Bits() || !p.Contains(m.Net.Addr()) {
 			continue
 		}
-		if !row.Unverified && CoversExpiry(row.ExpiresAt, m.ExpiresAt) && rangesCover(snap.nets, p) {
+		if !row.Unverified && m.CoveredBy(row.ExpiresAt) && rangesCover(snap.nets, p) {
 			return BlockRefusedExisting, row
 		}
 		if p == m.Net {
@@ -766,10 +766,10 @@ func (snap blockSnapshot) usesSubnet(members []BlockMember, refusals []BlockRefu
 	return false
 }
 
-// covers reports whether row lasts as long as member m (only
+// covers reports whether row lasts as long as member m needs (only
 // the exact effect is already enforced). A shorter block holds the address
 // until it ends.
-func covers(row BlockedEntry, m BlockMember) bool { return CoversExpiry(row.ExpiresAt, m.ExpiresAt) }
+func covers(row BlockedEntry, m BlockMember) bool { return m.CoveredBy(row.ExpiresAt) }
 
 // CheckBlockBatch answers, before anything is reserved, which members of a
 // batch can run: each is checked on its own against one snapshot of the

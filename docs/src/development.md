@@ -2071,8 +2071,8 @@ For an individual address block, the verified row and its kernel element must ag
 
 - Apply results also age existing-block proofs through the batch's writes.
 - A timed proof that can already have expired is not coverage, even if its row has time left within the readback slack.
-- The row must also last as long as the member, within the readback slack. A shorter block holds the address until it ends.
-- Any other row or element holding the address refuses the member as pending recovery.
+- The row must also last about as long as the request needs: its lifetime counted from when it was queued, less at most 30 seconds. Waiting never raises that need. A shorter block holds the address until it ends. A long grant is judged by the long lifetime.
+- Any other row or element holding the address refuses the member as pending recovery. The owner keeps that wait between turns, so it is counted and reported once.
 
 An existing-effect refusal, at check or apply time, names the block that holds the address, with its expiry. The name is the admission action that wrote the row, or `eff_` and a digest of an operator or earlier row's identity. The same row gets the same name on every check and after a restart.
 
@@ -2563,7 +2563,7 @@ Picks that need no capacity decision:
 | Case | Prediction |
 |------|------------|
 | A real block covers the requested address or range | `existing_actual`, unlinked |
-| A forecast block of the same address, the same prefix or an enclosing prefix lasts through the requested expiry within firewall readback slack. An enclosing prefix answers an address only if it lasts at least as long, with no slack, as the firewall checks an address. | `existing_shadow` |
+| A forecast block of the same address, the same prefix or an enclosing prefix lasts as long as the request needs, by the firewall's rule for a real block. An enclosing prefix answers an address only if it lasts at least as long, with no slack, as the firewall checks an address. | `existing_shadow` |
 | The same address or exact prefix has a shorter forecast block and no enclosing prefix covers the target for long enough | `pending_recovery` |
 | The pick is a firewall kind outside the model | `not_modelled`, with no verdict call |
 | There is no engine or snapshot, or the clock is degraded | The pick waits as `engine_unavailable` and the forecast does not change. |

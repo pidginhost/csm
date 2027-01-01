@@ -1269,7 +1269,9 @@ func (q *queueTx) challengeWake(history *liveHistory, lc liveCandidate, earliest
 // instead when customer standing or collateral withholds it; work that
 // waits without a reason is not checked. Pending work keeps its reason,
 // and so does set_full work while the ledger has no set to judge it by:
-// the engine refused it.
+// the engine refused it. So does pending_recovery work the caller
+// names in lim.Held: the engine holds its target, which the ledger cannot
+// see, and clearing it would report the same wait anew every turn.
 func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admission.CandidateID]liveCandidate, picks []admission.Pick, lim admission.ScheduleLimits, slots *admission.SlotLimits, answers map[admission.CandidateID]admission.Answer) error {
 	features, err := loadFeatures(q.tx)
 	if err != nil {
@@ -1351,6 +1353,9 @@ func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admissi
 		// Without a set reading, retain the engine's full-set label. The
 		// withhold check above ran only if this turn found its own reason.
 		if lc.c.Reason == reason || (lc.c.Reason == admission.ReasonSetFull && slots == nil) {
+			continue
+		}
+		if reason == 0 && lc.c.Reason == admission.ReasonPendingRecovery && lim.Held[it.ID] {
 			continue
 		}
 		c := lc.c

@@ -634,3 +634,37 @@ func TestCheckBlockBatchShortBlockEventuallyReleasesMember(t *testing.T) {
 		t.Fatalf("released member = %+v, %v, sends=%d", results, err, f.sends)
 	}
 }
+
+// A request can name an earlier end than its own expiry as enough. Only a
+// proven block answers it, and one that ends well before it stays shorter.
+func TestCheckBlockBatchJudgesTheNeededEnd(t *testing.T) {
+	needed := time.Date(2026, 3, 4, 5, 46, 7, 0, time.UTC) // twenty minutes before the member's own expiry
+	f := newBatchFixture(t, FirewallState{Blocked: []BlockedEntry{
+		{IP: "203.0.113.50", Reason: "automatic", ExpiresAt: needed},
+		{IP: "203.0.113.51", Reason: "automatic", ExpiresAt: needed.Add(-blockRepeatSlack)},
+		{IP: "203.0.113.52", Reason: "automatic", ExpiresAt: needed.Add(-blockRepeatSlack - time.Nanosecond)},
+		{IP: "203.0.113.53", Reason: "automatic", ActionID: "act_earlier", Unverified: true, ExpiresAt: needed},
+		{IP: "203.0.113.54", Reason: "automatic", ExpiresAt: needed},
+	}})
+	for ip, end := range map[string]time.Time{
+		"203.0.113.50": needed, "203.0.113.51": needed.Add(-blockRepeatSlack),
+		"203.0.113.52": needed.Add(-blockRepeatSlack - time.Nanosecond), "203.0.113.53": needed,
+	} {
+		f.live[ip] = end.Sub(f.at)
+	}
+	want := []BlockRefusal{BlockRefusedExisting, BlockRefusedExisting, BlockRefusedPending, BlockRefusedPending, BlockRefusedPending}
+	members := make([]BlockMember, len(want))
+	for i := range want {
+		members[i] = f.member(fmt.Sprintf("act_n%d", i), fmt.Sprintf("203.0.113.%d", 50+i))
+		members[i].Needed = needed
+	}
+	got, err := f.e.CheckBlockBatch(members)
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("answers = %q, %v; want %q", got, err, want)
+	}
+	// The same rule holds when the batch applies.
+	results, err := f.e.ApplyBlockBatch(members[1:2])
+	if err != nil || len(results) != 1 || results[0].Refusal != BlockRefusedExisting {
+		t.Fatalf("apply = %+v, %v; want the existing block to answer", results, err)
+	}
+}

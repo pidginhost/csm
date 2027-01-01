@@ -24,7 +24,10 @@ type fakeBlocks struct {
 	// whichever addresses the schedule put there.
 	refuseAt map[int]firewall.BlockRefusal
 	existing map[string]firewall.ExistingBlock
-	results  map[string]firewall.BlockResult
+	// held is when a proven block of the address ends: it answers a member
+	// as the engine's check does.
+	held    map[string]time.Time
+	results map[string]firewall.BlockResult
 	// afterApply runs, under the lock, once a batch has its results.
 	afterApply func(*fakeBlocks)
 	// lease is the engine's lease clock; executeOptions follows the host.
@@ -90,6 +93,18 @@ func newFakeBlocks() *fakeBlocks {
 	return &fakeBlocks{refuse: map[string]firewall.BlockRefusal{}, existing: map[string]firewall.ExistingBlock{}, results: map[string]firewall.BlockResult{}, present: map[string]bool{}, removed: map[string]bool{}}
 }
 
+func (f *fakeBlocks) refusal(m firewall.BlockMember) firewall.BlockRefusal {
+	key := fakeKey(m.IP, m.Net)
+	end, ok := f.held[key]
+	switch {
+	case !ok:
+		return f.refuse[key]
+	case m.CoveredBy(end):
+		return firewall.BlockRefusedExisting
+	}
+	return firewall.BlockRefusedPending
+}
+
 func (f *fakeBlocks) CheckBlockBatchEffects(members []firewall.BlockMember) ([]firewall.BlockCheck, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -99,7 +114,7 @@ func (f *fakeBlocks) CheckBlockBatchEffects(members []firewall.BlockMember) ([]f
 	}
 	out := make([]firewall.BlockCheck, len(members))
 	for i, m := range members {
-		out[i].Refusal = f.refuse[fakeKey(m.IP, m.Net)]
+		out[i].Refusal = f.refusal(m)
 		if r, ok := f.refuseAt[i]; ok {
 			out[i].Refusal = r
 		}
@@ -141,7 +156,7 @@ func (f *fakeBlocks) BlockAdmissionSnapshot(members []firewall.BlockMember, shad
 	}
 	for i, m := range members {
 		out.Answers[i] = firewall.BlockAnswer{Action: m.Action, IP: m.IP, Net: m.Net}
-		switch refusal := f.refuse[fakeKey(m.IP, m.Net)]; refusal {
+		switch refusal := f.refusal(m); refusal {
 		case firewall.BlockRefusedFull, firewall.BlockRefusedDuplicate:
 		case firewall.BlockRefusedExisting:
 			out.Answers[i].Refusal, out.Answers[i].Existing = refusal, fakeExisting

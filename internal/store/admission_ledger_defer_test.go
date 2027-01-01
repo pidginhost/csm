@@ -479,3 +479,29 @@ func TestAdmissionLedgerNextWakeTracksChargedWorkBesideChallenges(t *testing.T) 
 		t.Fatalf("charged retry after refill = %+v", picks)
 	}
 }
+
+// A wait the engine reported is not the ledger's to clear: it ends when the
+// engine stops reporting it.
+func TestAdmissionLedgerScheduleKeepsAWaitTheEngineHolds(t *testing.T) {
+	f := newLedgerFixture(t)
+	f.begin()
+	id := f.criticalArrivals("192.0.2.10")[0]
+	before, err := f.l.Defer(id, admission.ReasonPendingRecovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := fullSchedule
+	held.Held = map[admission.CandidateID]bool{id: true}
+	for range 2 {
+		if picks := f.schedule(held); len(picks) != 1 || picks[0].ID != id {
+			t.Fatalf("picks = %+v, want the held work offered again", picks)
+		}
+		if c := f.candidateOf(id); !reflect.DeepEqual(c, before) {
+			t.Fatalf("schedule changed the engine's wait: %+v, want %+v", c, before)
+		}
+	}
+	f.schedule(fullSchedule)
+	if c := f.candidateOf(id); c.Reason != 0 {
+		t.Fatalf("released wait kept its reason %s", c.Reason)
+	}
+}

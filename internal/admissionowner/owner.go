@@ -333,6 +333,9 @@ type Owner struct {
 	// policyHeld is the firewall work a refused policy holds. It waits for
 	// a valid policy as pending work waits for its answer.
 	policyHeld map[admission.CandidateID]bool
+	// engineHeld is the work the engine last found held by a block that
+	// does not answer it. Its wait is one wait until the engine says else.
+	engineHeld map[admission.CandidateID]bool
 	// Only a selection reports customer standing or collateral through the
 	// refusal callback. Keep those committed endings until the ledger
 	// unlocks.
@@ -1330,7 +1333,9 @@ func (o *Owner) serve() error {
 	if o.previewsOnly() {
 		picks, err = previewLedger(o.ledger, answers)
 	} else {
-		picks, err = scheduleLedger(o.ledger, previewLimits, answers)
+		limits := previewLimits
+		limits.Held = o.engineHeld
+		picks, err = scheduleLedger(o.ledger, limits, answers)
 	}
 	o.collectScheduleWithholds(answers)
 	if err != nil {

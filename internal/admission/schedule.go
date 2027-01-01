@@ -134,6 +134,9 @@ type ScheduleLimits struct {
 	GeneralBytes, ReservedBytes uint64
 	// RecoveryBytes is shared by both lanes and spent by each pick.
 	RecoveryBytes uint64
+	// Held names the work whose target the engine last found held by a
+	// block the ledger does not know.
+	Held map[CandidateID]bool
 }
 
 // Pick is one candidate chosen for service and the lane it draws on.

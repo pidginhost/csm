@@ -603,3 +603,22 @@ func TestShadowOverlapUsesRealOwnership(t *testing.T) {
 		})
 	}
 }
+
+// A forecast block answers a request as a real one would: by the end the
+// request needs, not by a later expiry it could be given.
+func TestShadowCoversTheNeededEnd(t *testing.T) {
+	s := testShadow(t, freshCeiling(t, 2000), nil)
+	if p := admitNow(t, s, "203.0.113.1", generalOnly, shadowT0, room); p != admission.PredictCapacityAdmit {
+		t.Fatalf("first = %s", p)
+	}
+	for needed, want := range map[time.Time]admission.Prediction{
+		shadowExpiry:                       admission.PredictExistingShadow,
+		shadowExpiry.Add(5 * time.Second):  admission.PredictExistingShadow,
+		shadowExpiry.Add(10 * time.Minute): admission.PredictPendingRecovery,
+	} {
+		m := firewall.BlockMember{IP: "203.0.113.1", ExpiresAt: shadowExpiry.Add(time.Hour), Needed: needed}
+		if got := s.covering(m); got != want {
+			t.Errorf("needed %v after the block = %s, want %s", needed.Sub(shadowExpiry), got, want)
+		}
+	}
+}

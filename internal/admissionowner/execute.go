@@ -230,7 +230,7 @@ reservations:
 		for !retryAt.IsZero() {
 			// A subnet can cover the fallback without covering the grant.
 			// The ledger has released its lock before this check.
-			members[i].ExpiresAt = retryAt
+			members[i].ExpiresAt, members[i].Needed = retryAt, retryAt.Add(-o.waited(p.c))
 			recheck := o.checkForReservation(engine, members[i:i+1])
 			if recheck == nil {
 				stopped = o.deferBlocks(picks[i:], admission.ReasonEngineUnavailable)
@@ -490,12 +490,23 @@ func (o *Owner) memberOf(p execPick, lease time.Time) (firewall.BlockMember, boo
 	if err != nil {
 		return firewall.BlockMember{}, false, fmt.Errorf("naming the attempt of pick %s: %w", p.pick.ID, err)
 	}
-	expires, verified, err := o.capExpiry(p.c, lease, o.expiryOf(p.c, lease))
+	needed := o.expiryOf(p.c, lease)
+	expires, verified, err := o.capExpiry(p.c, lease, needed)
 	if err != nil {
 		return firewall.BlockMember{}, false, fmt.Errorf("reading the episode of pick %s: %w", p.pick.ID, err)
 	}
+	// A retry keeps its reserved expiry, which no wait moves.
+	if p.c.Attempts == 0 {
+		needed = needed.Add(-o.waited(p.c))
+	}
 	m := blockAction(next.ID, p.c.Key.Target)
-	return firewall.BlockMember{Action: m.Action, IP: m.IP, Net: m.Net, Reason: "CSM auto-block: " + p.c.Check, ExpiresAt: expires}, verified, nil
+	return firewall.BlockMember{Action: m.Action, IP: m.IP, Net: m.Net, Reason: "CSM auto-block: " + p.c.Check, ExpiresAt: expires, Needed: needed}, verified, nil
+}
+
+// waited is how long c has been queued. Both readings are admission time,
+// so the difference also holds on the lease clock.
+func (o *Owner) waited(c admission.Candidate) time.Duration {
+	return max(0, o.now.Sub(c.FirstQueued))
 }
 
 // blockAction names the firewall row of action on target: an address's
@@ -603,7 +614,7 @@ func (o *Owner) liveMembers(picks []execPick, lease time.Time) ([]firewall.Block
 		if grant {
 			i := indices[k]
 			fallback[picks[i].pick.ID] = members[i].ExpiresAt
-			members[i].ExpiresAt = longAt
+			members[i].ExpiresAt, members[i].Needed = longAt, longAt.Add(-o.waited(picks[i].c))
 		}
 	}
 	return members, fallback, nil
@@ -618,6 +629,14 @@ func (o *Owner) liveMembers(picks []execPick, lease time.Time) ([]firewall.Block
 // failed write is an error.
 func (o *Owner) endRefused(p execPick, check firewall.BlockCheck) (bool, error) {
 	check = o.checkLifted(check)
+	if check.Refusal != firewall.BlockRefusedPending {
+		delete(o.engineHeld, p.pick.ID)
+	} else {
+		if o.engineHeld == nil {
+			o.engineHeld = map[admission.CandidateID]bool{}
+		}
+		o.engineHeld[p.pick.ID] = true
+	}
 	switch {
 	case check.Refusal == firewall.BlockRefusedExisting:
 		if err := o.endExisting(p, linkOf(check.Existing)); err != nil {
@@ -852,9 +871,9 @@ func (o *Owner) isolatedIndex(picks []execPick) int {
 }
 
 // A displaced, terminal or aged-out candidate cannot retry alone, nor wait
-// for a valid policy.
+// for a valid policy or for the block that holds its target.
 func (o *Owner) forgetIsolated(snap *admission.QueueSnapshot) {
-	if len(o.isolated) == 0 && len(o.policyHeld) == 0 {
+	if len(o.isolated) == 0 && len(o.policyHeld) == 0 && len(o.engineHeld) == 0 {
 		return
 	}
 	live := make(map[admission.CandidateID]bool, len(snap.Items))
@@ -869,6 +888,11 @@ func (o *Owner) forgetIsolated(snap *admission.QueueSnapshot) {
 	for id := range o.policyHeld {
 		if !live[id] {
 			delete(o.policyHeld, id)
+		}
+	}
+	for id := range o.engineHeld {
+		if !live[id] {
+			delete(o.engineHeld, id)
 		}
 	}
 }

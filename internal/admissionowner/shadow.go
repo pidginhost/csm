@@ -227,7 +227,7 @@ func (s *shadow) targets() []string { return slices.Sorted(maps.Keys(s.entries))
 func (s *shadow) covering(m firewall.BlockMember) admission.Prediction {
 	var pred admission.Prediction
 	if e, ok := s.entries[targetKey(m)]; ok {
-		if firewall.CoversExpiry(e.expires, m.ExpiresAt) {
+		if m.CoveredBy(e.expires) {
 			return admission.PredictExistingShadow
 		}
 		pred = admission.PredictPendingRecovery
@@ -241,7 +241,7 @@ func (s *shadow) covering(m firewall.BlockMember) admission.Prediction {
 // An enclosing range can answer a narrower range or an address inside it,
 // even if its exact row is pending, as the firewall checks a range first.
 func (s *shadow) encloses(m firewall.BlockMember) bool {
-	net, covers := m.Net, firewall.CoversExpiry
+	net, covers := m.Net, m.CoveredBy
 	if !net.IsValid() {
 		addr, err := netip.ParseAddr(m.IP)
 		if err != nil {
@@ -249,11 +249,11 @@ func (s *shadow) encloses(m firewall.BlockMember) bool {
 		}
 		// Both ends are durable intent, so an address gets no readback
 		// slack, as in the firewall's range check for an address.
-		net, covers = netip.PrefixFrom(addr, addr.BitLen()), func(held, wanted time.Time) bool { return held.IsZero() || !held.Before(wanted) }
+		net, covers = netip.PrefixFrom(addr, addr.BitLen()), func(held time.Time) bool { return held.IsZero() || !held.Before(m.ExpiresAt) }
 	}
 	for bits := net.Bits() - 1; bits >= 0; bits-- {
 		parent := netip.PrefixFrom(net.Addr(), bits).Masked()
-		if e, ok := s.entries[parent.String()]; ok && covers(e.expires, m.ExpiresAt) {
+		if e, ok := s.entries[parent.String()]; ok && covers(e.expires) {
 			return true
 		}
 	}
