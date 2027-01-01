@@ -290,7 +290,7 @@ func sampleCageShieldMounts() (missing []string, sampled int, err error) {
 // resolves only through NSS, so without this they would be counted as
 // accounts with no passwd entry.
 func isCSMWorkerProcess(dir string) bool {
-	// #nosec G304 -- a /proc/<pid>/cgroup path built from a numeric directory entry.
+	// #nosec G304 G703 -- a /proc/<pid>/cgroup path built from a numeric directory entry.
 	f, err := os.Open(filepath.Join(dir, "cgroup"))
 	if err != nil {
 		return false
