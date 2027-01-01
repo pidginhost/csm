@@ -734,6 +734,66 @@ func TestSensitiveFileCrontabExchangeWatch(t *testing.T) {
 	}
 }
 
+// Two renames of passwd wait in the queue across a refresh. By then its first
+// number belongs to the crontab, which moves on once more.
+func TestSensitiveFileQueuedRenamesOfReusedInode(t *testing.T) {
+	const cron = "cron.d/alice"
+	h := newRenameFixture(t, "passwd", cron)
+	path, tab := h.path("passwd"), h.path(cron)
+	uid := h.setNonRootOwner(tab)
+	watches := h.crontabWatchesFor(tab, uid)
+	refresh := func() {
+		if err := h.s.refreshPaths(watches.snapshot(), []string{path, tab}, true, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh()
+	first := h.id(path)
+	freed := h.path("freed")
+	if err := os.Link(path, freed); err != nil {
+		t.Fatal(err)
+	}
+	var events []SensitiveFileEvent
+	for _, content := range []string{"changed", "root:x:0:0\n"} {
+		ev := h.replace("passwd", content, 1002, otherPID)
+		watches.testSensitiveWatches[bpfprog.SensitiveFileFileid{Dev: ev.Dev, Ino: ev.Ino}] = watchValue(path, nil)
+		events = append(events, ev)
+	}
+	if err := os.Rename(freed, tab); err != nil {
+		t.Fatal(err)
+	}
+	refresh()
+	if h.s.paths[first] != tab {
+		t.Fatalf("the crontab does not have the first number: %v", h.s.paths)
+	}
+	h.replace(cron, "owner edit", uid, otherPID) // no event
+	h.receive(events...)
+	h.flush()
+	refresh()
+	h.expect("undone change", "passwd CRITICAL other", "alice HIGH unknown")
+	if id := h.id(path); h.s.paths[id] != path {
+		t.Errorf("passwd lost its watch: %v", h.s.paths)
+	}
+}
+
+// The kernel can still have the watch of another file on the number that the
+// owner's next crontab takes. It reports the owner's write then.
+func TestSensitiveFileIgnoresQueuedOwnerWrite(t *testing.T) {
+	const cron = "cron.d/alice"
+	h := newRenameFixture(t, cron)
+	uid := h.setNonRootOwner(h.path(cron))
+	h.crontabWatchesFor(h.path(cron), uid)
+	id := h.id(h.path(cron))
+	write := SensitiveFileEvent{PID: otherPID, UID: uid, Dev: id.Dev, Ino: id.Ino, Mask: 2}
+	h.receive(write)
+	h.flush()
+	h.expect("the owner's write")
+	write.UID++
+	h.receive(write)
+	h.flush()
+	h.expect("another user's write", "alice CRITICAL other")
+}
+
 func TestSensitiveFileWatchRechecksReplacedCrontab(t *testing.T) {
 	const cron = "cron.d/alice"
 	for _, change := range []string{"removed", "different owner", "link"} {

@@ -56,11 +56,13 @@ type sensitiveFileBPF struct {
 	mu            sync.RWMutex
 	paths         map[fileid]string
 	previousPaths map[fileid]string
-	refreshed     map[string]refreshReceipt
-	replaced      map[string]pendingRename // rename hooks seen before the operation
-	renames       map[string]*sensitiveRename
-	digests       map[string]checks.SensitiveFileState
-	liveReported  map[string]checks.SensitiveFileState
+	// The kernel's watches as the last refresh found them.
+	previousWatches sensitiveWatchset
+	refreshed       map[string]refreshReceipt
+	replaced        map[string]pendingRename // rename hooks seen before the operation
+	renames         map[string]*sensitiveRename
+	digests         map[string]checks.SensitiveFileState
+	liveReported    map[string]checks.SensitiveFileState
 }
 
 // sensitiveRename is what the refresh needs to know about the renames over one
@@ -236,7 +238,7 @@ func directCrontab(path string) bool {
 	return syscall.Lstat(path, &st) == nil && singleRegularFile(&st)
 }
 
-func ownerCrontabRename(path string, uid uint32) bool {
+func ownerCrontabChange(path string, uid uint32) bool {
 	return ownCrontab(path, uid) && directCrontab(path)
 }
 
@@ -328,6 +330,14 @@ func watchValue(path string, entry *syscall.Stat_t) bpfprog.SensitiveFileWatched
 		value.Dir = dir.Ino
 	}
 	return value
+}
+
+func currentWatchValue(path string) bpfprog.SensitiveFileWatchedFile {
+	var entry syscall.Stat_t
+	if syscall.Lstat(path, &entry) != nil {
+		return watchValue(path, nil)
+	}
+	return watchValue(path, &entry)
 }
 
 // watch reports whether id still names a live target at path. Pin the inode
@@ -485,6 +495,7 @@ func (s *sensitiveFileBPF) refreshPaths(watched sensitiveWatchset, paths []strin
 	// Settling an earlier rename may retire a number now in use by a
 	// different file. Finish that before installing the new watches.
 	s.resolveReplacements(true)
+	s.previousWatches = watched
 	var updateErr error
 	next, present := s.watchTargets(paths, complete)
 
@@ -786,6 +797,8 @@ func (s *sensitiveFileBPF) receive(writes sensitiveWrites, ev SensitiveFileEvent
 		} else {
 			s.recordRename(ev.Path, pendingRename{next: fileid{Dev: ev.Dev, Ino: ev.Ino}, writer: writer})
 		}
+	case ownerCrontabChange(ev.Path, ev.UID):
+		// The kernel took the number for another file. Leave it to the refresh.
 	default:
 		writes.add(ev, s.reportWrite)
 	}
@@ -801,12 +814,7 @@ func (s *sensitiveFileBPF) retire(id fileid) {
 	delete(s.paths, id)
 	delete(s.previousPaths, id)
 	if s.objs != nil && path != "" {
-		var entry syscall.Stat_t
-		info := &entry
-		if syscall.Lstat(path, info) != nil {
-			info = nil
-		}
-		if err := s.unwatchIfUnchanged(id, watchValue(path, info)); err != nil {
+		if err := s.unwatchIfUnchanged(id, currentWatchValue(path)); err != nil {
 			csmlog.Warn("sensitive_file bpf: cannot retire watch", "err", err)
 		}
 	}
@@ -928,7 +936,7 @@ func (s *sensitiveFileBPF) recordRename(path string, p pendingRename) {
 	id, writer := p.next, p.writer
 	// A provisional name can belong to a different file by the time
 	// the event arrives. Judge ownership only after settling the name.
-	if writer.PID != 0 && ownerCrontabRename(path, writer.UID) {
+	if writer.PID != 0 && ownerCrontabChange(path, writer.UID) {
 		writer = checks.SensitiveWriter{UID: writer.UID}
 	}
 	// Retiring an earlier inode can race with the kernel reusing its
@@ -1235,6 +1243,16 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 		}
 		return previous
 	}
+	// The file can have been replaced again before the refresh. The watch that
+	// the hook put on the first replacement tells which file it was for.
+	if ev.Replaced != 0 && path != "" && previous != "" && path != previous {
+		if left, ok := s.previousWatches[id]; ok && left == currentWatchValue(previous) && left != currentWatchValue(path) {
+			if s.paths[id] == "" {
+				s.previousPaths[id] = previous // for the next rename
+			}
+			return previous
+		}
+	}
 	if path == "" {
 		path = previous
 	}
@@ -1272,7 +1290,7 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 			if s.paths[known] != path {
 				return "" // queued on the displaced inode
 			}
-		case overNext && id == p.old && ev.PID == p.pid && ev.UID == p.writer.UID && !ownerCrontabRename(path, ev.UID):
+		case overNext && id == p.old && ev.PID == p.pid && ev.UID == p.writer.UID && !ownerCrontabChange(path, ev.UID):
 			// A same-directory exchange can report its reverse hook on
 			// the provisional watch. Both events can also arrive late.
 			return path
