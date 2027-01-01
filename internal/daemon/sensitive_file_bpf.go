@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -800,16 +801,17 @@ func (s *sensitiveFileBPF) receive(writes sensitiveWrites, ev SensitiveFileEvent
 	}
 }
 
-// retire removes an obsolete mapping from both generations. A burst can
-// already be several renames ahead of the event being consumed.
-func (s *sensitiveFileBPF) retire(id fileid) {
-	path := s.paths[id]
-	if path == "" {
-		path = s.previousPaths[id]
+// Another path can use the same number in either inventory while its
+// rename is still queued. Retire only the name that was replaced.
+func (s *sensitiveFileBPF) retire(id fileid, path string) {
+	if cmp.Or(s.paths[id], s.previousPaths[id]) != path {
+		return
 	}
 	delete(s.paths, id)
-	delete(s.previousPaths, id)
-	if s.objs != nil && path != "" {
+	if s.previousPaths[id] == path {
+		delete(s.previousPaths, id)
+	}
+	if s.objs != nil {
 		if err := s.unwatchIfUnchanged(id, currentWatchValue(path)); err != nil {
 			csmlog.Warn("sensitive_file bpf: cannot retire watch", "err", err)
 		}
@@ -919,7 +921,7 @@ func (s *sensitiveFileBPF) resolveExchange(path string, p pendingRename, incomin
 func (s *sensitiveFileBPF) landBoth(path string, p pendingRename) {
 	delete(s.replaced, path)
 	s.recordRename(path, p)
-	s.retire(p.next)
+	s.retire(p.next, path)
 	s.paths[p.old] = path
 	s.recordRename(path, pendingRename{next: p.old, dir: p.dir, writer: *p.reverse})
 }
@@ -932,15 +934,24 @@ func (s *sensitiveFileBPF) landReplacement(path string, p pendingRename) {
 	}
 	if other != "" && other != path && sensitivePathMatchesFileID(other, p.old) {
 		s.paths[p.old] = other
-	} else if owner := s.paths[p.old]; owner == "" || owner == path {
-		s.retire(p.old)
+	} else {
+		s.retire(p.old, path)
 	}
-	s.paths[p.next] = path
+	// A later hook can already have given the replacement to another
+	// file while this rename was pending.
+	if other == "" || other == path || other == p.peer {
+		s.paths[p.next] = path
+	}
 	s.recordRename(path, p)
 }
 
 func (s *sensitiveFileBPF) recordRename(path string, p pendingRename) {
 	id, writer := p.next, p.writer
+	// After a swap the old inode belongs to the peer. A write already
+	// queued on it can still carry this name's watch.
+	if s.previousPaths[p.old] == path {
+		delete(s.previousPaths, p.old)
+	}
 	// A rename reported in the crontab's own directory passed the kernel's
 	// owner check. The replaced file can have had a second link.
 	if writer.PID != 0 && ownerCrontabChange(path, writer.UID) && p.dir != currentWatchValue(path).Dir {
@@ -952,7 +963,7 @@ func (s *sensitiveFileBPF) recordRename(path string, p pendingRename) {
 		if crontabTemp(path) && directCrontab(path) {
 			// A queued event can still name a login the refresh retired.
 			if s.paths[id] == path {
-				s.retire(id)
+				s.retire(id, path)
 			}
 		} else if _, err := s.watch(id, path); err != nil {
 			csmlog.Warn("sensitive_file bpf: cannot watch replacement", "err", err)
@@ -1219,14 +1230,33 @@ func (s *sensitiveFileBPF) reportWrite(ev SensitiveFileEvent, last checks.Sensit
 	return s.evaluateWrite(ev, last, settled, s.reportReplacement)
 }
 
+func (ev SensitiveFileEvent) watch() bpfprog.SensitiveFileWatchedFile {
+	return bpfprog.SensitiveFileWatchedFile{Dir: ev.Dir, Owner: ev.Owner}
+}
+
 // Compare watches only to distinguish competing names. A single name
 // survives changes to the directory, link target or number of links.
 func (ev SensitiveFileEvent) isAbout(path string) bool {
-	if path == "" || ev.Dir == 0 {
-		return path != ""
+	return path != "" && (ev.Dir == 0 || currentWatchValue(path) == ev.watch())
+}
+
+// A second event on the replacement proves the hook installed its watch.
+// The peer's own watch, or its removal by the owner, puts the refresh
+// after that hook. A pending swap would still have the copied watch.
+func (s *sensitiveFileBPF) peerReused(path string, p pendingRename, ev SensitiveFileEvent) bool {
+	if ev.Dir == 0 || s.objs == nil || s.previousPaths == nil || !ev.isAbout(path) {
+		return false
 	}
-	watch := currentWatchValue(path)
-	return watch.Dir == ev.Dir && watch.Owner == ev.Owner
+	peer := currentWatchValue(p.peer)
+	if peer == ev.watch() {
+		return false
+	}
+	watch, ok, err := s.lookupWatch(p.next)
+	if err != nil {
+		csmlog.Warn("sensitive_file bpf: cannot verify peer watch", "err", err)
+		return false
+	}
+	return !ok || watch == peer
 }
 
 // eventPath returns the watched path ev is about, or "". A renamed file takes
@@ -1241,38 +1271,46 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 	defer s.mu.Unlock()
 	path := s.paths[known]
 	previous := s.previousPaths[known]
-	if now := s.paths[id]; ev.Dir != 0 && ev.Replaced != 0 && path+previous != "" && !ev.isAbout(path) && !ev.isAbout(previous) && ev.isAbout(now) {
+	now := s.paths[id]
+	if ev.Dir != 0 && ev.Replaced != 0 && now != "" && (path != "" || previous != "") &&
+		!ev.isAbout(path) && !ev.isAbout(previous) && ev.isAbout(now) {
 		// The refresh has followed this rename already. The names of the
 		// replaced number are from other uses of it.
 		return now
 	}
-	if path != "" && previous != "" && path != previous {
-		if !ev.isAbout(previous) {
+	if previous != "" && path != previous {
+		if ev.Replaced != 0 && path != "" && now == previous {
+			// Both hooks in one directory can carry the first owner's
+			// watch. The opposite move confirms the swap even if a later
+			// replacement has already landed.
+			r := s.renames[path]
+			paired := s.previousPaths[id] == path || r != nil && r.file == known && r.latest.PID == ev.PID
+			watch := currentWatchValue(previous)
+			if paired && watch.Dir == ev.Dir ||
+				(ev.Dir == 0 || watch == ev.watch()) && sensitivePathMatchesFileID(previous, id) {
+				delete(s.previousPaths, known)
+				return previous
+			}
+		}
+		if path != "" && !ev.isAbout(previous) {
 			previous = ""
-		} else if !ev.isAbout(path) {
-			// Follow a queued rename in the old inventory only. The new
-			// inode's former name says nothing about the file it replaced.
+		} else if !ev.isAbout(path) && (path != "" || now != "" && now != previous) {
+			// Either number can already belong to another live file.
+			// Follow the queued rename in the old inventory only.
 			if ev.Replaced != 0 {
 				delete(s.previousPaths, known)
-				if s.paths[id] != previous {
+				if now != previous {
 					s.previousPaths[id] = previous
 				}
 			}
 			return previous
 		}
 	}
-	// A silent replacement can reuse the old number of a different file
-	// while that file's rename is queued. The inventory has already placed
-	// both watches. Attribute the event without moving either of them.
-	if ev.Replaced != 0 && path != "" && previous != "" && path != previous &&
-		s.paths[id] == previous && sensitivePathMatchesFileID(previous, id) {
-		return previous
-	}
 	if peer := s.previousPaths[id]; ev.Replaced != 0 && previous != "" && peer != "" && peer != previous &&
-		(path == peer && sensitivePathMatchesFileID(peer, known) || s.paths[id] == previous && sensitivePathMatchesFileID(previous, id)) {
+		(path == peer && sensitivePathMatchesFileID(peer, known) || now == previous && sensitivePathMatchesFileID(previous, id)) {
 		// The inventory already followed at least one side of the swap.
 		// The other may have moved on, with its event still queued.
-		if s.paths[id] == "" {
+		if now == "" {
 			s.paths[id] = previous
 		}
 		if path == "" {
@@ -1280,9 +1318,7 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 		}
 		return previous
 	}
-	if path == "" {
-		path = previous
-	}
+	path = cmp.Or(path, previous)
 	if path == "" {
 		return ""
 	}
@@ -1294,6 +1330,15 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 			atPeer = sensitivePathMatchesFileID(p.peer, known) || sensitivePathMatchesFileID(p.peer, id)
 		}
 		if atPeer {
+			if id != p.old && s.peerReused(path, p, ev) {
+				delete(s.replaced, path)
+				s.paths[known] = p.peer
+				s.recordRename(path, p)
+				if s.paths[id] != path {
+					s.previousPaths[id] = path
+				}
+				return path
+			}
 			if ev.Replaced == 0 {
 				return p.peer
 			}
@@ -1337,7 +1382,7 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 				if p.peer != "" && sensitivePathMatchesFileID(p.peer, p.next) {
 					s.paths[p.next] = p.peer
 				} else {
-					s.retire(p.next)
+					s.retire(p.next, path)
 				}
 			}
 		case overNext, !sensitivePathMatchesFileID(path, p.old):
@@ -1389,7 +1434,7 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 			// through the pending rename until the names settle.
 			p.peer = other
 			watch := currentWatchValue(other)
-			if s.replaced[other].next == known || watch.Owner == 0 && (ev.Dir == 0 || watch.Dir == ev.Dir) &&
+			if s.replaced[other].next == known || watch.Owner == 0 && (ev.Dir == 0 || watch == ev.watch()) &&
 				(sensitivePathMatchesFileID(other, id) || sensitivePathMatchesFileID(other, known)) {
 				s.replaced[path] = p
 				return path
@@ -1397,7 +1442,7 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 		}
 		s.replaced[path] = p
 	} else {
-		s.retire(known)
+		s.retire(known, path)
 	}
 	s.paths[id] = path
 	return path

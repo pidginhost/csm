@@ -2009,7 +2009,7 @@ CSM processes queued writes before a refresh. If a live finding has been deliver
 
 When several replacements affect the same path, CSM reports the most severe change with the process that made it. For example, a non-root process that undoes a control panel account update raises a Critical alert. A scheduled check covers only the content it read. Separate permission changes remain visible even when the bytes stay the same.
 
-CSM also reports a replacement that undoes its own restore. If two watched files trade places, CSM tracks the writer and severity of later changes separately for each path. A delayed process report can raise the severity of an earlier alert for the same version.
+CSM also reports a replacement that undoes its own restore. When watched files trade places or replacements overlap a refresh, CSM tracks the writer and severity separately for each path. A delayed process report can raise the severity of an earlier alert for the same version.
 
 #### A file written in many steps
 
