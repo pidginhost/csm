@@ -167,7 +167,7 @@ func pamChangeProfile(path string, data, installed []byte, enable, dryRun bool) 
 			return false, nil
 		}
 	}
-	if _, err := os.Stat(pamAuthUpdatePath); err != nil {
+	if _, err = os.Stat(pamAuthUpdatePath); err != nil {
 		return false, err
 	}
 	if dryRun {
@@ -186,7 +186,7 @@ func pamUpdateProfile(path string, data, base, expected, installed []byte, enabl
 		return err
 	}
 	defer func() { _ = dir.Close() }()
-	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("locking the PAM directory: %w", err)
 	}
 	current, err := os.ReadFile(path) // #nosec G304 -- fixed shared auth stack.
@@ -196,7 +196,7 @@ func pamUpdateProfile(path string, data, base, expected, installed []byte, enabl
 	if !bytes.Equal(current, data) {
 		return fmt.Errorf("%s changed during update", path)
 	}
-	if err := pamCheckProfile(installed); err != nil {
+	if err = pamCheckProfile(installed); err != nil {
 		return err
 	}
 
