@@ -349,6 +349,7 @@ func testDeclarations(t *testing.T) map[string]struct{ file, constraint string }
 // must live behind the yara build constraint under their own names so they
 // are never silently compiled out under a shared name.
 func TestAttributionEvidenceTestsExist(t *testing.T) {
+	parallelWithoutCoverage(t)
 	declared := testDeclarations(t)
 	for name, ev := range attributionEvidence {
 		if strings.HasPrefix(ev, "gap:") {

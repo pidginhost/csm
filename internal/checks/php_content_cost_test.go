@@ -62,6 +62,7 @@ func TestPHPContentAnalysisCostIsBounded(t *testing.T) {
 
 // Past the scan budget the detectors must report more, never less.
 func TestPHPContentFloodHidesNothing(t *testing.T) {
+	parallelWithoutCoverage(t)
 	size := phpContentFloodSize()
 	flood := func(shape string) string { return strings.Repeat(shape, size/len(shape)) }
 	nested := func(open, inner string) string {

@@ -376,6 +376,7 @@ type addressProducer struct {
 // evidencePolicy or listed in notAddressEvidence, so a new address-bearing
 // check cannot silently fall outside the response policy.
 func TestAddressProducersAreClassified(t *testing.T) {
+	parallelWithoutCoverage(t)
 	producers, unresolved, restored := scanAddressProducersReviewed(t, repoRootFromSource(t), reviewedEvidenceRestores)
 	for key, restore := range reviewedEvidenceRestores {
 		if strings.TrimSpace(restore.reason) == "" {

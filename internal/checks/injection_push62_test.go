@@ -135,9 +135,10 @@ func analyzePHPString(t *testing.T, content string) phpAnalysisResult {
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	old := osFS
-	osFS = realOS{}
-	t.Cleanup(func() { osFS = old })
+	// Parallel tests share osFS, so this must not replace it.
+	if _, ok := osFS.(realOS); !ok {
+		t.Fatal("osFS is mocked; the sample is a real file")
+	}
 	return analyzePHPContent(path)
 }
 

@@ -113,6 +113,7 @@ var stampSites = map[string]string{
 // building function must name the mechanism that stamps it, so a new path
 // that would reach admission without an observation fails here first.
 func TestPublishedFindingsNameTheirStamp(t *testing.T) {
+	parallelWithoutCoverage(t)
 	published := map[string]bool{}
 	for _, p := range checkpolicy.ProducerTable() {
 		for _, check := range p.Spec.Checks {
