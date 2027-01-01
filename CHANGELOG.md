@@ -18,6 +18,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - `csm action undo <id>` reverses a firewall change if nothing about its target changed since; `csm actions` shows the IDs.
 - Backups and store exports now keep the history of firewall changes.
 - After a crash, CSM tells you whether an interrupted firewall change took effect.
+- `csm doctor` warns when the PAM hook makes the server refuse correct passwords, or could after a system update.
 
 ### Changed
 
@@ -67,6 +68,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - During short GeoIP interruptions, CSM no longer attributes webmail sends to a previous login or automatically blocks possible CDN edges.
 - CSM no longer reports valid nginx configurations with empty map keys or empty MIME types as malformed.
 - CSM no longer sends a critical alert every minute when two detections block the same address within seconds.
+- On Debian and Ubuntu, system updates no longer break cron jobs and password logins on servers with the PAM hook. Run `csm pam install` once.
 
 ### Security
 

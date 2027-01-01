@@ -117,6 +117,7 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 	report.Checks = append(report.Checks, doctorModSec(cfg)...)
 	report.Checks = append(report.Checks, advisoryDoctorCheck(cfg, time.Now()))
 	report.Checks = append(report.Checks, smtpRelayDoctorCheck(cfg, doctorProbeSMTPRelay)...)
+	report.Checks = append(report.Checks, pamHookDoctorChecks(pamSharedAuthStacks)...)
 
 	// 2. Daemon reachable
 	resp, err := readStatus()
