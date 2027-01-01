@@ -296,7 +296,7 @@ func startPlacementFID(_ context.Context, fm *FileMonitor) (*placementFID, error
 // the marked mounts (a High each).
 func (p *placementFID) reportCoverage(all, skipped []mountEntry) {
 	unmarkable := p.fm.reportUnmarkablePlacementRoots(all, skipped, p.roots)
-	uncovered := p.fm.reportUncoveredPlacementRoots(all, append(p.markedMounts(all), skipped...), p.roots)
+	uncovered := p.fm.reportUncoveredPlacementRoots(all, append(p.markedMounts(all), skipped...), p.roots, nil)
 	bpf.SetUncovered("placement", append(unmarkable, uncovered...))
 }
 
@@ -483,6 +483,9 @@ func (p *placementFID) dispatch(buf []byte, now time.Time) {
 			p.unresolved.Lose(now, 1)
 			continue
 		}
+		// A bind of a site below its own watch root shows the entry twice. A
+		// file swapped in between the two lookups is another entry.
+		var routed []placementEvent
 		for _, m := range mounts {
 			ev, ok, err := p.resolve(rec, m, now)
 			if err != nil {
@@ -495,7 +498,8 @@ func (p *placementFID) dispatch(buf []byte, now time.Time) {
 				})
 				continue
 			}
-			if ok {
+			if ok && !slices.Contains(routed, ev) {
+				routed = append(routed, ev)
 				p.route(ev, now)
 			}
 		}

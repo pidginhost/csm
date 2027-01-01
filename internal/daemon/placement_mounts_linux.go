@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
 	csmlog "github.com/pidginhost/csm/internal/log"
 )
 
@@ -25,6 +26,7 @@ type mountEntry struct {
 	Dev        uint64
 	Root       string
 	MountPoint string
+	hidden     bool // covered by another mount, so no path reaches it
 }
 
 func readMountinfo() ([]mountEntry, error) {
@@ -36,8 +38,11 @@ func readMountinfo() ([]mountEntry, error) {
 	return parseMountinfo(f)
 }
 
+type mountLink struct{ id, parent string }
+
 func parseMountinfo(r io.Reader) ([]mountEntry, error) {
 	var mounts []mountEntry
+	var links []mountLink
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -64,8 +69,51 @@ func parseMountinfo(r io.Reader) ([]mountEntry, error) {
 			Root:       unescapeMountinfo(fields[3]),
 			MountPoint: unescapeMountinfo(fields[4]),
 		})
+		links = append(links, mountLink{fields[0], fields[1]})
 	}
+	markHiddenMounts(mounts, links)
 	return mounts, sc.Err()
+}
+
+// Mountinfo includes mounts covered by later binds. Two mounts attached to
+// the same parent at /home and /home/site cannot both be reached: the walk
+// crosses the first before it gets to the second. A reachable site mount
+// would have the /home mount as its parent.
+func markHiddenMounts(mounts []mountEntry, links []mountLink) {
+	type attachment struct{ parent, point string }
+	at := make(map[attachment]bool, len(mounts))
+	children := make(map[string][]int)
+	for i, link := range links {
+		if link.id != link.parent {
+			at[attachment{link.parent, mounts[i].MountPoint}] = true
+			children[link.parent] = append(children[link.parent], i)
+		}
+	}
+	var hidden []int
+	for i, link := range links {
+		for dir := mounts[i].MountPoint; dir != "/" && dir != "."; {
+			dir = filepath.Dir(dir)
+			if at[attachment{link.parent, dir}] {
+				hidden = append(hidden, i)
+				break
+			}
+		}
+	}
+	for len(hidden) > 0 {
+		i := hidden[0]
+		hidden = hidden[1:]
+		if !mounts[i].hidden {
+			mounts[i].hidden = true
+			hidden = append(hidden, children[links[i].id]...)
+		}
+	}
+	// At one mount point the top mount is a child of the lower one.
+	// Its own children stay visible regardless of the order of the rows.
+	for i, link := range links {
+		if at[attachment{link.id, mounts[i].MountPoint}] {
+			mounts[i].hidden = true
+		}
+	}
 }
 
 // unescapeMountinfo reverses the kernel's octal escaping of space, tab,
@@ -148,12 +196,12 @@ func placementVisibleMount(all []mountEntry, root watchRootMark) int {
 	return best
 }
 
-// visibleMount returns the index of the mount that shows path: the deepest
-// mount point above it, the later of two at one point being on top.
+// visibleMount returns the index of the mount that shows path: the one that
+// is not covered with the deepest mount point above it.
 func visibleMount(all []mountEntry, path string) int {
 	best := -1
 	for i, m := range all {
-		if pathWithin(path, m.MountPoint) && (best < 0 || len(m.MountPoint) >= len(all[best].MountPoint)) {
+		if !m.hidden && pathWithin(path, m.MountPoint) && (best < 0 || len(m.MountPoint) >= len(all[best].MountPoint)) {
 			best = i
 		}
 	}
@@ -284,21 +332,38 @@ func (fm *FileMonitor) reportUnresolvedOnDevice(dev uint64, details func() strin
 	}, "dev "+device)
 }
 
-// reportUncoveredPlacementRoots names and returns roots that the running
-// backend's mounts, through which it turns events into paths, do not show.
-func (fm *FileMonitor) reportUncoveredPlacementRoots(all, mounts []mountEntry, roots []watchRootMark) []string {
+// reportUncoveredPlacementRoots names and returns roots the running backend
+// cannot see: its mounts, through which it turns events into paths, do not
+// show them, or reaches, if set, says it cannot follow names that far.
+func (fm *FileMonitor) reportUncoveredPlacementRoots(all, mounts []mountEntry, roots []watchRootMark, reaches func(mountEntry, string) bool) []string {
 	var uncovered []string
 	for _, r := range roots {
-		if i := visibleMount(all, r.path); i >= 0 && slices.Contains(mounts, all[i]) {
-			continue
+		reason := "Realtime protection resolves placements on this filesystem through a mount that does not show this watch root, so it cannot match them to this location."
+		if i := placementVisibleMount(all, r); i >= 0 && slices.Contains(mounts, all[i]) {
+			if reaches == nil || reaches(all[i], r.path) {
+				continue
+			}
+			reason = "On its filesystem this watch root is deeper or longer than realtime protection follows."
 		}
 		uncovered = append(uncovered, r.path)
-		csmlog.Warn("placement: watch root is not visible through the placement mounts", "root", r.path, "device", deviceName(r.device))
+		path := checks.EscapeSiteText(r.path)
+		csmlog.Warn("placement: watch root is uncovered", "root", path, "device", deviceName(r.device), "reason", reason)
 		fm.sendAlert(alert.High, placementUnresolvedCheck,
-			fmt.Sprintf("Realtime protection cannot see files moved or linked into %s (device %s)", r.path, deviceName(r.device)),
-			"Realtime protection resolves placements on this filesystem through a mount that does not show this watch root, so it cannot match them to this location. The deep scan covers them.")
+			fmt.Sprintf("Realtime protection cannot see files moved or linked into %s (device %s)", path, deviceName(r.device)),
+			reason+" The deep scan covers them.")
 	}
 	return uncovered
+}
+
+// placementWalkReaches reports whether the BPF walk can name an entry directly
+// under root. It climbs to the superblock root, past the source of a bind, and
+// needs room for a full name before it reads each one.
+func placementWalkReaches(m mountEntry, root string) bool {
+	const maxDepth = 64                // PLACEMENT_MAX_DEPTH in _placement.bpf.c
+	const nameSize = unix.NAME_MAX + 1 // PLACEMENT_NAME_MAX
+	child := filepath.Join(m.Root, strings.TrimPrefix(root, m.MountPoint), "x")
+	_, belowTop, _ := strings.Cut(child[1:], "/")
+	return strings.Count(child, "/") <= maxDepth && len(belowTop)+1 <= placementEventPathSize-nameSize
 }
 
 // reportUnmarkablePlacementRoots raises one Warning per start for the roots
@@ -314,14 +379,15 @@ func (fm *FileMonitor) reportUnmarkablePlacementRoots(all, skipped []mountEntry,
 	if len(roots) == 0 {
 		return nil
 	}
-	csmlog.Warn("placement: kernel cannot watch these roots for moved or linked files", "roots", strings.Join(roots, ", "))
+	names := checks.EscapeSiteText(strings.Join(roots, ", "))
+	csmlog.Warn("placement: kernel cannot watch these roots for moved or linked files", "roots", names)
 	noun := "watch roots"
 	if len(roots) == 1 {
 		noun = "watch root"
 	}
 	fm.sendAlert(alert.Warning, placementUnresolvedCheck,
 		fmt.Sprintf("Realtime protection cannot see files moved or linked into %d %s on this kernel", len(roots), noun),
-		fmt.Sprintf("This kernel cannot report renames and hard links on the filesystems of: %s. Files moved or linked there are checked by the deep scan.", strings.Join(roots, ", ")))
+		fmt.Sprintf("This kernel cannot report renames and hard links on the filesystems of: %s. Files moved or linked there are checked by the deep scan.", names))
 	return roots
 }
 

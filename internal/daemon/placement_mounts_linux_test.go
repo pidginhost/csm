@@ -78,7 +78,7 @@ func TestPlacementCoversRootsTheUnitBindsOverThemselves(t *testing.T) {
 	if want := []mountEntry{all[1], all[3], all[2], all[4]}; !slices.Equal(mounts, want) {
 		t.Fatalf("placement mounts %+v, want each root's own mount %+v", mounts, want)
 	}
-	if uncovered := fm.reportUncoveredPlacementRoots(all, mounts, roots); len(uncovered) != 0 {
+	if uncovered := fm.reportUncoveredPlacementRoots(all, mounts, roots, nil); len(uncovered) != 0 {
 		t.Errorf("uncovered roots %v, want none", uncovered)
 	}
 	if found := unresolvedPlacementFindings(t, alerts); len(found) != 0 {
@@ -279,7 +279,7 @@ func TestUncoveredPlacementRootsRaiseFindings(t *testing.T) {
 		{path: "/home", device: home},
 		{path: "/srv/bound", device: bound},
 	}
-	uncovered := fm.reportUncoveredPlacementRoots([]mountEntry{{Dev: home, Root: "/", MountPoint: "/home"}}, []mountEntry{{Dev: home, Root: "/", MountPoint: "/home"}}, fm.watchRoots)
+	uncovered := fm.reportUncoveredPlacementRoots([]mountEntry{{Dev: home, Root: "/", MountPoint: "/home"}}, []mountEntry{{Dev: home, Root: "/", MountPoint: "/home"}}, fm.watchRoots, nil)
 	if want := []string{"/srv/bound"}; !slices.Equal(uncovered, want) {
 		t.Errorf("uncovered roots %v, want %v", uncovered, want)
 	}
@@ -327,7 +327,7 @@ func TestPlacementCoversABindBesideTheWholeMount(t *testing.T) {
 		if !slices.Equal(mounts, all) {
 			t.Errorf("placement mounts %+v, want both %+v", mounts, all)
 		}
-		fm.reportUncoveredPlacementRoots(all, mounts, roots)
+		fm.reportUncoveredPlacementRoots(all, mounts, roots, nil)
 		if found := unresolvedPlacementFindings(t, alerts); len(found) != 0 {
 			t.Errorf("bind reported uncovered: %+v", found)
 		}
@@ -346,7 +346,7 @@ func TestUncoveredPlacementRootBesideSubtreeAnchor(t *testing.T) {
 		{Dev: dev, Root: "/x", MountPoint: "/srv/a"},
 		{Dev: dev, Root: "/y", MountPoint: "/srv/b"},
 	}
-	fm.reportUncoveredPlacementRoots(all, all[:1], fm.watchRoots)
+	fm.reportUncoveredPlacementRoots(all, all[:1], fm.watchRoots, nil)
 	found := unresolvedPlacementFindings(t, alerts)
 	if len(found) != 1 || !strings.Contains(found[0].Message, "/srv/b") {
 		t.Fatalf("findings %+v, want one for the root outside the anchor mount", found)
@@ -373,7 +373,7 @@ func TestPlacementSecureTmpBindIsCovered(t *testing.T) {
 	if want := all[1:]; !slices.Equal(mounts, want) {
 		t.Fatalf("placement mounts %+v, want %+v", mounts, want)
 	}
-	fm.reportUncoveredPlacementRoots(all, mounts, roots)
+	fm.reportUncoveredPlacementRoots(all, mounts, roots, nil)
 	if found := unresolvedPlacementFindings(t, alerts); len(found) != 0 {
 		t.Fatalf("second whole mount of the device reported uncovered: %+v", found)
 	}
@@ -390,7 +390,7 @@ func TestWholeMountAliasCannotStandInForWatchRoot(t *testing.T) {
 		{Dev: dev, Root: "/", MountPoint: "/home"},
 		{Dev: unix.Mkdev(8, 3), Root: "/", MountPoint: "/mnt/view/user"},
 	}
-	fm.reportUncoveredPlacementRoots(all, all[:1], []watchRootMark{{path: "/home/user", device: dev}})
+	fm.reportUncoveredPlacementRoots(all, all[:1], []watchRootMark{{path: "/home/user", device: dev}}, nil)
 	if found := unresolvedPlacementFindings(t, alerts); len(found) != 1 || !strings.Contains(found[0].Message, "/home/user") {
 		t.Fatalf("uncovered alias findings = %+v, want the watched location", found)
 	}
@@ -422,7 +422,7 @@ func TestBPFPlacementMountsFollowSymlinkWatchRoot(t *testing.T) {
 	if want := all[1:]; !slices.Equal(mounts, want) {
 		t.Fatalf("placement mounts %+v, want %+v", mounts, want)
 	}
-	fm.reportUncoveredPlacementRoots(all, mounts, roots)
+	fm.reportUncoveredPlacementRoots(all, mounts, roots, nil)
 	if found := unresolvedPlacementFindings(t, alerts); len(found) != 0 {
 		t.Fatalf("symlinked watch root reported uncovered: %+v", found)
 	}
@@ -432,5 +432,127 @@ func TestBPFPlacementMountsFollowSymlinkWatchRoot(t *testing.T) {
 	missing := []watchRootMark{{path: filepath.Join(parent, "missing")}}
 	if _, _, err := bpfPlacementMounts(all, missing); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unresolvable watch root error = %v, want not-exist", err)
+	}
+}
+
+// A watch root whose recorded device was hidden by another filesystem is not
+// covered just because a second watch root uses that other filesystem.
+func TestUncoveredPlacementRootsChecksRecordedDevice(t *testing.T) {
+	alerts := make(chan alert.Finding, 8)
+	fm := placementTestMonitor(alerts)
+	under, over := unix.Mkdev(8, 2), unix.Mkdev(8, 3)
+	all := []mountEntry{
+		{Dev: under, Root: "/", MountPoint: "/"},
+		{Dev: over, Root: "/", MountPoint: "/sites"},
+	}
+	roots := []watchRootMark{
+		{path: "/sites/site", device: under},
+		{path: "/sites/other", device: over},
+	}
+	mounts := placementMounts(all, roots)
+	uncovered := fm.reportUncoveredPlacementRoots(all, mounts, roots, nil)
+	if want := []string{"/sites/site"}; !slices.Equal(uncovered, want) {
+		t.Fatalf("uncovered roots %v, want %v", uncovered, want)
+	}
+	if found := unresolvedPlacementFindings(t, alerts); len(found) != 1 || !strings.Contains(found[0].Message, "/sites/site") {
+		t.Fatalf("findings %+v, want one for /sites/site", found)
+	}
+}
+
+// Mountinfo lists covered mounts too, in an order that says nothing about
+// which is on top. Only the parent IDs do.
+func TestPlacementPicksReachableMounts(t *testing.T) {
+	const info = `22 1 8:2 / / rw - ext4 /dev/root rw
+31 22 8:2 /old /home/site rw - ext4 /dev/root rw
+32 31 8:3 / /home/site/shop rw - ext4 /dev/data rw
+40 22 8:2 /home /home rw - ext4 /dev/root rw
+42 41 8:2 /blog /home/blog rw - ext4 /dev/root rw
+41 40 8:2 /old-blog /home/blog rw - ext4 /dev/root rw
+`
+	all, err := parseMountinfo(strings.NewReader(info))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := unix.Mkdev(8, 2)
+	roots := []watchRootMark{
+		{path: "/home", device: dev},
+		{path: "/home/site/shop", device: dev, discovered: true},
+		{path: "/home/blog", device: dev, discovered: true},
+	}
+	mounts := placementMounts(all, roots)
+	for _, tc := range []struct {
+		names []string
+		want  []string
+	}{
+		{[]string{"x.php", "shop", "site", "home"}, []string{"/home/site/shop/x.php"}},
+		{[]string{"x.php", "blog"}, []string{"/home/blog/x.php"}},
+		{[]string{"x.php", "old"}, nil},
+		{[]string{"x.php", "old-blog"}, nil},
+	} {
+		if got := resolvePlacementPaths(dev, tc.names, mounts); !slices.Equal(got, tc.want) {
+			t.Errorf("%q resolved to %q, want %q", tc.names, got, tc.want)
+		}
+	}
+}
+
+// A mount below a watch root can go away while CSM runs. What was under it
+// is visible again, so its placements must still resolve.
+func TestPlacementUnderCoveredDirectoryStillResolves(t *testing.T) {
+	dev := unix.Mkdev(8, 2)
+	all, err := parseMountinfo(strings.NewReader("22 1 8:2 / / rw - ext4 a rw\n40 22 8:2 /home /home rw - ext4 a rw\n41 40 0:50 / /home/cache rw - tmpfs b rw\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mounts := placementMounts(all, []watchRootMark{{path: "/home", device: dev}})
+	if got := resolvePlacementPaths(dev, []string{"x.php", "cache", "home"}, mounts); !slices.Equal(got, []string{"/home/cache/x.php"}) {
+		t.Errorf("resolved to %q, want the name under the covered directory", got)
+	}
+}
+
+func TestPlacementReportsRootsBeyondTheKernelWalk(t *testing.T) {
+	dev := unix.Mkdev(8, 2)
+	// Before reading the last component the walk needs 256 bytes left.
+	// A one-byte leaf takes two bytes, including its terminating NUL.
+	long := "/a" + strings.Repeat("/"+strings.Repeat("b", 255), 14) + "/" + strings.Repeat("c", 253)
+	for _, tc := range []struct {
+		name, source, below string
+		fits                bool
+	}{
+		{"last level", strings.Repeat("/d", 63), "", true},
+		{"too deep", strings.Repeat("/d", 64), "", false},
+		{"nested site", strings.Repeat("/d", 63), "/site", false},
+		{"last byte", long, "", true},
+		{"too long", long + "c", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			alerts := make(chan alert.Finding, 8)
+			fm := placementTestMonitor(alerts)
+			all := []mountEntry{{Dev: dev, Root: tc.source, MountPoint: "/home"}}
+			roots := []watchRootMark{{path: "/home" + tc.below, device: dev, discovered: true}}
+			var want []string
+			if !tc.fits {
+				want = []string{roots[0].path}
+			}
+			got := fm.reportUncoveredPlacementRoots(all, placementMounts(all, roots), roots, placementWalkReaches)
+			if !slices.Equal(got, want) {
+				t.Errorf("uncovered %v, want %v", got, want)
+			}
+			if found := unresolvedPlacementFindings(t, alerts); len(found) != len(want) {
+				t.Errorf("findings %+v, want %d", found, len(want))
+			} else if len(found) == 1 && !strings.Contains(found[0].Details, "deep") {
+				t.Errorf("finding does not give the reason: %+v", found[0])
+			}
+		})
+	}
+}
+
+// Discovered site paths hold names an account picked.
+func TestUncoveredPlacementRootIsEscaped(t *testing.T) {
+	alerts := make(chan alert.Finding, 8)
+	fm := placementTestMonitor(alerts)
+	fm.reportUncoveredPlacementRoots(nil, nil, []watchRootMark{{path: "/home/a\x1b[2Jb", device: 1, discovered: true}}, nil)
+	found := unresolvedPlacementFindings(t, alerts)
+	if len(found) != 1 || strings.Contains(found[0].Message, "\x1b") || !strings.Contains(found[0].Message, `\x1b[2J`) {
+		t.Errorf("findings %+v, want the control character escaped", found)
 	}
 }

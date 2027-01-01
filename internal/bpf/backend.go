@@ -136,10 +136,13 @@ func SetUncovered(feature string, roots []string) {
 	uncovered[feature] = slices.Clone(roots)
 }
 
-// Uncovered returns a copy of every list SetUncovered holds.
+// Uncovered returns a copy of every list SetUncovered holds, nil if none.
 func Uncovered() map[string][]string {
 	activeMu.RLock()
 	defer activeMu.RUnlock()
+	if len(uncovered) == 0 {
+		return nil
+	}
 	out := maps.Clone(uncovered)
 	for feature, roots := range out {
 		out[feature] = slices.Clone(roots)

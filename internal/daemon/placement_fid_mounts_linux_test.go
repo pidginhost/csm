@@ -275,3 +275,83 @@ func TestFIDWithNoMarkableRootLacksSupport(t *testing.T) {
 		t.Fatalf("EPERM mark: %v, want a plain failure", err)
 	}
 }
+
+// A bind of a configured site over itself below /home shares /home's
+// filesystem and spells the same path; one fanotify record must route it once.
+func TestFIDDeduplicatesSamePathAcrossNestedBindMounts(t *testing.T) {
+	fm := placementTestMonitor(make(chan alert.Finding, 16))
+	home := t.TempDir()
+	site := filepath.Join(home, "shop", "htdocs")
+	if err := os.MkdirAll(site, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dev, err := statDevice(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fm.watchRoots = []watchRootMark{
+		{path: home, device: dev},
+		{path: site, device: dev, discovered: true},
+	}
+	all := []mountEntry{
+		{Dev: dev, Root: "/home", MountPoint: home},
+		{Dev: dev, Root: "/home/shop/htdocs", MountPoint: site},
+	}
+	p := newPlacementFID(fm, -1, make(map[unix.Fsid][]fidMount))
+	t.Cleanup(p.close)
+	if _, err = p.markFilesystemsWith(all, func(int, uint, uint64, int, string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	siteFD, err := unix.Open(site, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(siteFD) })
+	p.openDir = func(int, unix.FileHandle, int) (int, error) { return unix.Dup(siteFD) }
+	placed := filepath.Join(site, "placed.php")
+	if err = os.WriteFile(placed, []byte("<?php echo 1;"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var fs unix.Statfs_t
+	if err = unix.Statfs(home, &fs); err != nil {
+		t.Fatal(err)
+	}
+	body := dfidNameBody(8, make([]byte, 8), "placed.php")
+	binary.NativeEndian.PutUint32(body[:4], uint32(fs.Fsid.Val[0]))  // #nosec G115 -- preserve the fsid bit pattern
+	binary.NativeEndian.PutUint32(body[4:8], uint32(fs.Fsid.Val[1])) // #nosec G115 -- preserve the fsid bit pattern
+	record := fidEventRecord(unix.FAN_MOVED_TO, fidInfoRecord(unix.FAN_EVENT_INFO_TYPE_DFID_NAME, body))
+	p.dispatch(record, time.Now())
+	got := routedPlacements(p)
+	if len(got) != 1 || got[0].Path != placed {
+		t.Fatalf("routed %+v, want %s once", got, placed)
+	}
+
+	// A replacement between the two lookups makes the first identity
+	// unverifiable. The second must still reach analysis.
+	replacement := filepath.Join(site, "next")
+	if err = os.WriteFile(replacement, []byte("<?php echo 2;"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := placementOf(t, replacement, 77)
+	lookups := 0
+	p.openDir = func(int, unix.FileHandle, int) (int, error) {
+		lookups++
+		if lookups == 2 {
+			if err := os.Rename(replacement, placed); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return unix.Dup(siteFD)
+	}
+	p.dispatch(record, time.Now())
+	replayed := routedPlacements(p)
+	if len(replayed) != 2 || replayed[0].Ino != got[0].Ino || replayed[1].Ino != want.Ino {
+		t.Fatalf("routed %+v, want both identities at %s", replayed, placed)
+	}
+	for _, ev := range replayed {
+		p.handle(ev)
+	}
+	if queued := queuedPlacements(t, fm); len(queued) != 1 || queued[0].path != placed {
+		t.Fatalf("queued %+v, want only the replacement at %s", queued, placed)
+	}
+}

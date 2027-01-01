@@ -80,7 +80,7 @@ func startPlacementBPF(_ context.Context, fm *FileMonitor) (*placementBPF, error
 	p.source = reader
 	// Only the backend that runs reports roots it cannot see; a failed
 	// start falls back to one that may see them.
-	bpf.SetUncovered("placement", fm.reportUncoveredPlacementRoots(all, mounts, roots))
+	bpf.SetUncovered("placement", fm.reportUncoveredPlacementRoots(all, mounts, roots, placementWalkReaches))
 	return p, nil
 }
 
