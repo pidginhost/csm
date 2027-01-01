@@ -472,8 +472,9 @@ func TestPHPRequestCodeRequestPassedOnOrWritten(t *testing.T) {
 }
 
 // The scan reads files that any account can write, so no text may break it.
+// Keep it serial. The YARA check calls phar.Metadata, which sets a deadline
+// from the mutable phar.SplitTimeout.
 func TestPHPRequestScansSurviveBrokenCode(t *testing.T) {
-	parallelWithoutCoverage(t)
 	// Short snippets rarely reach YARA's PHP checks on their own.
 	prefix := strings.Repeat("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-", 8)
 	tokens := []string{

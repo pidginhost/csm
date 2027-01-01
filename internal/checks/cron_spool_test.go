@@ -38,9 +38,9 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// parallelWithoutCoverage is for slow tests that change no package state and
-// measure no time. Go runs them together after the package's other tests. The
-// coverage counters are shared, so there they are faster one at a time.
+// Use parallelWithoutCoverage only if the test and its helpers avoid mutable
+// package state and timing assertions. Shared coverage counters make these
+// tests faster one at a time.
 func parallelWithoutCoverage(t *testing.T) {
 	t.Helper()
 	if testing.CoverMode() == "" {

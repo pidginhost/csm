@@ -139,7 +139,7 @@ The race run exercises full inputs and deadlines. Under coverage, the JavaScript
 
 Run `make test-full` to exercise the full inputs, limits, deadlines and route combinations without coverage.
 
-Most tests in `internal/checks` replace package state, so they run one at a time. A slow test there that changes no package state and measures no time calls `parallelWithoutCoverage`. Go runs those tests together after all the others. Keep timing tests out of that group.
+In `internal/checks`, use `parallelWithoutCoverage` only for slow tests that neither depend on mutable package state nor measure elapsed time. Check their helpers too. Without coverage, Go runs these tests together after the serial tests. With coverage, they stay serial because shared atomic counters slow parallel runs.
 
 Scratch folders and source inventories:
 

@@ -135,11 +135,29 @@ func analyzePHPString(t *testing.T, content string) phpAnalysisResult {
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	// Parallel tests share osFS, so this must not replace it.
-	if _, ok := osFS.(realOS); !ok {
-		t.Fatal("osFS is mocked; the sample is a real file")
+	// Parallel samples must neither use nor replace the package's osFS.
+	f, err := realOS{}.Open(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return analyzePHPContent(path)
+	defer f.Close()
+	got := analyzePHPContentReaderAt(path, f, int64(len(content)))
+	if !got.readOK {
+		t.Fatal("could not read the complete PHP sample")
+	}
+	return got
+}
+
+func TestAnalyzePHPStringWithMockOS(t *testing.T) {
+	mock := &mockOS{}
+	withMockOS(t, mock)
+	got := analyzePHPString(t, "<?php echo 1;")
+	if !got.readOK || got.empty || got.severity >= 0 {
+		t.Fatalf("sample: readOK=%t, empty=%t, severity=%v", got.readOK, got.empty, got.severity)
+	}
+	if osFS != mock {
+		t.Fatal("analyzing a sample replaced the filesystem mock")
+	}
 }
 
 func TestAnalyzePHPContentEvalVariableCallee(t *testing.T) {
