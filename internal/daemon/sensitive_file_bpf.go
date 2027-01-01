@@ -104,7 +104,7 @@ type pendingRename struct {
 	old, next fileid
 	pid       uint32 // preserved even for CSM
 	displaced bool   // neither inode was at the path at the first event
-	peer      string // displaced name that only a reverse hook can confirm
+	peer      string // other watched name of next before the rename
 	writer    checks.SensitiveWriter
 	reverse   *checks.SensitiveWriter
 }
@@ -249,8 +249,7 @@ func selectWatchTarget(hooked map[fileid]string, id fileid, path string, direct 
 	}
 }
 
-// An exchange leaves the other file under the crontab's name, and that one does
-// not belong to the crontab's owner.
+// The owner's next crontab can take a number the rename freed.
 func holdsOwnersCrontab(path string) bool {
 	var st syscall.Stat_t
 	return syscall.Lstat(path, &st) == nil && singleRegularFile(&st) && st.Uid != 0 && st.Uid == crontabOwnerUID(path)
@@ -873,6 +872,17 @@ func (s *sensitiveFileBPF) resolveExchange(path string, p pendingRename, incomin
 	other := s.paths[p.next]
 	peer, ok := s.replaced[other]
 	if !ok || other == path || peer.old != p.next || peer.next != p.old {
+		// The first hook can leave both watches with the crontab's
+		// owner. Recheck the system file without consuming a later hook.
+		if s.objs != nil && other != "" && other == p.peer && sensitivePathMatchesFileID(other, p.old) {
+			watch, _, err := s.lookupWatch(p.old)
+			if err == nil && watch.Owner != 0 && crontabOwnerUID(other) == 0 {
+				_, err = s.watch(p.old, other)
+			}
+			if err != nil {
+				csmlog.Warn("sensitive_file bpf: cannot verify exchange watch", "err", err)
+			}
+		}
 		return false
 	}
 	// An original still in place suggests a failed exchange, unless a
@@ -901,7 +911,11 @@ func (s *sensitiveFileBPF) landBoth(path string, p pendingRename) {
 
 func (s *sensitiveFileBPF) landReplacement(path string, p pendingRename) {
 	delete(s.replaced, path)
-	if other := s.paths[p.next]; other != "" && other != path && sensitivePathMatchesFileID(other, p.old) {
+	other := s.paths[p.next]
+	if other == path && p.peer != "" && !holdsOwnersCrontab(p.peer) {
+		other = p.peer
+	}
+	if other != "" && other != path && sensitivePathMatchesFileID(other, p.old) {
 		s.paths[p.old] = other
 	} else if owner := s.paths[p.old]; owner == "" || owner == path {
 		s.retire(p.old)
@@ -1227,12 +1241,20 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 	if path == "" {
 		return ""
 	}
-	// Both sides of an exchange can be gone before either hook arrives.
-	// Only its matching reverse hook belongs to the displaced name.
-	if p, ok := s.replaced[path]; ok && p.peer != "" && p.next == known && p.old == id &&
-		p.pid == ev.PID && p.writer.UID == ev.UID && !sensitivePathMatchesFileID(path, p.old) {
-		path = p.peer
-		s.paths[known] = path
+	if p, ok := s.replaced[path]; ok && p.peer != "" && p.next == known {
+		// Before the exchange lands, each file still has its original
+		// name. Afterwards only the matching reverse hook names the peer.
+		atPeer := p.old == id && p.pid == ev.PID && p.writer.UID == ev.UID
+		if sensitivePathMatchesFileID(path, p.old) {
+			atPeer = sensitivePathMatchesFileID(p.peer, known) || sensitivePathMatchesFileID(p.peer, id)
+		}
+		if atPeer {
+			if ev.Replaced == 0 {
+				return p.peer
+			}
+			path = p.peer
+			s.paths[known] = path
+		}
 	}
 	if p, ok := s.replaced[path]; ok && s.resolveExchange(path, p, id) {
 		path = s.paths[known]
@@ -1255,10 +1277,23 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 			// the provisional watch. Both events can also arrive late.
 			return path
 		case ev.Replaced != 0 && known == p.old:
+			// A replacement at the opposite name confirms an exchange
+			// even when only one direction reached us.
+			if p.peer != "" && id != p.next && sensitivePathMatchesFileID(path, p.next) &&
+				(sensitivePathMatchesFileID(p.peer, p.old) || sensitivePathMatchesFileID(p.peer, id)) {
+				s.paths[known] = p.peer
+				s.landReplacement(path, p)
+				path = p.peer
+				break
+			}
 			// A second rename over the original proves the first failed.
 			delete(s.replaced, path)
 			if p.next != id && s.paths[p.next] == path {
-				s.retire(p.next)
+				if p.peer != "" && sensitivePathMatchesFileID(p.peer, p.next) {
+					s.paths[p.next] = p.peer
+				} else {
+					s.retire(p.next)
+				}
 			}
 		case overNext, !sensitivePathMatchesFileID(path, p.old):
 			// A second rename over the intermediate file proves the first
@@ -1299,21 +1334,17 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 			s.replaced = map[string]pendingRename{}
 		}
 		p := pendingRename{old: known, next: id, pid: ev.PID, displaced: !atNext && !sensitivePathMatchesFileID(path, known)}
-		// Both directions of an exchange can arrive before either
-		// file moves. Keep both names until we can confirm the swap.
 		if peer {
-			swapped := sensitivePathMatchesFileID(other, id) || sensitivePathMatchesFileID(other, known)
-			// The owner's next crontab can take a number this rename freed.
-			if swapped && holdsOwnersCrontab(other) && !sensitivePathMatchesFileID(path, known) {
-				swapped = false
-			}
-			if swapped || s.replaced[other].next == known {
+			// An exchange can report only the system file's direction.
+			// Keep the crontab's name for a reverse hook but route later
+			// writes through the pending system file rename.
+			p.peer = other
+			mayBeSilent := crontabOwnerUID(other) != 0 && directCrontab(other)
+			if s.replaced[other].next == known || !mayBeSilent &&
+				(sensitivePathMatchesFileID(other, id) || sensitivePathMatchesFileID(other, known)) {
 				s.replaced[path] = p
 				return path
 			}
-			// A silent crontab replacement leaves its old number in paths.
-			// A new use of that number takes over subsequent writes.
-			p.peer = other
 		}
 		s.replaced[path] = p
 	} else {
