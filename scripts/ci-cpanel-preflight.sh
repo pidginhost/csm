@@ -32,6 +32,10 @@ if [[ -n "${CI_COMMIT_TAG:-}" ]] && [[ -z "$server" ]]; then
     echo "NOTICE: WHM plugin installation, mail integration, platform paths and upgrade behaviour are NOT validated by this pipeline" >&2
 fi
 if [[ -z "$server" ]] && [[ -z "$snapshot" ]]; then
+    if [[ "${INTEGRATION_CPANEL:-}" == 1 ]]; then
+        echo "ERROR: INTEGRATION_CPANEL=1 needs INTEGRATION_CPANEL_SERVER and INTEGRATION_CPANEL_SNAPSHOT" >&2
+        exit 1
+    fi
     exit 0
 fi
 if [[ -z "$server" ]] || [[ -z "$snapshot" ]]; then
@@ -45,6 +49,12 @@ fi
 if ! [[ "$snapshot" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
     echo "ERROR: INTEGRATION_CPANEL_SNAPSHOT must be a snapshot name" >&2
     exit 1
+fi
+# cPanel locks the licence after too many reboots, and every run restores and
+# boots the server. Spend that on releases and on runs that ask for it.
+if [[ -z "${CI_COMMIT_TAG:-}" ]] && [[ "${INTEGRATION_CPANEL:-}" != 1 ]]; then
+    echo "NOTICE: cPanel tests skipped; run the job with INTEGRATION_CPANEL=1 to include them" >&2
+    exit 0
 fi
 # The job deletes the servers it creates. The licensed test server is shared
 # and cannot be recreated on demand, so a cleanup mistake must not reach it.

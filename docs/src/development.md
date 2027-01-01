@@ -289,7 +289,7 @@ The integration stage does this:
 3. It starts the service, runs the integration test binary on each host, runs the PHP Shield test on the two disposable hosts, and merges the resulting profiles with `coverage.out` from `test:coverage`. Both default jobs must pass first.
 4. It verifies deletion of the two disposable hosts.
 
-The cloud integration job is manual on `main` and can omit cPanel. Version tags exercise the package upgrade, installer, WHM, mail watcher and forward guard on the restored server unless the release records a waiver.
+The cloud integration job is manual on `main` and skips cPanel unless started with `INTEGRATION_CPANEL=1`. Version tags exercise the package upgrade, installer, WHM, mail watcher and forward guard on the restored server unless the release records a waiver.
 
 `integration:fedora-rpm` installs and removes the amd64 RPM in a Fedora container with systemd offline. It runs with the amd64 package job when a branch differs from `main` in packaging, platform detection, the OS update check or the pipeline. On `main` and version tags it runs automatically and must pass before registry publication. The release summary also requires its report.
 

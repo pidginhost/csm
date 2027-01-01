@@ -7,11 +7,11 @@ The gate works like this:
 - `release-preflight` runs before builds.
 - Integration repeats the preflight before it touches any server.
 - On a tag, publication depends on integration succeeding. Package registry publication, repository publication and releases cannot proceed on a result that covers only AlmaLinux and Ubuntu, unless the missing cPanel coverage was acknowledged with a recorded reason.
-- Main-branch integration remains manual and may run without cPanel when no test server is configured.
+- Main-branch integration remains manual and skips cPanel unless you [ask for it](#running-the-cpanel-tests-on-main).
 
 ## The test server
 
-The cPanel licence is bound to one IPv4 address and allows one account, so the test server is a long-lived host, not a fresh server per run. Each run rolls it back to a clean snapshot instead. A rollback and boot takes about half a minute.
+The cPanel licence is bound to one IPv4 address and allows one account, so the test server is a long-lived host, not a fresh server per run. Each run that includes cPanel rolls it back to a clean snapshot instead. A rollback and boot takes about half a minute.
 
 Two protected GitLab variables point at it:
 
@@ -29,6 +29,16 @@ At the start of a run the job:
 3. Refreshes the cPanel licence and requires WHM to confirm that it is valid. A snapshot holds the licence file of the day it was taken, and that file expires within days. The job uses the [WHM licence status API](https://api.docs.cpanel.net/specifications/whm.openapi/license-management).
 
 The `cpanel-test-server` resource group keeps two integration jobs from using the server at once. A run leaves the server holding the candidate build until the next run restores it. Manual work on the server is lost at the next run; snapshot it first if it matters.
+
+## Running the cPanel tests on main
+
+cPanel locks a licence after too many reboots, and each run restores and boots the server. So only version tags always include the cPanel tests. AlmaLinux and Ubuntu are tested on every run.
+
+To include cPanel on `main`, open the manual `integration` job, add the variable `INTEGRATION_CPANEL` with the value `1`, and run it. Do this before a release, or after a change to the WHM plugin, mail integration, packaging or upgrades. Otherwise a cPanel-only defect shows up first on the release tag.
+
+A run without the cPanel tests says so in its log and records `cpanel_coverage: "absent"`.
+
+If the licence is locked, the job fails with "cPanel licence did not refresh". Ask cPanel customer service to unlock it. cPanel may want access to the server before it unlocks the same licence again.
 
 ## Releasing without cPanel coverage
 
