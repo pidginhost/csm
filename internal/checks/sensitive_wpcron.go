@@ -238,16 +238,32 @@ func suppressedAsManagedWPCron(path string, content []byte) bool {
 
 // IsOwnCrontab reports whether path is the crontab of the ordinary user uid.
 func IsOwnCrontab(path string, uid uint32) bool {
+	return uid != 0 && CrontabOwnerUID(path) == uid
+}
+
+// CrontabOwnerUID identifies the account named by a spool entry. The file
+// usually belongs to that account, but another writer can replace it.
+// Zero means the entry has no confirmed non-root owner.
+func CrontabOwnerUID(path string) uint32 {
 	owner, ok := cronSpoolOwner(path)
-	if !ok || uid == 0 {
-		return false
+	if !ok {
+		return 0
 	}
-	if LookupUser(uid) == owner {
-		return true
+	if _, accounts, current := defaultUIDCache.accounts(); current {
+		if uid, ok := accounts[owner]; ok {
+			return uid
+		}
 	}
-	// By name: users can share an ID.
+	// NSS can also supply logins that are absent from the local file.
 	u, err := user.Lookup(owner)
-	return err == nil && u.Uid == strconv.FormatUint(uint64(uid), 10)
+	if err != nil {
+		return 0
+	}
+	id, err := strconv.ParseUint(u.Uid, 10, 32)
+	if err != nil {
+		return 0
+	}
+	return uint32(id)
 }
 
 func cronSpoolOwner(path string) (string, bool) {

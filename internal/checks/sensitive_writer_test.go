@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"os"
 	"os/user"
 	"path/filepath"
 	"strconv"
@@ -74,6 +75,68 @@ func TestIsOwnCrontab(t *testing.T) {
 		if got := IsOwnCrontab(tc.path, tc.uid); got != tc.want {
 			t.Errorf("%s: IsOwnCrontab = %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+func TestIsOwnCrontabRequiresCurrentAccount(t *testing.T) {
+	const uid, name = 1001, "nosuchusercsm"
+	path := filepath.Join(cronSpoolDir(), name)
+	withUIDCache(t, name+":x:1001:1001::/home/"+name+":/bin/sh\n")
+	if !IsOwnCrontab(path, uid) {
+		t.Fatal("the current local account did not match")
+	}
+	passwd := defaultUIDCache.path
+	if err := os.Rename(passwd, passwd+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if IsOwnCrontab(path, uid) {
+		t.Error("a last known name proved ownership while passwd was missing")
+	}
+	if err := os.Mkdir(passwd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if IsOwnCrontab(path, uid) {
+		t.Error("a failed passwd read proved ownership")
+	}
+	if got := LookupUser(uid); got != name {
+		t.Fatalf("lost the last known name for reports: %q", got)
+	}
+}
+
+func TestIsOwnCrontabSharedUID(t *testing.T) {
+	u, err := user.Lookup("daemon")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := strconv.ParseUint(u.Uid, 10, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withUIDCache(t, "primary:x:"+u.Uid+":1::/:/bin/sh\n")
+	path := filepath.Join(cronSpoolDir(), u.Username)
+	if !IsOwnCrontab(path, uint32(id)) {
+		t.Fatal("the login by name shares the primary login's UID")
+	}
+	if got := CrontabOwnerUID(path); got != uint32(id) {
+		t.Errorf("owner = %d, want %d", got, id)
+	}
+}
+
+func TestIsOwnCrontabCachedAlias(t *testing.T) {
+	const name = "nosuchusercsm"
+	withUIDCache(t, "primary:x:1001:1001::/:/bin/sh\n"+name+":x:1001:1001::/:/bin/sh\n")
+	path := filepath.Join(cronSpoolDir(), name)
+	if !IsOwnCrontab(path, 1001) || IsOwnCrontab(path, 1002) {
+		t.Fatal("the crontab should belong to the shared UID")
+	}
+	if got := LookupUser(1001); got != "primary" {
+		t.Fatalf("the primary name changed to %q", got)
+	}
+	if err := os.WriteFile(defaultUIDCache.path, []byte(name+":x:1002:1002::/:/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if IsOwnCrontab(path, 1001) || !IsOwnCrontab(path, 1002) {
+		t.Fatal("the crontab did not follow the login to its new UID")
 	}
 }
 

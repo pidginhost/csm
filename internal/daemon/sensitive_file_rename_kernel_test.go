@@ -135,8 +135,8 @@ func TestKernelSensitiveFileRename(t *testing.T) {
 	var original fileid
 	for id, path := range hooked {
 		original = id
-		if err := s.watch(id, path); err != nil {
-			t.Fatal(err)
+		if ok, err := s.watch(id, path); err != nil || !ok {
+			t.Fatalf("watch %s: installed=%v, err=%v", path, ok, err)
 		}
 	}
 	writes := sensitiveWrites{}
@@ -319,7 +319,7 @@ func TestKernelSensitiveFileRefreshRestoresWatch(t *testing.T) {
 	s.digests, _ = checks.NextSensitiveDigests(nil, present)
 	// Left behind by a rename whose event was lost.
 	unknown := fileid{Dev: 1, Ino: 1}
-	if err := s.watch(unknown, "/etc/passwd"); err != nil {
+	if err := objs.Watched.Put(&bpfprog.SensitiveFileFileid{Dev: unknown.Dev, Ino: unknown.Ino}, &bpfprog.SensitiveFileWatchedFile{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.refreshWatchset(true); err != nil {
@@ -337,13 +337,13 @@ func TestKernelSensitiveFileRefreshRestoresWatch(t *testing.T) {
 	}
 }
 
-// crontab(1) runs with the user's real ID. A user can replace the own crontab
+// crontab(1) runs with the user's real ID. Users can replace their crontab
 // without end, and that must not take a slot, an event or a report from any
 // other file.
 func TestKernelSensitiveFileOwnCrontabFlood(t *testing.T) {
 	const alice, mallory = 1001, 1002
-	own, oldOwn := ownPID, ownCrontab
-	t.Cleanup(func() { ownPID, ownCrontab = own, oldOwn })
+	own, oldOwn, oldOwner := ownPID, ownCrontab, crontabOwnerUID
+	t.Cleanup(func() { ownPID, ownCrontab, crontabOwnerUID = own, oldOwn, oldOwner })
 	ownPID = 1<<30 + 9 // the test stands for another process
 	root, _ := mountScratchTmpfs(t)
 	dir := filepath.Join(root, "etc", "cron.d") // rated like the spool
@@ -352,6 +352,12 @@ func TestKernelSensitiveFileOwnCrontabFlood(t *testing.T) {
 	}
 	crontab, other := filepath.Join(dir, "alice"), filepath.Join(dir, "job")
 	ownCrontab = func(path string, uid uint32) bool { return path == crontab && uid == alice }
+	crontabOwnerUID = func(path string) uint32 {
+		if path == crontab {
+			return alice
+		}
+		return 0
+	}
 	put := func(path, content string, uid int) {
 		t.Helper()
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -368,22 +374,20 @@ func TestKernelSensitiveFileOwnCrontabFlood(t *testing.T) {
 	if err := bpfprog.LoadSensitiveFileObjects(objs, nil); err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = objs.Close() }()
 	links, err := attachSensitiveFile(objs)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeAll(links)
 	reader, err := bpf.NewReader(objs.Events, objs.QueueStats, decodeSensitiveFileEvent)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stop := reader.Start(ctx)
-	defer func() {
-		cancel()
-		closeAll(links)
-		stop()
-		_ = objs.Close()
-	}()
+	defer stop()
+	defer cancel()
 	hooked, present := sensitiveTargets([]string{crontab, other})
 	alerts := make(chan alert.Finding, 16)
 	s := &sensitiveFileBPF{objs: objs, alertCh: alerts, paths: hooked, liveReported: map[string]checks.SensitiveFileState{}}
@@ -391,8 +395,8 @@ func TestKernelSensitiveFileOwnCrontabFlood(t *testing.T) {
 	dev := uint64(0)
 	for id, path := range hooked {
 		dev = id.Dev
-		if err := s.watch(id, path); err != nil {
-			t.Fatal(err)
+		if ok, err := s.watch(id, path); err != nil || !ok {
+			t.Fatalf("watch %s: installed=%v, err=%v", path, ok, err)
 		}
 	}
 	watchOf := func(path string) (w bpfprog.SensitiveFileWatchedFile, ok bool) {
@@ -436,12 +440,15 @@ func TestKernelSensitiveFileOwnCrontabFlood(t *testing.T) {
 	if n := reader.DroppedCount(); n != 0 {
 		t.Fatalf("%d events dropped", n)
 	}
-	if ids, err := s.watchedInodes(); err != nil || len(ids) != 1 {
+	ids, err := s.watchedInodes()
+	if err != nil || len(ids) != 1 {
 		t.Fatalf("%d inodes watched after the owner's changes, want 1: %v", len(ids), err)
 	}
 
 	s.flushWrites(writes)
-	s.digests = s.refreshDigests(present, true)
+	if err := s.refreshPaths(ids, present, true, true); err != nil {
+		t.Fatal(err)
+	}
 	found := map[string]alert.Finding{}
 	for len(alerts) > 0 {
 		f := <-alerts
@@ -460,9 +467,8 @@ func TestKernelSensitiveFileOwnCrontabFlood(t *testing.T) {
 	// Once the refresh watches it again, another user's change is seen, and the
 	// new file is still known as the owner's.
 	id := fileid{Dev: dev, Ino: inodeOf(t, crontab)}
-	s.paths[id] = crontab
-	if err := s.watch(id, crontab); err != nil {
-		t.Fatal(err)
+	if w, ok := watchOf(crontab); !ok || w.Owner != alice || s.paths[id] != crontab {
+		t.Fatalf("watch after refresh = %+v, %v, paths %v", w, ok, s.paths)
 	}
 	replace(crontab, "stranger\n", mallory)
 	if w, ok := watchOf(crontab); !ok || w.Owner != alice {
@@ -470,5 +476,13 @@ func TestKernelSensitiveFileOwnCrontabFlood(t *testing.T) {
 	}
 	if ev := next("another user's change"); ev.UID != mallory || ev.Replaced != id.Ino {
 		t.Fatalf("event = %+v", ev)
+	}
+	if w, ok := watchOf(crontab); !ok || w.Owner != alice {
+		t.Fatalf("watch after processing the event = %+v, %v", w, ok)
+	}
+	replace(crontab, "owner again\n", alice)
+	put(other, "again\n", 0)
+	if ev := next("write after rearming"); ev.Ino != inodeOf(t, other) || ev.Replaced != 0 {
+		t.Fatalf("the owner's change after rearming reached the queue: %+v", ev)
 	}
 }

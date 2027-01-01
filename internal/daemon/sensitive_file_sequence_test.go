@@ -351,6 +351,15 @@ func TestSensitiveFileRenameSuccessAfterFailedAttempt(t *testing.T) {
 
 type testSensitiveWatches map[bpfprog.SensitiveFileFileid]bpfprog.SensitiveFileWatchedFile
 
+func (m testSensitiveWatches) Lookup(key, value any) error {
+	w, ok := m[*key.(*bpfprog.SensitiveFileFileid)]
+	if !ok {
+		return ebpf.ErrKeyNotExist
+	}
+	*value.(*bpfprog.SensitiveFileWatchedFile) = w
+	return nil
+}
+
 func (m testSensitiveWatches) Put(key, value any) error {
 	m[*key.(*bpfprog.SensitiveFileFileid)] = *value.(*bpfprog.SensitiveFileWatchedFile)
 	return nil
@@ -411,15 +420,20 @@ func TestSensitiveFileWatchOfOwnCrontab(t *testing.T) {
 	if err := os.Symlink(alice, link); err != nil {
 		t.Fatal(err)
 	}
-	oldOwn, oldWatches := ownCrontab, sensitiveWatches
-	t.Cleanup(func() { ownCrontab, sensitiveWatches = oldOwn, oldWatches })
-	ownCrontab = func(path string, id uint32) bool { return path != job && id == uint32(uid) }
+	oldOwner, oldWatches := crontabOwnerUID, sensitiveWatches
+	t.Cleanup(func() { crontabOwnerUID, sensitiveWatches = oldOwner, oldWatches })
+	crontabOwnerUID = func(path string) uint32 {
+		if path != job {
+			return uint32(uid)
+		}
+		return 0
+	}
 	watches := testSensitiveWatches{}
 	sensitiveWatches = func(*bpfprog.SensitiveFileObjects) sensitiveWatchMap { return watches }
 	owner := func(id fileid, path string) uint64 {
 		t.Helper()
-		if err := h.s.watch(id, path); err != nil {
-			t.Fatal(err)
+		if ok, err := h.s.watch(id, path); err != nil || !ok {
+			t.Fatalf("watch %s: installed=%v, err=%v", path, ok, err)
 		}
 		w, ok := watches[bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}]
 		if !ok || w.Dir != h.id(filepath.Dir(alice)).Ino {
@@ -441,8 +455,8 @@ func TestSensitiveFileWatchOfOwnCrontab(t *testing.T) {
 
 	// The owner replaces it after the refresh looked up its inode.
 	h.replace("cron.d/alice", "changed\n", uint32(uid), otherPID)
-	if err := h.s.watch(first, alice); err != nil {
-		t.Fatal(err)
+	if ok, err := h.s.watch(first, alice); err != nil || ok {
+		t.Fatalf("obsolete watch: installed=%v, err=%v", ok, err)
 	}
 	if _, ok := watches[bpfprog.SensitiveFileFileid{Dev: first.Dev, Ino: first.Ino}]; ok {
 		t.Error("the replaced inode is watched again")
